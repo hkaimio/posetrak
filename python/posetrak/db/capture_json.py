@@ -5,9 +5,9 @@
 """``capture.json``: what a capture folder carries besides its videos.
 
 The capture daemon writes ``capture.json`` next to ``manifest.json`` in a capture folder when
-recording starts, and rewrites it whenever the capture's name, comments, camera events or videos
-change. ``posetrak capture import`` reads it to rebuild the capture on another computer with the
-same capture and video ids. The format is described in ``docs/capture-folder-format.md``.
+recording starts, and rewrites it whenever the capture's name, comments, camera events, videos
+or bookmarks change. ``posetrak capture import`` reads it to rebuild the capture on another
+computer with the same capture and video ids, and merges its bookmarks by id. The format is described in ``docs/capture-folder-format.md``.
 
 The camera snapshot holds the rows of the registry tables that describe the capture's cameras
 (instances, models, modes, readouts, lens calibrations). Credentials and network names are kept
@@ -22,6 +22,8 @@ import os
 import sqlite3
 from pathlib import Path
 from typing import Any
+
+from posetrak.db.capture_control import list_bookmarks
 
 SCHEMA_ID = "posetrak.capture-folder.v1"
 FILE_NAME = "capture.json"
@@ -105,8 +107,7 @@ def camera_snapshot(
 
 
 def build(
-    session: sqlite3.Connection, capture_id: str, folder: Path, registry: sqlite3.Connection | None = None,
-    *, bookmarks: list[dict[str, Any]] | None = None,
+    session: sqlite3.Connection, capture_id: str, folder: Path, registry: sqlite3.Connection | None = None
 ) -> dict[str, Any]:
     """The ``capture.json`` content of a capture, from the session (and registry) it is in.
 
@@ -115,7 +116,6 @@ def build(
         capture_id: ``captures.id``.
         folder: The capture folder; videos outside it are not listed.
         registry: Where camera rows the session lacks are read from; None to read the session only.
-        bookmarks: The capture's bookmarks as ``capture.json`` lists them; None leaves them out.
 
     Returns:
         The document, ready for :func:`write`.
@@ -164,9 +164,10 @@ def build(
         "videos": videos,
         "events": events,
         "cameras": camera_snapshot(sources, instances, modes, lenses),
+        "bookmarks": [
+            {k: v for k, v in b.items() if k != "capture_id"} for b in list_bookmarks(session, capture_id)
+        ],
     }
-    if bookmarks is not None:
-        doc["bookmarks"] = bookmarks
     return doc
 
 

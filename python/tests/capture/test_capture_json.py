@@ -141,7 +141,7 @@ def test_a_capture_folder_moves_to_another_computer_with_its_ids_name_events_and
 
     again = _import(session_path, registry_path, folder)
     assert again.exit_code == 0, again.output
-    assert "Already in the session; 0 videos and 0 camera events added" in again.output
+    assert "Already in the session; 0 videos, 0 camera events and 0 bookmarks added" in again.output
     assert ws.execute("SELECT COUNT(*) FROM captures").fetchone() == (1,)
     assert ws.execute("SELECT COUNT(*) FROM capture_videos").fetchone() == (2,)
     ws.close()

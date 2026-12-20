@@ -670,7 +670,9 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
     match its sidecar. Nothing is written unless every video resolves.
 
     When the daemon also wrote FOLDER/capture.json, the capture and its videos
-    keep their ids, name, comments and camera events, and cameras that neither
+    keep their ids, name, comments, camera events and bookmarks (merged by id:
+    an undone bookmark never comes back, a note fills only an empty one), and
+    cameras that neither
     the session nor the registry has are added to the session from its camera
     snapshot. Importing the same folder again adds only what is new.
 
@@ -684,6 +686,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
     """
     from app.setup.db_context import DBContext
     from posetrak.db import capture_json
+    from posetrak.db.capture_control import merge_bookmarks
     from posetrak.db.capture_folder import (
         FolderProblem, folder_capture_number, plan_videos, read_manifest, register_videos,
     )
@@ -777,6 +780,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                 conn.execute("UPDATE captures SET label = COALESCE(NULLIF(label, ''), ?), "
                              "notes = COALESCE(NULLIF(notes, ''), ?) WHERE id = ?", (label, notes, capture_id))
                 events = capture_json.add_events(conn, capture_id, doc)
+                marks = merge_bookmarks(conn, capture_id, doc.get("bookmarks") or [])
             conn.commit()
             if to_registry:
                 registry.commit()
@@ -789,8 +793,9 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
             registry.close()
     click.echo(f"capture_id: {capture_id}")
     if doc is not None:
-        click.echo(f"{'Already in the session; ' if existing else ''}{len(planned)} videos and {events} camera "
-                   f"events added from {capture_json.FILE_NAME}", err=True)
+        click.echo(f"{'Already in the session; ' if existing else ''}{len(planned)} videos, {events} camera "
+                   f"events and {marks[0]} bookmarks added, {marks[1]} bookmarks updated from "
+                   f"{capture_json.FILE_NAME}", err=True)
     click.echo("The capture has no camera calibration yet. If the cameras did not move since a calibration of "
                "the session, give it that one: posetrak --session DB extrinsics use CALIBRATION --capture "
                f"{capture_id[:8]} --cameras-not-moved", err=True)

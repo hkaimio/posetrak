@@ -18,8 +18,8 @@ capture-034/
 ## capture.json
 
 Schema id `posetrak.capture-folder.v1`. Written by the daemon when recording starts and rewritten,
-through a temporary file and a rename, whenever the capture's name or comments, its camera events, its
-or its videos change. Written by `posetrak.db.capture_json`.
+through a temporary file and a rename, whenever the capture's name or comments, its camera events or its
+videos change, and when a bookmark is added, annotated or undone. Written by `posetrak.db.capture_json`.
 
 ```json
 {
@@ -38,7 +38,10 @@ or its videos change. Written by `posetrak.db.capture_json`.
     "intrinsics_calibrations": [{"id": "…", "fx": 1500.0, "dist_coeffs": {"base64": "…"}, "…": "…"}],
     "camera_mode_readouts": [{"camera_mode_id": "…", "readout_ms": 7.6, "…": "…"}],
     "camera_instances": [{"id": "…", "camera_model_id": "…", "serial_number": "…", "label": "gopro13_01"}]
-  }
+  },
+  "bookmarks": [{"id": "<uuid>", "source": "daemon", "pressed_utc": "2026-12-20T10:41:07.412+00:00",
+                 "pressed_ago_ms": 0, "note": null, "created_by": "web:phone", "created_at": "…",
+                 "updated_at": "…", "deleted": 0}]
 }
 ```
 
@@ -49,6 +52,7 @@ or its videos change. Written by `posetrak.db.capture_json`.
 | `videos` | per camera folder, the registered videos: `capture_videos.id`, the camera, the path relative to the camera folder, the SHA-256 |
 | `events` | the capture's `capture_events` rows (start and stop times on the daemon's clock) |
 | `cameras` | a snapshot of the registry rows describing the capture's cameras, as table name -> rows; columns as in `registry_schema.sql`. Byte values are `{"base64": "…"}`. The undistortion maps of a lens are left out (they are rebuilt from the lens) |
+| `bookmarks` | the capture's `capture_bookmarks` rows without `capture_id` (columns in `session_schema.sql`), undone ones included as tombstones (`deleted: 1`) |
 
 Credentials and network names live in registry-only tables (`registry_private_schema.sql`) and are never
 written.
@@ -65,7 +69,9 @@ also:
 - adds the snapshot's camera rows that the session lacks to the session, so a camera unknown to the
   registry comes with its model, modes and lenses; with `--to-registry` it also adds the rows the registry
   lacks to the registry. A row is never changed;
-- refuses a video whose SHA-256 differs from the one `capture.json` records for its id.
+- refuses a video whose SHA-256 differs from the one `capture.json` records for its id;
+- merges bookmarks by id: a new one is added, a tombstone undoes the local copy and an undone bookmark
+  never comes back, and a note fills only an empty note.
 
 Importing the same folder again adds only what is new. Without `capture.json` import works from the
 manifest alone and a camera unknown to the session and the registry is refused.

@@ -457,7 +457,15 @@ Remote capture control (`python/pipeline/capture/`, see
   recording, stamped on the controller's clock (never a client's), with an
   optional note. No capture time is stored: it is derived from the stamp when
   read. An undone bookmark stays as a tombstone, so that importing an older copy
-  of the capture folder does not bring it back.
+  of the capture folder does not bring it back. A press of a capture plan's topic
+  button is a bookmark with `plan_id` and `topic_id`.
+- `capture_plans` (registry table, copied into a session) holds capture plans:
+  named lists of topics (a shot list, or a shipped calibration plan) that become
+  buttons in the capture web client. A row is immutable, its id the SHA-256 of
+  its content; an edit is a new row (`derived_from`). A capture has one plan or
+  none (`captures.plan_id`), chosen between takes for the next capture only; a
+  topic is done in a capture once the capture has a live bookmark with it under
+  that plan. See `posetrak/db/capture_plans.py`.
 
 The `captures` row is created by the controller at START, so a capture can exist
 with events and no `capture_videos` yet; the videos are registered when the

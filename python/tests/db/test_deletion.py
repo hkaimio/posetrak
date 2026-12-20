@@ -35,6 +35,8 @@ NOT_REFERENCES = {
 NOT_REFERENCE_COLUMNS = {
     # A camera mode's kept readout keeps naming the analysis it was fitted in, possibly of another session.
     ("camera_mode_readouts", "sync_config_id"),
+    # A slug within the plan's topic list, not a row.
+    ("capture_bookmarks", "topic_id"),
 }
 # Referred rows that a deletion always leaves.
 KEPT_PARENTS = {"extrinsic_calibrations"}

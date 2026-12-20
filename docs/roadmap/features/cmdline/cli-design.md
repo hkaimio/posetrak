@@ -169,9 +169,9 @@ posetrak capture show ID
 # the session, else the registry; a null mode is the camera model's mode matching the sidecar's
 # resolution and fps; the lens is the mode's default; every file must match its sidecar hash.
 # The capture gets no calibration; give it one with 'extrinsics use'.
-# With capture.json (docs/capture-folder-format.md) the capture keeps its ids, name, comments and
-# events, unknown cameras come from its snapshot (into the registry too with --to-registry), and
-# importing the folder again adds only what is new.
+# With capture.json (docs/capture-folder-format.md) the capture keeps its ids, name, comments,
+# events, bookmarks and plan, unknown cameras come from its snapshot (into the registry too with
+# --to-registry), and importing the folder again adds only what is new. Prints the capture's plan.
 posetrak capture import FOLDER [--number N] [--label STR] [--add-video CAMERA=PATH]... \
     [--mode CAMERA=MODE_ID]... [--to-registry] [--dry-run]
 
@@ -194,6 +194,13 @@ posetrak extrinsics list [--capture ID]
 
 posetrak sync import PATH --capture ID
 posetrak sync list [--capture ID]
+
+# Capture plans: named topic lists shown as buttons in the capture web client (format in
+# posetrak/db/capture_plans.py). Rows are immutable (id = content hash); an edited file is a new plan.
+posetrak plan import FILE.yaml [--derived-from ID]   # into the registry
+posetrak plan list                  # the registry's plans, the shipped ones added on first use; --session: the session's
+posetrak plan show ID_OR_NAME
+posetrak --session S.db plan choose CAPTURE PLAN|none   # one plan or none per capture
 ```
 
 ### Pose detection

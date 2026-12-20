@@ -63,6 +63,8 @@ DOCUMENTED_TABLES = [
     ("registry_schema.sql", "control_endpoints"),
     ("session_schema.sql", "capture_events"),
     ("session_schema.sql", "capture_bookmarks"),
+    ("registry_schema.sql", "capture_plans"),
+    ("session_schema.sql", "captures"),
     ("session_schema.sql", "capture_videos"),
     ("session_schema.sql", "capture_subjects"),
     ("session_schema.sql", "detection_runs"),

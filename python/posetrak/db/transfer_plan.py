@@ -74,6 +74,7 @@ REGISTRY_TABLES = frozenset(
         "tracker_configs",
         "tracker_config_stages",
         "marker_body_definitions",
+        "capture_plans",
     }
 )
 

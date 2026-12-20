@@ -54,6 +54,13 @@ place, each LED row with its ArUco tag, facing the cameras. Its target file says
 Choose that file as the wand target (the dialog's **Wand target** field, or `--target` of
 `posetrak wand analyze`).
 
+Because the target does not move, the analysis fits where its LEDs are in each camera once and
+keeps them there: a camera keeps its timing while a performer hides the tag, as long as the LEDs
+stay in view, and every frame of the recording is analysed, not only a few windows. If the target
+was moved during the recording, the frames around the move are left without timing; a target that
+never stays still gets no timing. This needs a sync-device version with static-target support;
+with an older one the analysis runs as for a moving wand.
+
 A camera's rows are read out one after another, so each row is exposed at a slightly different
 time. A moving wand crosses many rows, and the analysis fits that **readout** (the time from the
 first row to the last) for every camera. A static target covers only a few rows, which cannot

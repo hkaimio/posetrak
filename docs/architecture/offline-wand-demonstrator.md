@@ -118,8 +118,16 @@ held-out frames see the same few rows.
 - **Static flag.** A target file marks itself `"static": true`. The flag belongs to the target, which
   is the thing that does not move, so a request cannot be built for it with the wrong setting.
   Inferring it from the geometry or the target id would not survive the next board. The
-  decoder does not know the key and echoes the target it parsed, which the admission compares with
-  the request's, so `capture_inputs` leaves the key out of the request. The decoder needs no change.
+  decoder echoes the target it parsed, which the admission compares with the request's.
+  `capture_inputs` therefore keeps the key only when the installed decoder reads it
+  (`reusable_wand.decoder_reads_static`). Such a decoder holds a static target's LED positions
+  through a hidden marker, refuses or splits a target that moved, and decodes every held frame,
+  with all frames outside its fitting windows as held-out frames (sync-device's
+  `doc/standalone-wand-decoder.md`, "Static targets"). Its held frames that pass the per-frame gates
+  become observed support, where the moving-wand window plan left most of them
+  `outside_tested_envelope`. An older decoder gets the request without the key and analyses the
+  target like a moving wand with fixed readouts. The stored first pass keeps a static target's scan
+  poses (`scan_pose`), which the held positions are fitted from.
 - **Storage.** `camera_mode_readouts` (registry schema, so in the registry and every session) holds
   one readout per camera mode with its source: `user`, or `wand-analysis` with the analysis id.
   It is a table of its own and not columns of `camera_modes`: a stored wand analysis snapshots the

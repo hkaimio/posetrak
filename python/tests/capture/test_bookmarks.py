@@ -62,6 +62,7 @@ def test_a_bookmark_is_stamped_on_the_daemon_clock_while_recording(ctl) -> None:
             ctl.add_bookmark()
         assert (await ctl.arm()).ready
         await ctl.start_capture("take")
+        assert ctl.capture_info()["started_utc"] == at(0)  # the web client shows bookmark times from it
         clock.at(5)
         now = ctl.add_bookmark(created_by="web:phone")
         queued = ctl.add_bookmark(pressed_ago_ms=1500, note="grip")

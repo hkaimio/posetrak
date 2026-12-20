@@ -13,7 +13,7 @@
 ``POST /api/cameras/{label}/override``   record a by-hand start/stop
 ``POST /api/cameras/{label}/enabled``    include or exclude a camera
 ``POST /api/cameras/{label}/manual``     fall back to manual operation
-``POST /api/bookmarks``                  bookmark the recording capture now (or ``pressed_ago_ms`` ago)
+``POST /api/bookmarks``                  bookmark the recording capture (``pressed_ago_ms`` ago; ``id`` deduplicates)
 ``PATCH /api/bookmarks/{id}``            change a bookmark's note, or undo it
 ``GET /api/bookmarks``                   the bookmarks of the current (or ``capture_id``) capture
 
@@ -33,6 +33,7 @@ import dataclasses
 import functools
 import logging
 import secrets
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -107,6 +108,8 @@ class EnabledRequest(BaseModel):
 
 
 class BookmarkRequest(BaseModel):
+    #: id the client made for the press, so that a resend after a lost response does not add it twice
+    id: uuid.UUID | None = None
     #: how long before the request the press happened, for a press the client had to queue
     pressed_ago_ms: int = Field(0, ge=0)
     note: str | None = None
@@ -334,7 +337,8 @@ def create_app(
     async def add_bookmark(body: BookmarkRequest, request: Request) -> dict[str, Any]:
         label = request.app.state.lease.info().label
         return controller_of(request).add_bookmark(
-            pressed_ago_ms=body.pressed_ago_ms, note=body.note, created_by=f"web:{label}" if label else "web"
+            pressed_ago_ms=body.pressed_ago_ms, note=body.note, created_by=f"web:{label}" if label else "web",
+            bookmark_id=str(body.id) if body.id else None,
         )
 
     @commands.patch("/bookmarks/{bookmark_id}")

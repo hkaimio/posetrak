@@ -426,7 +426,9 @@ def test_a_capture_has_a_name_and_comments_that_can_be_changed(make) -> None:
             rig.ctl.set_capture_info("too early", "")
         assert (await rig.ctl.arm()).ready
         await rig.ctl.start_capture("  Walk 1 ", notes="two people")
-        assert rig.ctl.snapshot()["capture"] == {"number": 1, "label": "Walk 1", "notes": "two people"}
+        info = rig.ctl.snapshot()["capture"]
+        assert {k: info[k] for k in ("number", "label", "notes")} == {"number": 1, "label": "Walk 1", "notes": "two people"}
+        assert info["started_utc"] is not None
         await rig.ctl.stop_capture()
         rig.ctl.set_capture_info("Walk 1, retake", "one person left early")
 

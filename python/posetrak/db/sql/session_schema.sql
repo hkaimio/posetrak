@@ -1605,6 +1605,25 @@ CREATE TABLE IF NOT EXISTS capture_events (
     PRIMARY KEY (capture_id, camera_instance_id)
 );
 
+-- A bookmark: a point in a capture's time with an optional note, marked while recording (a press of
+-- the web client's BOOKMARK button) or later. A hint for review and calibration, never a required
+-- input. Its capture time is not stored: it is derived from the stamp of its source when read, so a
+-- better time map moves every bookmark with it. Written by the capture daemon and by
+-- `posetrak capture import`, which merges by id (docs/capture-folder-format.md).
+CREATE TABLE IF NOT EXISTS capture_bookmarks (
+    id             TEXT PRIMARY KEY, -- UUID made by the writer; every copy of the bookmark (daemon session, capture.json, imported sessions) has the same id
+    capture_id     TEXT NOT NULL REFERENCES captures(id), -- the capture the bookmark is a point in
+    source         TEXT NOT NULL CHECK (source IN ('daemon', 'beacon', 'timeline')), -- the clock that stamped it: 'daemon' = pressed_utc; 'beacon' and 'timeline' are reserved for stamps on a beacon's code clock and on a capture's time line, whose columns come with their writers
+    pressed_utc    TEXT, -- when the bookmark was pressed, on the capture daemon's clock (not the client's): ISO 8601 UTC with milliseconds, the time the daemon received it minus pressed_ago_ms; NULL for other sources
+    pressed_ago_ms INTEGER NOT NULL DEFAULT 0 CHECK (pressed_ago_ms >= 0), -- how long before the daemon received it the client says the press happened (a press queued while the connection was down), milliseconds; 0 when sent at once
+    note           TEXT, -- free text added to the bookmark, or NULL
+    created_by     TEXT, -- who made it: 'web:<client label>', 'cli', 'app'; NULL if not known
+    created_at     TEXT NOT NULL, -- UTC time the row was made, ISO 8601
+    updated_at     TEXT NOT NULL, -- UTC time of the last change to note or deleted, ISO 8601
+    deleted        INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)) -- 1: undone; the row stays as a tombstone so that an import of an older copy does not bring the bookmark back
+);
+CREATE INDEX IF NOT EXISTS idx_capture_bookmarks_capture ON capture_bookmarks (capture_id);
+
 -- Policy-bearing configurations are deliberately distinct from legacy anchor configs.
 CREATE TABLE IF NOT EXISTS sync_map_policies (
     sync_config_id TEXT PRIMARY KEY REFERENCES sync_configs(id), -- owning sync_configs.id

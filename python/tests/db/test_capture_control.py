@@ -13,6 +13,10 @@ import pytest
 
 from posetrak.db.capture_control import (
     CaptureEvent,
+    add_bookmark,
+    list_bookmarks,
+    merge_bookmarks,
+    update_bookmark,
     ControlEndpoint,
     get_capture_events,
     get_control_endpoint,
@@ -180,4 +184,36 @@ def test_session_migration_v55_to_v56_adds_capture_tables(tmp_path: Path) -> Non
     assert get_schema_version(conn) == SESSION_SCHEMA_VERSION
     assert conn.execute("SELECT COUNT(*) FROM capture_events").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM control_endpoints").fetchone()[0] == 0
+    conn.close()
+
+
+def test_an_older_session_gains_the_bookmark_table(tmp_path: Path) -> None:
+    path = tmp_path / "s104.db"
+    conn = create_session(path)
+    conn.execute("DROP TABLE capture_bookmarks")
+    conn.execute("PRAGMA user_version = 104")
+    conn.commit()
+    conn.close()
+    conn = open_session(path)
+    assert get_schema_version(conn) == SESSION_SCHEMA_VERSION
+    assert conn.execute("SELECT COUNT(*) FROM capture_bookmarks").fetchone()[0] == 0
+    conn.close()
+
+
+def test_bookmarks_merge_by_id_with_tombstones(tmp_path: Path) -> None:
+    conn = create_session(tmp_path / "s.db")
+    capture = create_capture(conn, create_mocap_session(conn))
+    kept = add_bookmark(conn, capture, "2026-12-20T10:00:01.000+00:00", note="here", now="t1")
+    undone = add_bookmark(conn, capture, "2026-12-20T10:00:02.000+00:00", now="t1")
+    update_bookmark(conn, undone["id"], delete=True, now="t2")
+    assert update_bookmark(conn, undone["id"], now="t3")["deleted"] == 1  # an undo is not reversed
+    other = [
+        {**kept, "note": "there", "deleted": 1, "updated_at": "t4", "capture_id": "elsewhere"},
+        {**undone, "note": "late note", "deleted": 0},
+        {**kept, "id": "new", "pressed_utc": "2026-12-20T10:00:00.000+00:00", "note": None},
+    ]
+    assert merge_bookmarks(conn, capture, other) == (1, 2)
+    assert [(b["id"], b["note"], b["deleted"], b["capture_id"]) for b in list_bookmarks(conn, capture)] == [
+        ("new", None, 0, capture), (kept["id"], "here", 1, capture), (undone["id"], "late note", 1, capture)]
+    assert merge_bookmarks(conn, capture, other) == (0, 0)
     conn.close()

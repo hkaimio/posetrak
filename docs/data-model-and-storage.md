@@ -439,7 +439,7 @@ stay keyed `(run_id, person_id)`.
 ### Capture control: event log per camera, endpoint per camera instance
 
 Remote capture control (`python/pipeline/capture/`, see
-`docs/roadmap/features/camera-control/`) adds two tables.
+`docs/roadmap/features/camera-control/`) adds three tables.
 
 - `control_endpoints` (registry, also present in session databases) says how a
   physical `camera_instances` row is driven: `gopro_cohn`, `gopro_ble`,
@@ -453,10 +453,19 @@ Remote capture control (`python/pipeline/capture/`, see
   `manual`). A camera type that cannot confirm leaves the confirm timestamps
   NULL; the confidence column is what tells a reader whether NULL means "not
   confirmed" or "not recorded".
+- `capture_bookmarks` (session) holds points in a capture's time marked while
+  recording, stamped on the controller's clock (never a client's), with an
+  optional note. No capture time is stored: it is derived from the stamp when
+  read. An undone bookmark stays as a tombstone, so that importing an older copy
+  of the capture folder does not bring it back.
 
 The `captures` row is created by the controller at START, so a capture can exist
 with events and no `capture_videos` yet; the videos are registered when the
 files are collected or added by hand afterwards.
+
+The controller mirrors each capture to `capture.json` in its capture folder, and
+`posetrak capture import` rebuilds the capture from it with the same ids on
+another computer (`docs/capture-folder-format.md`).
 
 ### `PoseObservationSequence` is the atomic tracking input
 A single run of `posetrak track` consumes exactly one sequence.  All relationships required

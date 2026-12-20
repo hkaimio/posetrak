@@ -62,6 +62,7 @@ DOCUMENTED_TABLES = [
     ("verified_files_schema.sql", "verified_files"),
     ("registry_schema.sql", "control_endpoints"),
     ("session_schema.sql", "capture_events"),
+    ("session_schema.sql", "capture_bookmarks"),
     ("session_schema.sql", "capture_videos"),
     ("session_schema.sql", "capture_subjects"),
     ("session_schema.sql", "detection_runs"),

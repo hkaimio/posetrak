@@ -296,7 +296,9 @@ stopping; Hero11 and Insta360 cameras go on the dock after teardown.
    frame range) and write provenance (§4). The capture wizard's manual
    "add videos" step becomes a review step.
 6. **Recover**. When the recordings have been listed, the camera paths expected from each
-   camera are written to `manifest.json` in the capture's directory. A capture is
+   camera are written to `manifest.json` in the capture's directory. Beside it,
+   `capture.json` carries the capture's ids, name, comments, camera events and camera rows
+   so that another computer can rebuild the capture (`docs/capture-folder-format.md`). A capture is
    incomplete while a file of the manifest has no registered video, or a `.part` file of a
    stalled copy is left in its directory (which names a missing file even without a
    manifest). The operator interface lists incomplete captures until they are fixed, and

@@ -7,7 +7,9 @@ select synchronization. A capture runner must own those transaction boundaries.
 """
 from collections import OrderedDict
 from fractions import Fraction
+import hashlib
 import importlib
+import importlib.metadata
 import json
 from pathlib import Path
 import tempfile
@@ -34,6 +36,36 @@ def _decoder_api():
     except (ImportError, AttributeError, TypeError, ValueError) as error:
         raise RuntimeError("Install a compatible sync-device package providing rigid-wand-row-clock-v2, "
                            "stop-aware-v2 and a reusable first pass") from error
+
+
+def decoder_identity(decoder=None):
+    """Which sync-device decoder produces a wand result, as the result records it.
+
+    A bundle carries this in its ``result.json``, so the identity is covered by the bundle's
+    artifact hashes. The source digest changes with any change to the decoder package's code,
+    also between builds that report the same version.
+
+    Args:
+        decoder: The ``sync_device.wand_decoder`` module; None to import the installed one.
+
+    Returns:
+        ``package``, ``version`` (None when the distribution records none), ``algorithm`` and
+        ``sources_sha256`` (SHA-256 over the name and bytes of each ``*.py`` file of the package).
+
+    Raises:
+        RuntimeError: If no compatible sync-device decoder is installed and *decoder* is None.
+    """
+    decoder = decoder or _decoder_api()[0]
+    package = Path(decoder.__file__).parent
+    digest = hashlib.sha256()
+    for path in sorted(package.glob("*.py")):
+        digest.update(path.name.encode("utf-8") + b"\0" + path.read_bytes())
+    try:
+        version = importlib.metadata.version("sync-device")
+    except importlib.metadata.PackageNotFoundError:
+        version = None
+    return dict(package=package.name, version=version, algorithm=decoder.ALGORITHM,
+                sources_sha256=digest.hexdigest())
 
 
 def decoder_reads_static():

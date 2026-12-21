@@ -470,7 +470,12 @@ def session_add_camera(
 
 @click.group("capture")
 def capture_group() -> None:
-    """Manage captures within a session."""
+    """Manage captures within a session.
+
+    Commands take a capture by its number in the session, its id or a unique
+    prefix of the id. A pure number of up to 7 digits (40) is always the capture
+    number, never the beginning of an id; 8 or more digits are always an id.
+    """
 
 
 @capture_group.command("list")
@@ -516,10 +521,13 @@ def capture_list(obj: dict, session: str | None) -> None:
 
 
 @capture_group.command("show")
-@click.argument("capture_id", metavar="ID_OR_PREFIX")
+@click.argument("capture_id", metavar="NUMBER_OR_ID")
 @click.pass_obj
 def capture_show(obj: dict, capture_id: str) -> None:
-    """Show details for one capture, including its video files."""
+    """Show details for one capture, including its video files.
+
+    The capture is its number in the session, its id or a unique prefix of the id.
+    """
     conn = _open_session_required(obj)
     try:
         resolved = _resolve(conn, "captures", capture_id)
@@ -815,12 +823,12 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
             click.echo(line)
     click.echo("The capture has no camera calibration yet. If the cameras did not move since a calibration of "
                "the session, give it that one: posetrak --session DB extrinsics use CALIBRATION --capture "
-               f"{capture_id[:8]} --cameras-not-moved", err=True)
+               f"{capture_id} --cameras-not-moved", err=True)
 
 
 @capture_group.command("add-video")
 @click.option("--shot", required=True, metavar="UUID",
-              help="captures.id")
+              help="Capture number, id or unique id prefix")
 @click.option("--camera-instance", required=True, metavar="UUID")
 @click.option("--file", "file_path", required=True, metavar="PATH")
 @click.option("--first-frame", required=True, type=int, metavar="N")
@@ -866,7 +874,8 @@ def capture_add_video(
 def capture_set_intrinsics(obj: dict, capture_id: str, camera: str, calibration_id: str) -> None:
     """Set the lens calibration of CAMERA's videos in CAPTURE.
 
-    CAMERA is a camera label or camera_instances.id; CALIBRATION is an
+    CAPTURE is its number in the session or its id. CAMERA is a camera label
+    or camera_instances.id; CALIBRATION is an
     intrinsics_calibrations.id of the registry. Ids may be unique prefixes.
     """
     registry = _open_registry(obj)
@@ -889,7 +898,7 @@ def capture_set_intrinsics(obj: dict, capture_id: str, camera: str, calibration_
 
 
 @capture_group.command("reassign-camera")
-@click.option("--capture", required=True, metavar="UUID", help="captures.id (or prefix)")
+@click.option("--capture", required=True, metavar="N|ID", help="Capture number, id or unique id prefix")
 @click.option("--assign", "assignments", multiple=True, required=True, metavar="VIDEO=CAMERA",
               help="Move a video to a camera: capture_videos.id (or prefix) = camera label or "
                    "camera_instances.id (or prefix). Repeat to exchange the cameras of videos.")
@@ -963,7 +972,7 @@ def extrinsics_group() -> None:
               help="cam1=<uuid> pairs or single UUID")
 @click.option("--method", default="pose2sim", metavar="S")
 @click.option("--shot", default=None, metavar="UUID",
-              help="captures.id to link after import (sets extrinsic_calibration_id)")
+              help="Capture number, id or unique id prefix to link after import (sets extrinsic_calibration_id)")
 @consent_options
 @click.pass_obj
 def extrinsics_import(
@@ -1063,7 +1072,7 @@ def sync_group() -> None:
 
 @sync_group.command("import")
 @click.option("--shot", required=True, metavar="UUID",
-              help="captures.id")
+              help="Capture number, id or unique id prefix")
 @click.option("--sync-json", required=True, metavar="JSON_PATH")
 @click.option("--camera-instance", multiple=True, metavar="SPEC")
 @click.option("--notes", default="", metavar="S",
@@ -1106,7 +1115,7 @@ def sync_import(
 
 @sync_group.command("list")
 @click.option("--shot", default=None, metavar="UUID",
-              help="Filter by captures.id")
+              help="Only this capture (number, id or unique id prefix)")
 @click.pass_obj
 def sync_list(obj: dict, shot: str | None) -> None:
     """List sync configs in a session database."""
@@ -1116,7 +1125,7 @@ def sync_list(obj: dict, shot: str | None) -> None:
         params: list = []
         if shot:
             q += " WHERE shot_id = ?"
-            params.append(shot)
+            params.append(_resolve(conn, "captures", shot))
         rows = conn.execute(q, params).fetchall()
     except sqlite3.Error as exc:
         conn.close()

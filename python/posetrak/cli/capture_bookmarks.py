@@ -28,15 +28,18 @@ def _seconds(value: float | None, uncertainty: float | None) -> str:
 
 
 @capture_group.command("bookmarks")
-@click.argument("capture_id", metavar="ID_OR_PREFIX")
+@click.argument("capture_id", metavar="NUMBER_OR_ID")
 @click.option("--all", "include_deleted", is_flag=True, help="List undone bookmarks too.")
 @click.pass_obj
 def capture_bookmarks(obj: dict, capture_id: str, include_deleted: bool) -> None:
     """List a capture's bookmarks with their note and times.
 
+    The capture is its number in the session, its id or a unique prefix of the id.
+
     Each camera's column is the bookmark's time in that camera's recording, in
     seconds from its first frame; "shared" is the time on the capture's selected
-    time map. Times are derived from the camera start times the capture daemon
+    time map. With a wand or beacon timing that is the time in the LED code the
+    cameras saw, which started before the capture: it does not begin at 0. Times are derived from the camera start times the capture daemon
     recorded, so they are accurate to a few hundred milliseconds. A time marked
     with "*" is doubtful: see the flags.
     """

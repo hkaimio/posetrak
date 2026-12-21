@@ -352,7 +352,7 @@ _CALIBRATION_DEFAULTS = CalibrationOptions(marker_ids=[], reference_id="", marke
 
 
 @marker_body_group.command("calibrate")
-@click.option("--capture", required=True, metavar="ID", help="Capture to calibrate from (prefix accepted).")
+@click.option("--capture", required=True, metavar="ID", help="Capture to calibrate from (number, id or unique id prefix).")
 @click.option("--time-start", type=float, required=True, help="Start of the footage to use, global seconds.")
 @click.option("--time-end", type=float, required=True, help="End of the footage to use, global seconds.")
 @click.option("--marker-size", type=float, required=True, help="Side length of the body's ArUco markers, metres.")

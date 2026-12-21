@@ -39,7 +39,7 @@ def _echo_residuals(title, before, after):
 
 
 @extrinsics_group.command("refine")
-@click.option("--capture", required=True, metavar="ID_OR_PREFIX", help="captures.id")
+@click.option("--capture", required=True, metavar="ID_OR_PREFIX", help="Capture number, id or unique id prefix")
 @click.option("--run", "runs", multiple=True, required=True, metavar="ID_OR_PREFIX",
               help="tracking_runs.id whose observations are fitted; repeat for several runs. All must have "
                    "used the same calibration, which is the one refined.")

@@ -23,12 +23,13 @@ Refactoring section) will need to reference the new binary name.
 The unified entry point is `posetrak` with subcommand groups matching the domain model:
 
 ```
-posetrak [--registry PATH] [--session PATH] [--json] [-v] <group> <command> [args...]
+posetrak [--registry PATH] [-s|--session PATH] [--json] [-v] <group> <command> [args...]
 
 Global options:
   --registry PATH   Registry database.
                     Default: $POSETRAK_REGISTRY or ~/.posetrak/registry.db
-  --session PATH    Session database. Most write commands require --session;
+  -s, --session PATH
+                    Session database. Most write commands require --session;
                     read-only commands on registry data only require --registry.
 
 Output options:
@@ -164,7 +165,10 @@ posetrak session import-yaml PATH  # bulk import from YAML description file
 
 posetrak capture create --session-id ID [--label STR]
 posetrak capture list [--session-id ID]
-posetrak capture show ID
+# A capture is given by its number in the session, its id or a unique id prefix, here and in every
+# --capture option. A pure number of up to 7 digits is always the capture number, never the
+# beginning of an id; 8 or more digits are always an id.
+posetrak capture show NUMBER_OR_ID
 # A folder written by the camera daemon: manifest.json (camera label -> camera instance, mode,
 # files) and a <file>.json sidecar (size, sha256, resolution, fps) per video. Cameras come from
 # the session, else the registry; a null mode is the camera model's mode matching the sidecar's
@@ -193,7 +197,7 @@ posetrak capture object rm ID           # refused once a detection or tracking r
 # Bookmarks with their note, each camera's video time and the time on the capture's selected
 # time map, with uncertainties. Derived from the camera start times in capture_events when
 # read (python/posetrak/db/bookmark_time.py); --all lists undone ones too.
-posetrak capture bookmarks ID [--all]
+posetrak capture bookmarks NUMBER_OR_ID [--all]
 
 posetrak extrinsics import PATH --capture ID [--method pose2sim]
 posetrak extrinsics list [--capture ID]

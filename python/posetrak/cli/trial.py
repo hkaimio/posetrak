@@ -195,7 +195,7 @@ def cmd_list(ctx: click.Context) -> None:
 
 @trial_group.command("create")
 @click.option("--capture", "capture_id", required=True, metavar="ID",
-              help="Capture ID or unique prefix.")
+              help="Capture number, id or unique id prefix.")
 @click.option("--name", "name", required=True, metavar="NAME",
               help="Trial name.")
 @click.option("--start", "time_start_s", type=float, default=None, metavar="S",
@@ -356,7 +356,7 @@ def cmd_show(ctx: click.Context, trial_id: str) -> None:
 @click.option("--trial", "trial_id", default=None, metavar="ID",
               help="Trial ID or prefix — uses its recorded time_start_s/time_end_s.")
 @click.option("--capture", "capture_id_opt", default=None, metavar="ID",
-              help="Capture ID or prefix. Required with --start/--end instead of --trial.")
+              help="Capture number, id or unique id prefix. Required with --start/--end instead of --trial.")
 @click.option("--start", "start_s", type=float, default=None, metavar="S",
               help="Master-timeline range start, in seconds. Used instead of --trial.")
 @click.option("--end", "end_s", type=float, default=None, metavar="S",
@@ -541,7 +541,7 @@ def _resolve_anchors(
 @click.command("export")
 @click.argument("output", metavar="OUTPUT.db")
 @click.option("--trial",        "trial_ids",        multiple=True, metavar="ID", help="Trial ID or prefix (repeatable).")
-@click.option("--capture",      "capture_ids",      multiple=True, metavar="ID", help="Capture ID or prefix (repeatable).")
+@click.option("--capture",      "capture_ids",      multiple=True, metavar="ID", help="Capture number, id or unique id prefix (repeatable).")
 @click.option("--detection",    "detection_ids",    multiple=True, metavar="ID", help="Detection run ID or prefix (repeatable).")
 @click.option("--tracking-run", "tracking_run_ids", multiple=True, metavar="ID", help="Tracking run ID or prefix (repeatable).")
 @click.option(
@@ -675,7 +675,7 @@ def cmd_export(
 @click.command("import")
 @click.argument("source", metavar="SOURCE.db")
 @click.option("--trial",     "trial_ids",     multiple=True, metavar="ID", help="Trial ID or prefix to import (default: all).")
-@click.option("--capture",   "capture_ids",   multiple=True, metavar="ID", help="Capture ID or prefix to import (default: all).")
+@click.option("--capture",   "capture_ids",   multiple=True, metavar="ID", help="Capture number, id or unique id prefix to import (default: all).")
 @click.option("--detection", "detection_ids", multiple=True, metavar="ID", help="Detection run ID or prefix to import (default: all).")
 @click.option("--sync-registry", is_flag=True, default=False,
               help="Also mirror camera/skeleton/config data in a separate registry transaction.")

@@ -189,7 +189,7 @@ def test_cli_lists_bookmarks(capture, tmp_path: Path):
     add_bookmark(conn, "cap", _ts(0.7), note="clap")
     registry = tmp_path / "reg.db"
     runner = CliRunner()
-    result = runner.invoke(main, ["--session", str(path), "--registry", str(registry), "capture", "bookmarks", "cap"])
+    result = runner.invoke(main, ["--session", str(path), "--registry", str(registry), "capture", "bookmarks", "1"])
     assert result.exit_code == 0, result.output
     assert "clap" in result.output and "0.000 +-0.100" in result.output and "0.500 +-0.100" in result.output
     result = runner.invoke(main, ["--session", str(path), "--registry", str(registry), "--json",

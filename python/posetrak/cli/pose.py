@@ -73,7 +73,7 @@ def pose_group() -> None:
 
 @pose_group.command("list")
 @click.option("--shot", default=None, metavar="UUID",
-              help="Filter by captures.id")
+              help="Only this capture (number, id or unique id prefix)")
 @click.pass_obj
 def pose_list(obj: dict, shot: str | None) -> None:
     """List pose observation sequences in a session database."""
@@ -86,7 +86,7 @@ def pose_list(obj: dict, shot: str | None) -> None:
         params: list = []
         if shot:
             q += " WHERE shot_id = ?"
-            params.append(shot)
+            params.append(_resolve(conn, "captures", shot))
         q += " ORDER BY time_start_s"
         rows = conn.execute(q, params).fetchall()
     except sqlite3.Error as exc:
@@ -118,7 +118,7 @@ def pose_list(obj: dict, shot: str | None) -> None:
 
 
 @pose_group.command("import")
-@click.option("--shot", required=True, metavar="UUID", help="captures.id")
+@click.option("--shot", required=True, metavar="UUID", help="Capture number, id or unique id prefix")
 @click.option("--sync-config", required=True, metavar="UUID")
 @click.option("--pose-dir", required=True, metavar="DIR")
 @click.option("--camera-instance", multiple=True, metavar="SPEC")

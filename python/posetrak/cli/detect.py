@@ -123,8 +123,8 @@ def _dot_settings(command):
 
 
 @detect_group.command("run")
-@click.option("--capture", required=True, help="Capture ID (prefix accepted).")
-@click.option("--sync", required=True, help="Sync config ID (prefix accepted).")
+@click.option("--capture", required=True, help="Capture number, id or unique id prefix.")
+@click.option("--sync", required=True, help="Sync config ID (number, id or unique id prefix).")
 @click.option("--start", type=float, default=None,
               help="Start time in seconds (global). Defaults to --trial's own start.")
 @click.option("--end", type=float, default=None,
@@ -383,8 +383,8 @@ def cmd_run(
 
 
 @detect_group.command("check")
-@click.option("--capture", help="Capture ID (prefix accepted). Defaults to --compare-run's.")
-@click.option("--sync", help="Sync config ID (prefix accepted). Defaults to --compare-run's.")
+@click.option("--capture", help="Capture number, id or unique id prefix. Defaults to --compare-run's.")
+@click.option("--sync", help="Sync config ID (number, id or unique id prefix). Defaults to --compare-run's.")
 @click.option("--camera", "cameras", multiple=True, required=True, help="Camera label; repeat for several.")
 @click.option("--time", "times", multiple=True, required=True, type=float,
               help="Time in seconds (global) of the frame to check; repeat for several.")
@@ -702,8 +702,8 @@ def _run_pose_detection(
 
 
 @detect_group.command("import-2d")
-@click.option("--capture", required=True, help="Capture ID (prefix accepted).")
-@click.option("--sync", required=True, help="Sync config ID (prefix accepted).")
+@click.option("--capture", required=True, help="Capture number, id or unique id prefix.")
+@click.option("--sync", required=True, help="Sync config ID (number, id or unique id prefix).")
 @click.option("--trial", default=None, help="Trial ID (prefix accepted) to record on the run.")
 @click.option("--object", "object_ref", default=None,
               help="Bind the run to this capture object (name or ID prefix), so that "
@@ -921,7 +921,7 @@ def cmd_stale(ctx: click.Context, run_id: str, tolerance: float, refresh: bool) 
 
 
 @detect_group.command("list")
-@click.option("--capture", default=None, help="Filter by capture ID (prefix accepted).")
+@click.option("--capture", default=None, help="Filter by capture ID (number, id or unique id prefix).")
 @click.option("--json", "output_json", is_flag=True, default=False, help="Output as JSONL.")
 @click.pass_context
 def cmd_list(ctx: click.Context, capture: str | None, output_json: bool) -> None:

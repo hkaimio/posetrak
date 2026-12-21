@@ -63,7 +63,7 @@ def _require_free_name(conn, capture_id: str, name: str) -> None:
 
 
 @object_group.command("add")
-@click.option("--capture", required=True, metavar="UUID", help="captures.id (prefix accepted).")
+@click.option("--capture", required=True, metavar="UUID", help="Capture number, id or unique id prefix.")
 @click.option("--name", required=True, metavar="S", help="Name of this prop, e.g. bokken-A.")
 @click.option(
     "--marker-body", required=True, metavar="ID",

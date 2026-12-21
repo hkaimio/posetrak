@@ -4545,11 +4545,23 @@ def resolve_path(path_str: str, registry: sqlite3.Connection) -> Path:
     return project_root / p
 
 
+def is_capture_number(text: str) -> bool:
+    """Whether *text* names a capture by its number: digits only, at most 7.
+
+    Eight characters is the shortest id prefix the commands print, and about one in forty of
+    those is all digits, so a longer number is the beginning of an id.
+    """
+    return text.isascii() and text.isdigit() and len(text) < 8
+
+
 def matching_ids(conn: sqlite3.Connection, table: str, prefix: str) -> list[str]:
     """The ids of *table* that *prefix* selects.
 
     A row whose id is exactly *prefix* wins, then the only row whose ``name`` is exactly
-    *prefix*, then every row whose id starts with it. Without the exact matches an id
+    *prefix*, then every row whose id starts with it. In ``captures`` a *prefix* that
+    :func:`is_capture_number` is always the capture number, never the beginning of an id: ids are
+    hexadecimal, so ``40`` could otherwise name another capture than number 40. The captures of
+    several mocap sessions that share the number are all returned. Without the exact matches an id
     that begins another one (``factory-defaults`` and ``factory-defaults-hierarchical``)
     could not be selected at all. Several rows of that name and no id match returns them
     all, so that the caller reports the ambiguity.
@@ -4560,6 +4572,9 @@ def matching_ids(conn: sqlite3.Connection, table: str, prefix: str) -> list[str]
 
     if exact := ids("id = ?"):
         return exact
+    if table == "captures" and is_capture_number(prefix):
+        numbered = conn.execute("SELECT id FROM captures WHERE capture_number = CAST(? AS INTEGER)", (prefix,))
+        return [r[0] for r in numbered]
     named: list[str] = []
     if any(column[1] == "name" for column in conn.execute(f"PRAGMA table_info({table})")):
         named = ids("name = ?")
@@ -4578,7 +4593,8 @@ def resolve_id_prefix(conn: sqlite3.Connection, table: str, prefix: str) -> str:
     table:
         Table name to search (must have an ``id`` TEXT PRIMARY KEY column).
     prefix:
-        Full ID, exact name, or a unique prefix of an ID (precedence: ``matching_ids``).
+        Full ID, exact name, or a unique prefix of an ID; for ``captures`` also the capture
+        number (precedence: ``matching_ids``).
 
     Returns
     -------
@@ -4591,6 +4607,10 @@ def resolve_id_prefix(conn: sqlite3.Connection, table: str, prefix: str) -> str:
         If zero or more than one row matches *prefix*.
     """
     rows = matching_ids(conn, table, prefix)
+    if table == "captures" and is_capture_number(prefix) and len(rows) != 1:
+        raise ValueError(
+            f"No capture has number {prefix}, and a number of up to 7 digits is never the beginning of an id"
+            if not rows else f"{len(rows)} captures have number {prefix}; give the id: {', '.join(rows)}")
     if len(rows) == 0:
         raise ValueError(f"No {table} record found with id prefix '{prefix}'")
     if len(rows) > 1:

@@ -29,6 +29,9 @@ from posetrak.sync.from_analysis import fingerprint
 
 MAX_ATTEMPTS = 2
 CANCEL_GRACE_S = 2.0
+#: Characters the longest path of an analysis may add below the root folder. Windows refuses a path
+#: over 259 characters; with the default root a session path of 130 characters still fits.
+WORK_PATH_BUDGET = 110
 
 
 def default_root(database):
@@ -37,6 +40,11 @@ def default_root(database):
 
 def state_path(root, capture_id):
     return Path(root) / (hashlib.sha256(capture_id.encode()).hexdigest() + ".json")
+
+
+def run_folder(root, capture_id, identity):
+    """The folder of a capture's attempts on one set of inputs; its name counts in ``WORK_PATH_BUDGET``."""
+    return Path(root) / f"{hashlib.sha256(capture_id.encode()).hexdigest()[:12]}-{identity[:12]}"
 
 
 def read_state(database, capture_id, root=None):
@@ -588,15 +596,7 @@ class WandIngestion:
                 if prior:
                     self._record(capture, last_success=prior)
             if prior and prior["input_sha256"] == identity:
-                folder = (
-                    self.root
-                    / (
-                        hashlib.sha256(capture.encode()).hexdigest()
-                        + "-"
-                        + identity[:12]
-                    )
-                    / "reuse"
-                )
+                folder = run_folder(self.root, capture, identity) / "reuse"
                 folder.mkdir(parents=True, exist_ok=True)
                 result = await self._admit(
                     capture, prepared, prior["bundle"], folder, cancel
@@ -620,15 +620,7 @@ class WandIngestion:
                 if cancel.is_set() or self._closing:
                     raise InterruptedError("Cancelled")
                 attempt = record["attempts"] + 1
-                folder = (
-                    self.root
-                    / (
-                        hashlib.sha256(capture.encode()).hexdigest()
-                        + "-"
-                        + identity[:12]
-                    )
-                    / f"attempt-{attempt}"
-                )
+                folder = run_folder(self.root, capture, identity) / f"attempt-{attempt}"
                 if folder.exists():
                     # A killed attempt never supplies a trusted completion receipt.
                     record["attempts"] = attempt

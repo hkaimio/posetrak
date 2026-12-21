@@ -263,7 +263,7 @@ def augment_bundle(source, destination, *, training_exclusion_margin_s=0.0):
         raise ValueError("Input bundle changed during numeric validation")
     destination.parent.mkdir(parents=True, exist_ok=True)
     staging = destination.parent / (
-        "." + destination.name + ".validation-" + uuid.uuid4().hex
+        "." + destination.name + "-" + uuid.uuid4().hex[:8]  # short: Windows limits a path to 259 characters
     )
     shutil.copytree(source, staging)
     for i, v in enumerate(values["result"]["videos"]):

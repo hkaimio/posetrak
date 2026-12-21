@@ -34,9 +34,14 @@ No decoder is imported at module load. No registry is opened by the hook.
 
 The default state/artifact root is the absolute session database path with `.wand-ingestion` appended.
 `wand_output_dir` overrides it. Operational records are hashed capture-ID JSON sidecars; they are not
-a new timing wire/schema and do not grant selection authority. A run directory holds only copies,
+a new timing wire/schema and do not grant selection authority. A run directory
+(`<12 hex of the capture>-<12 hex of the input identity>/attempt-N/`) holds only copies,
 requests, numeric artifacts and diagnostic receipts; source media are read-only. Sidecars are local
 operational history, not exported capture timing metadata.
+
+The analysis writes no path longer than 110 characters below this root (`WORK_PATH_BUDGET` in
+`pipeline/capture/wand_ingestion.py`; a test measures the longest one). Windows refuses paths of 260
+characters and more, so a session database path of up to 130 characters works.
 
 After a result is stored, the daemon copies its bundle (only the bundle) into the capture folder as
 `timing/<candidate id>/` and lists it in `capture.json`, so that `posetrak capture import` on another

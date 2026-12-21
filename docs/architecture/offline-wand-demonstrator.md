@@ -218,14 +218,36 @@ the T-wand's own LED geometry was measured.
   LED pixels, not world positions. Anchors (`--anchor-markers`) are fitted like tags and left out of
   the target; they link faces that no frame sees together, such as two faces back to back. A tag
   that no chain links to the reference refuses its bank.
-- **LED centres.** The brightest colour channel, white top-hats with line kernels of 0.15 tag sides
-  in eight directions 22.5° apart, of which the smallest counts: it keeps what is brighter than its
-  surroundings in every direction, the LED spots, and removes bright areas (paper, walls, windows)
-  and thin bright edges, into which the kernel along them fits. A round kernel keeps such edges: on
-  the T-wand's all-on walkaround a lit plank edge beside the row outshone the LEDs and was taken for
-  the row in most frames. Every seen tag grown by half its side is blanked (its white margin is as
-  thin as an LED row), then `led_centres` as in the still survey, with every other seen tag or
-  anchor as a neighbour.
+- **Frames read in parallel.** One process decodes a 4K 120 frames/s video at about 20 frames/s,
+  and every frame has to be decoded, as the skipped ones are references of later ones. The sampled
+  frames are split into consecutive parts, four per process, each decoded from its nearest keyframe
+  in its own process (`--workers`, default one per core, at most 8), OpenCV single-threaded in each.
+  A 45 s walkaround (5,400 frames, 1,088 sampled) takes about 2 minutes with 8 processes.
+- **LED spots.** White top-hats with line kernels of 0.15 tag sides in eight directions 22.5°
+  apart, of which the smallest counts: it keeps what is brighter than its surroundings in every
+  direction, the LED spots, and removes bright areas (paper, walls, windows) and thin bright edges,
+  into which the kernel along them fits. A round kernel keeps such edges: on the T-wand's all-on
+  walkaround a lit plank edge beside the row outshone the LEDs and was taken for the row in most
+  frames. The top-hat is taken of both the brightest and the darkest colour channel and the larger
+  counts: a coloured diffuser around the LEDs saturates the brightest channel along the whole row
+  (a blue channel at 220-255 between the LEDs as on them), while the LEDs' white cores still stand
+  out in the darkest channel (about 230 against 60-100 between them). The search runs on a copy of
+  the region within 4.5 tag sides of the tag, reduced so the tag side is at most 100 px; every seen
+  tag grown by a tenth is blanked. Only the strongest 400 local maxima are kept.
+- **The row.** A strip parallel to its tag's top edge maps into the tag's plane (through the
+  homography of the tag's corners) as a line parallel to the tag's x axis with evenly spaced LEDs,
+  from any viewpoint and however far the strip lies out of the tag's plane: central projection onto
+  a plane parallel to a line scales the line uniformly. Every pair of spots at most 15° off x, at
+  most 2 × 4 / 13 tag sides apart, seeds a row grown one pitch at a time (a spot within a quarter of
+  the pitch of the predicted place, the pitch refitted from the row so far); a row of 14 with an rms
+  off an even line of at most 0.12 pitch qualifies. The strip may lie above or below its tag, and
+  other tags may lie nearer to it than its own. A row with a spot one pitch beyond either end at
+  least 0.9 times as bright (core brightness in the darkest channel) as its median LED is refused as
+  ambiguous: a longer row, or this one shifted by an LED. The strip's aluminium end caps (about
+  0.85 of an LED) and the glow past its connector (about 0.5) are dimmer. Of the qualifying rows
+  the brightest wins. The centres are refined at full resolution to the centroid, within 0.4 pitch,
+  of what is brighter than the middle of the darkest and brightest value there, in the darkest
+  channel, where the blue halo does not pull them off the core.
 - **Triangulation.** Each LED from all its frames with the camera poses fixed: linear start, soft-L1
   fit, then plain fits on the sightings within 0.5 of that frame's image pitch (beyond that it is
   not the LED). Then again only from the frames in which most of the bank's LEDs agreed, so a frame
@@ -245,12 +267,14 @@ the T-wand's own LED geometry was measured.
   walkaround of the T-wand (one row, 74 agreeing frames, view turning 10-80°/s, median 18°/s), the
   LED residual was 0.03 pitch median at every speed, with no trend (correlation 0.03-0.09), so
   neither rolling shutter nor blur showed at that pace.
-- **Row next to its tag.** As in the still survey, a row is searched only nearer to its own tag than
-  to any other tag seen, which a beacon with each row beside its tag satisfies. On the T-wand the
-  rows run 0.43 m past neighbouring tags; in frames that see two tags the rule cuts a row and the
-  rest is filled with other bright spots, so its banks are refused except from frames that see one
-  tag. There, the row of tag 51 (bank 4) agreed with the wand's separately measured target within
-  1.4 mm median and 3.0 mm at worst (0.09 pitch), LED 0 at the same end.
+- **Viewing angle.** A strip in a diffuser channel shows each LED as the glow on the diffuser, which
+  moves against the LED as the view turns. On a beacon walkaround whose views of one face stayed 42°
+  to 78° from face on (median 49°), that bank's worst LED p95 error was 0.26 pitch; its views within
+  50° alone gave 0.11, while the other face, seen from 19° on, gave 0.15 from all its views. Walk
+  past each face straight on.
+- **The T-wand's rows** are parallel to their tags within 2°, 0.75 tag sides below them and up to
+  2.4 tag sides along them; the rows of banks 1 and 2 run side by side 22 mm apart and no two lie end
+  to end, so the row rule above holds for them too.
 
 **Storage.** A surveyed target is a small JSON file in `<session stem>.wand-targets/` beside the
 session, next to `<stem>.wand-analyses/`, with its report as `<id>.survey-report.json`. Not a table:

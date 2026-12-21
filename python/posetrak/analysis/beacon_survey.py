@@ -498,7 +498,7 @@ class Walkaround:
     Attributes:
         frames: Sharp sampled frames that show a known tag; corners undistorted.
         leds: Per entry of *frames*, bank id -> 14x2 undistorted LED centres in the order
-            ``led_centres`` gives (from the tag's left), for each bank whose LEDs were found.
+            ``walk_leds`` gives (from the tag's left), for each bank whose LEDs were found.
         sampled: Frames sampled.
         blurred: Sampled frames refused as blurred.
         without_tags: Sampled frames without a known tag.
@@ -542,6 +542,13 @@ def edge_width_px(gray, quad):
 
 
 SPOT_KERNEL = 0.15  # line kernel length in tag sides: longer than an LED spot, shorter than an edge
+SPOT_WORK_SIDE = 100.0  # spots are found where the tag side is at most this many pixels
+SPOT_LEVEL = 40  # least top-hat response of a candidate LED spot, grey levels
+MAX_SPOTS = 400  # the strongest candidate spots kept per tag
+ROW_ANGLE_DEG = 15.0  # a row runs at most this far from its tag's top edge, in the tag's plane
+ROW_TOLERANCE = 0.25  # a spot belongs to the row within this share of the pitch of its place
+ROW_MAX_RESIDUAL = 0.12  # rms distance of a row's spots from an even line, in pitches
+ROW_END_SHARE = 0.9  # a spot one pitch beyond a row's end at least this bright makes the row ambiguous
 
 
 def _line_kernels(length):
@@ -555,28 +562,152 @@ def _line_kernels(length):
     return kernels
 
 
+def _spot_map(channel, side):
+    """What is brighter than its surroundings in every direction: the smallest white top-hat of
+    *channel* with line kernels of ``SPOT_KERNEL`` tag sides in eight directions.
+
+    Spots stay; bright areas (paper, walls, windows) and thin bright edges (a lit plank edge, a
+    cable), into which the kernel along them fits, go. A round kernel keeps such edges, and they
+    can outshine the LEDs.
+
+    Args:
+        channel: One 8-bit channel.
+        side: The tag side in this image, pixels.
+
+    Returns:
+        The response, same shape and type as *channel*.
+    """
+    out = None
+    for kernel in _line_kernels(max(3, int(SPOT_KERNEL * side)) | 1):
+        hat = cv2.morphologyEx(channel, cv2.MORPH_TOPHAT, kernel)
+        out = hat if out is None else np.minimum(out, hat)
+    return out
+
+
+def _spot_peaks(spot):
+    """Local maxima of the lightly smoothed *spot* map of at least ``SPOT_LEVEL``.
+
+    Returns:
+        (N x 2 pixel positions, N responses), the ``MAX_SPOTS`` strongest.
+    """
+    smooth = cv2.GaussianBlur(spot.astype(np.float32), (0, 0), 1.0)
+    ys, xs = np.nonzero((smooth >= cv2.dilate(smooth, np.ones((5, 5), np.uint8))) & (smooth >= SPOT_LEVEL))
+    values = smooth[ys, xs]
+    keep = np.argsort(-values)[:MAX_SPOTS]
+    return np.c_[xs, ys][keep].astype(float), values[keep]
+
+
+def _even_row(points, brightness, max_pitch):
+    """The 14 points that form a bank's row, ordered from the tag's left.
+
+    *points* are in the tag's plane (tag sides, x along its top edge). A strip parallel to that
+    edge maps there to a line parallel to x with its LEDs evenly spaced, from any viewpoint and at
+    any distance of the strip from the tag's plane: central projection onto a plane parallel to a
+    line scales the line uniformly. So every pair of points at most ``ROW_ANGLE_DEG`` off x seeds
+    a row, grown one pitch at a time with the pitch refitted, and kept when it has 14 points with
+    an rms off an even line of at most ``ROW_MAX_RESIDUAL`` pitch. A row is refused as ambiguous
+    when a point one pitch beyond either end is nearly as bright as its LEDs: a longer row, or this
+    one shifted by an LED. The strip's end caps and glow past its connector are dimmer. Of the
+    rows left, the brightest wins.
+
+    Args:
+        points: N x 2 candidate spots in the tag's plane.
+        brightness: N core brightnesses of the spots.
+        max_pitch: Longest pitch to consider, tag sides.
+
+    Returns:
+        14 indices into *points*, or None.
+    """
+    from scipy.spatial import cKDTree
+
+    if len(points) < LEDS_PER_BANK:
+        return None
+    tree = cKDTree(points)
+    slope = math.tan(math.radians(ROW_ANGLE_DEG))
+    pairs = tree.query_pairs(max_pitch, output_type="ndarray")
+    if not len(pairs):
+        return None
+    pairs = np.r_[pairs, pairs[:, ::-1]]
+    step = points[pairs[:, 1]] - points[pairs[:, 0]]
+    ok = (step[:, 0] > 0) & (np.abs(step[:, 1]) <= slope * step[:, 0])
+    first, step = pairs[ok, 0], step[ok]
+    chain = [first, pairs[ok, 1]]
+    for k in range(2, LEDS_PER_BANK):
+        distance, nearest = tree.query(points[first] + k * step)
+        hit = distance < ROW_TOLERANCE * np.hypot(step[:, 0], step[:, 1])
+        first, nearest = first[hit], nearest[hit]
+        chain = [c[hit] for c in chain] + [nearest]
+        step = (points[nearest] - points[first]) / k
+        if not len(first):
+            return None
+    index = np.arange(LEDS_PER_BANK)
+    best = None
+    for row in np.unique(np.array(chain).T, axis=0):
+        if len(set(row)) != LEDS_PER_BANK:
+            continue
+        (dx, dy), origin = np.polyfit(index, points[row], 1)
+        pitch = math.hypot(dx, dy)
+        if dx <= 0 or abs(dy) > slope * dx:
+            continue
+        line = origin + np.outer(index, [dx, dy])
+        if np.sqrt(np.mean(np.sum((points[row] - line) ** 2, axis=1))) > ROW_MAX_RESIDUAL * pitch:
+            continue
+        level = float(np.median(brightness[row]))
+        beyond = tree.query_ball_point(np.array([origin - [dx, dy], origin + LEDS_PER_BANK * np.array([dx, dy])]),
+                                       ROW_TOLERANCE * pitch)
+        if any(brightness[i] >= ROW_END_SHARE * level for near in beyond for i in near):
+            continue
+        if best is None or level > best[0]:
+            best = (level, list(row))
+    return None if best is None else best[1]
+
+
+def _refine_centres(channel, centres):
+    """Each centre moved, twice, to the centroid of what is brighter than the middle of the
+    darkest and brightest value within 0.4 of the pitch around it."""
+    h, w = channel.shape
+    radius = max(2, int(0.4 * float(np.median(np.linalg.norm(np.diff(centres, axis=0), axis=1)))))
+    out = []
+    for c in np.asarray(centres, float):
+        for _ in range(2):
+            cx, cy = int(round(c[0])), int(round(c[1]))
+            x0, y0 = max(0, cx - radius), max(0, cy - radius)
+            win = channel[y0:min(h, cy + radius + 1), x0:min(w, cx + radius + 1)].astype(np.float32)
+            if win.size == 0:
+                break
+            weight = np.clip(win - 0.5 * (float(win.max()) + float(win.min())), 0, None)
+            if weight.sum() <= 0:
+                break
+            gy, gx = np.mgrid[y0:y0 + win.shape[0], x0:x0 + win.shape[1]]
+            c = np.array([(gx * weight).sum(), (gy * weight).sum()]) / weight.sum()
+        out.append(c)
+    return np.array(out)
+
+
 def walk_leds(image, quads, banks):
     """Each bank's LED centres in one frame with all LEDs lit.
 
-    A lit LED is a small bright spot. White top-hats of the brightest colour channel with line
-    kernels of ``SPOT_KERNEL`` tag sides in eight directions, of which the smallest counts, keep
-    what is brighter than its surroundings in every direction: spots, but not bright areas
-    (paper, walls, windows) and not thin bright edges (a lit plank edge, a cable), which the
-    kernel along them fits into. A round kernel keeps such edges, and they outshine the LEDs. The white margin around a tag is as narrow as an LED row,
-    so each tag, grown by half its side (a margin of a quarter side), is blanked. Then
-    ``led_centres`` finds the row near the tag.
+    A bank's strip runs parallel to its tag's top edge, above or below it, within ``LED_REACH``
+    tag sides. Candidate spots (``_spot_map``) are taken from both the brightest and the darkest
+    colour channel: a coloured diffuser around the LEDs saturates the brightest channel, in which
+    the LEDs then vanish, while their white cores still stand out in the darkest. The search runs
+    on a copy reduced so the tag side is at most ``SPOT_WORK_SIDE`` pixels, as LED spots stay a
+    few pixels wide there. Every seen tag is blanked; the spots are mapped into the bank's tag
+    plane and ``_even_row`` picks the row, ranking spots by their core brightness in the darkest
+    channel. The centres are refined at full resolution in the darkest channel, in which the
+    halo around a core does not pull them.
 
     Args:
         image: The frame, BGR, native pixels.
-        quads: Marker id -> 4x2 corners in this frame, of every known marker seen: a row is
-            searched only nearer to its tag than to any other marker.
+        quads: Marker id -> 4x2 corners in this frame, of every known marker seen.
         banks: Bank id -> tag id.
 
     Returns:
         Bank id -> 14x2 native-pixel centres from the tag's left, for each bank found.
     """
-    bright = image.max(axis=2)
-    h, w = bright.shape
+    h, w = image.shape[:2]
+    unit_square = np.float32([[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]])
+    max_pitch = 2 * LED_REACH / (LEDS_PER_BANK - 1)
     found = {}
     for bank, tag in banks.items():
         if tag not in quads:
@@ -588,23 +719,121 @@ def walk_leds(image, quads, banks):
         x0, y0, x1, y1 = max(0, cx - r), max(0, cy - r), min(w, cx + r + 1), min(h, cy + r + 1)
         if x1 - x0 < 3 or y1 - y0 < 3:
             continue
-        roi = bright[y0:y1, x0:x1]
-        lit = np.min([cv2.morphologyEx(roi, cv2.MORPH_TOPHAT, k)
-                      for k in _line_kernels(max(3, int(SPOT_KERNEL * side)) | 1)], axis=0).astype(np.float32)
+        b, g, red = cv2.split(image[y0:y1, x0:x1])
+        bright, dark = cv2.max(cv2.max(b, g), red), cv2.min(cv2.min(b, g), red)
+        scale = min(1.0, SPOT_WORK_SIDE / side)
+
+        def reduced(channel):
+            return channel if scale == 1.0 else cv2.resize(channel, None, fx=scale, fy=scale,
+                                                           interpolation=cv2.INTER_AREA)
+
+        spot = np.maximum(_spot_map(reduced(bright), side * scale), _spot_map(reduced(dark), side * scale))
         offset = np.array([x0, y0], float)
-        for quad in quads.values():  # the tags with a white margin of a quarter side
-            grown = (np.asarray(quad, float) - np.mean(quad, 0)) * 1.5 + np.mean(quad, 0) - offset
-            cv2.fillConvexPoly(lit, np.rint(grown).astype(np.int32), 0)
-        others = [np.asarray(v, float) - offset for k2, v in quads.items() if k2 != tag]
-        centres = led_centres(lit, q - offset, others, reach=LED_REACH)
-        if centres is not None:
-            found[bank] = centres + offset
+        for quad in quads.values():  # tags hold no LEDs; their cells and corners are spots too
+            grown = (np.asarray(quad, float) - np.mean(quad, 0)) * 1.1 + np.mean(quad, 0) - offset
+            cv2.fillConvexPoly(spot, np.rint(grown * scale).astype(np.int32), 0)
+        spots, _ = _spot_peaks(spot)
+        if len(spots) < LEDS_PER_BANK:
+            continue
+        spots = (spots + 0.5) / scale - 0.5
+        to_tag = cv2.getPerspectiveTransform(np.float32(q - offset), unit_square)
+        plane = cv2.perspectiveTransform(spots.reshape(-1, 1, 2), to_tag).reshape(-1, 2)
+        near = np.hypot(plane[:, 0], plane[:, 1]) < LED_REACH
+        spots, plane = spots[near], plane[near]
+        core = cv2.GaussianBlur(dark, (0, 0), 1.5)
+        brightness = core[np.clip(np.rint(spots[:, 1]).astype(int), 0, core.shape[0] - 1),
+                          np.clip(np.rint(spots[:, 0]).astype(int), 0, core.shape[1] - 1)].astype(float)
+        row = _even_row(plane, brightness, max_pitch)
+        if row is not None:
+            found[bank] = _refine_centres(dark, spots[row]) + offset
     return found
 
 
+def _sample_frames(path, banks, marker_ids, dictionary, first_frame, last_frame, stride, max_blur_px,
+                   image_size):
+    """Tags and LEDs of every *stride*-th frame in [*first_frame*, *last_frame*) of one video.
+
+    Args:
+        path: The video file.
+        banks: Bank id -> tag id.
+        marker_ids: Every marker id to keep.
+        dictionary: ArUco dictionary name.
+        first_frame: First frame to sample.
+        last_frame: Frame to stop before.
+        stride: Use every this many frames.
+        max_blur_px: Refuse a frame whose tags' median edge width is wider than this.
+        image_size: (width, height) the frames must have, None if unknown.
+
+    Returns:
+        Per sampled frame in order: None without a known tag, the edge width when blurred, else
+        (frame index, marker id -> 4x2 corners, bank id -> 14x2 LED centres, edge width) in
+        native pixels.
+
+    Raises:
+        ValueError: If the frames are not *image_size*.
+    """
+    from posetrak.detection.frame_source import iter_frames
+
+    params = cv2.aruco.DetectorParameters()
+    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    detector = cv2.aruco.ArucoDetector(
+        cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary)), params)
+    samples = []
+    for index, image in iter_frames(str(path), first_frame, last_frame, stride):
+        if image_size and tuple(image_size) != (image.shape[1], image.shape[0]):
+            raise ValueError(f"{path}: frames are {image.shape[1]}x{image.shape[0]}, the intrinsics "
+                             f"are for {image_size[0]}x{image_size[1]}; use the calibration of the "
+                             "camera in the mode that filmed the video")
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        found, ids, _ = detector.detectMarkers(gray)
+        quads = {int(k): q.reshape(4, 2).astype(float)
+                 for q, k in zip(found, [] if ids is None else ids.ravel()) if int(k) in marker_ids}
+        if not quads:
+            samples.append(None)
+            continue
+        blur = float(np.median([edge_width_px(gray, q) for q in quads.values()]))
+        if blur > max_blur_px:
+            samples.append(blur)
+            continue
+        samples.append((index, quads, walk_leds(image, quads, banks), blur))
+    return samples
+
+
+def _sample_frames_in_worker(*args):
+    """``_sample_frames`` in a pool process, OpenCV single-threaded: the processes fill the cores."""
+    cv2.setNumThreads(1)
+    return _sample_frames(*args)
+
+
+def _video_frames(path):
+    """The number of frames of a video, from its header or else its duration; None if neither."""
+    import av
+
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        if stream.frames:
+            return int(stream.frames)
+        if stream.duration and stream.average_rate:
+            return int(round(float(stream.duration * stream.time_base) * float(stream.average_rate)))
+    return None
+
+
+def default_walk_workers():
+    """Processes ``read_walkaround`` uses by default: one per core, at most eight."""
+    import os
+
+    return max(1, min(8, os.cpu_count() or 1))
+
+
 def read_walkaround(path, state, banks, marker_ids, dictionary, *, stride=5, first_frame=0,
-                    last_frame=None, max_blur_px=4.0, image_size=None, log=lambda message: None):
+                    last_frame=None, max_blur_px=4.0, image_size=None, workers=None,
+                    log=lambda message: None):
     """Sample a walkaround video: sharp frames, their tag corners and LED centres.
+
+    With more than one worker the sampled frames are split into consecutive parts, a few per
+    worker, that separate processes decode from their nearest keyframe on: one process decodes a
+    4K video at about a fifth of its frame rate, and every frame has to be decoded, not only the
+    sampled ones, as the others are references of later frames.
 
     Args:
         path: The video file.
@@ -618,6 +847,7 @@ def read_walkaround(path, state, banks, marker_ids, dictionary, *, stride=5, fir
         max_blur_px: Refuse a frame whose tags' edges are wider than this (``edge_width_px``,
             median over the frame's known tags).
         image_size: (width, height) the intrinsics were calibrated for, None if unknown.
+        workers: Processes to read with; None for ``default_walk_workers``, 1 for this one.
         log: Called with a progress line at a time.
 
     Returns:
@@ -628,37 +858,46 @@ def read_walkaround(path, state, banks, marker_ids, dictionary, *, stride=5, fir
     """
     from app.setup.extrinsics_solver import _undistort_pts
     from posetrak.calibration.video_marker_body import FrameObservation
-    from posetrak.detection.frame_source import iter_frames
 
-    params = cv2.aruco.DetectorParameters()
-    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-    detector = cv2.aruco.ArucoDetector(
-        cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary)), params)
+    workers = default_walk_workers() if workers is None else max(1, workers)
+    end = last_frame
+    if workers > 1 and end is None:
+        end = _video_frames(path)
+    starts = list(range(first_frame, end, stride)) if end is not None else []
+    parts = []
+    if workers > 1 and len(starts) >= 2 * workers:
+        bounds = np.linspace(0, len(starts), min(len(starts), 4 * workers) + 1).astype(int)
+        parts = [(starts[a], starts[b] if b < len(starts) else (last_frame or 10**9))
+                 for a, b in zip(bounds[:-1], bounds[1:]) if b > a]
+    args = (path, banks, set(marker_ids), dictionary)
+    rest = (stride, max_blur_px, image_size)
+    if not parts:
+        results = [_sample_frames(*args, first_frame, last_frame or 10**9, *rest)]
+    else:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+
+        log(f"  reading {len(starts)} frames in {len(parts)} parts with {workers} processes")
+        with ProcessPoolExecutor(workers, multiprocessing.get_context("spawn")) as pool:
+            futures = [pool.submit(_sample_frames_in_worker, *args, a, b, *rest) for a, b in parts]
+            results, done = [], 0
+            for future in futures:
+                results.append(future.result())
+                done += len(results[-1])
+                log(f"  {done} frames sampled")
     walk = Walkaround([], [])
-    for index, image in iter_frames(str(path), first_frame, last_frame or 10**9, stride):
+    for sample in (s for part in results for s in part):
         walk.sampled += 1
-        if image_size and tuple(image_size) != (image.shape[1], image.shape[0]):
-            raise ValueError(f"{path}: frames are {image.shape[1]}x{image.shape[0]}, the intrinsics "
-                             f"are for {image_size[0]}x{image_size[1]}; use the calibration of the "
-                             "camera in the mode that filmed the video")
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        found, ids, _ = detector.detectMarkers(gray)
-        quads = {int(k): q.reshape(4, 2).astype(float)
-                 for q, k in zip(found, [] if ids is None else ids.ravel()) if int(k) in marker_ids}
-        if not quads:
+        if sample is None:
             walk.without_tags += 1
-            continue
-        blur = float(np.median([edge_width_px(gray, q) for q in quads.values()]))
-        if blur > max_blur_px:
+        elif not isinstance(sample, tuple):
             walk.blurred += 1
-            continue
-        leds = walk_leds(image, quads, banks)
-        walk.frames.append(FrameObservation(index, {str(k): _undistort_pts(q, state)
-                                                    for k, q in quads.items()}))
-        walk.leds.append({b: _undistort_pts(c, state) for b, c in leds.items()})
-        walk.blur_px.append(blur)
-        if walk.sampled % 200 == 0:
-            log(f"  {walk.sampled} frames sampled, {len(walk.frames)} sharp with tags")
+        else:
+            index, quads, leds, blur = sample
+            walk.frames.append(FrameObservation(index, {str(k): _undistort_pts(q, state)
+                                                        for k, q in quads.items()}))
+            walk.leds.append({b: _undistort_pts(c, state) for b, c in leds.items()})
+            walk.blur_px.append(blur)
     log(f"{walk.sampled} frames sampled: {len(walk.frames)} used, {walk.blurred} blurred, "
         f"{walk.without_tags} without tags")
     return walk

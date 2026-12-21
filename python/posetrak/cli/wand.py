@@ -549,13 +549,15 @@ def beacon_survey(ctx, database, capture_id, start, end, banks, tag_size, revers
 @click.option("--last-frame", type=int, default=None, help="Frame to stop before (default: the end).")
 @click.option("--max-blur-px", type=float, default=4.0, show_default=True,
               help="Skip frames whose tag edges are wider than this many pixels (about 3 when sharp in 4K).")
+@click.option("--workers", type=int, default=None,
+              help="Processes that read the video, each a part of it (default: one per core, at most 8).")
 @click.option("--id", "target_id", help="The target's identity (default: beacon-<tags>-<time>).")
 @click.option("--output", type=click.Path(dir_okay=False, path_type=Path),
               help="Target file (default: stored with the session, where wand analyze finds it).")
 @click.pass_context
 @guarded
 def beacon_walkaround(ctx, database, video, intrinsics, banks, tag_size, reversed_banks, anchor_markers,
-                      dictionary, stride, first_frame, last_frame, max_blur_px, target_id, output):
+                      dictionary, stride, first_frame, last_frame, max_blur_px, workers, target_id, output):
     """Survey a static beacon from one camera walked around it with all LEDs lit.
 
     The camera pose of every sharp frame and the beacon tags' poses are fitted together to the
@@ -573,6 +575,8 @@ def beacon_walkaround(ctx, database, video, intrinsics, banks, tag_size, reverse
 
     if stride < 1:
         raise click.BadParameter("give --stride 1 or more")
+    if workers is not None and workers < 1:
+        raise click.BadParameter("give --workers 1 or more")
     pairs = [_bank_option(b) for b in banks]
     banks = dict(pairs)
     if len(banks) != len(pairs) or len(set(banks.values())) != len(pairs):
@@ -586,7 +590,7 @@ def beacon_walkaround(ctx, database, video, intrinsics, banks, tag_size, reverse
     log = (lambda message: click.echo(message, err=True))
     walk = bs.read_walkaround(video, calibration.state, banks, set(banks.values()) | set(anchors),
                               dictionary, stride=stride, first_frame=first_frame, last_frame=last_frame,
-                              max_blur_px=max_blur_px, log=log,
+                              max_blur_px=max_blur_px, workers=workers, log=log,
                               image_size=None if None in (calibration.image_width, calibration.image_height)
                               else (calibration.image_width, calibration.image_height))
     tags = sorted(banks.values())

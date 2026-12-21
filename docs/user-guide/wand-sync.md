@@ -161,8 +161,9 @@ per face, record a separate video:
   stabilization and lens correction off. Lock a short shutter, 1/240 s or shorter, so that the LEDs
   do not bloom into one line and the tags stay sharp while you move.
 - Walk slowly around the beacon at 1 to 2 m, holding the camera at the beacon's height and
-  keeping the whole face, tag and LED row, in the picture. Cover each face from at least 40° to
-  either side of straight on. A lap of 30 s or more is right, the view turning no faster than about 40° a second;
+  keeping the whole face, tag and LED row, in the picture. Pass straight in front of each face and
+  cover it from at least 40° to either side: through a diffuser the LEDs seem to move as the view
+  turns, so a face seen only from the side is refused for *LED reprojection error*. A lap of 30 s or more is right, the view turning no faster than about 40° a second;
   at that pace neither motion blur nor the camera's rolling shutter shows in the result. At
   120 frames/s and the default `--stride 5` a lap gives several hundred frames, far more than the
   eight a bank needs.
@@ -170,8 +171,9 @@ per face, record a separate video:
   dictionary nearby (on the floor or a stand, still for the whole video) that the camera sees
   together with each face's tag, and name them with `--anchor-markers`. A beacon whose faces the
   camera sees together needs none.
-- Each LED row must lie nearer to its own tag than to any other tag in view, as for the still
-  survey.
+- Each LED row must run parallel to its tag's top edge (within 15°), above or below the tag, its
+  LEDs within four tag sides of the tag's centre. Other tags may be nearer to the row than its own.
+  The LEDs are found by their white cores, also inside a coloured diffuser.
 
 ```sh
 posetrak wand beacon walkaround --database session.db --video walk.mp4 --intrinsics CALIBRATION \
@@ -185,6 +187,8 @@ posetrak wand beacon walkaround --database session.db --video walk.mp4 --intrins
   session or the registry. The video must be the size it was calibrated for.
 - `--stride`, `--first-frame`, `--last-frame`: which frames are used; `--max-blur-px` skips frames
   whose tag edges are blurred wider than that (default 4 pixels; about 3 when sharp in 4K).
+- `--workers`: processes that read the video, each a part of it (default one per core, at most 8).
+  A 45 s 4K walkaround takes about 2 minutes with 8.
 
 The command fits the camera position of every sharp frame and the tags' positions together, in the
 frame of the tag of the lowest bank number, and triangulates every LED over the frames that found
@@ -199,7 +203,8 @@ spacing, length and straightness of the row. A bank is refused, and nothing is w
   anchor that leads there. Add anchors and walk again.
 - *LEDs found in … frame(s)* or *LEDs agree in … frame(s)*: the row was not found beside its tag:
   the beacon is not in all-on mode, the LEDs are clipped out of the picture, the frames are blurred
-  (walk slower, shorten the exposure), or the bank is bound to the wrong tag.
+  (walk slower, shorten the exposure), the row does not run along its tag, or the bank is bound to
+  the wrong tag.
 - *seen from … direction(s)*: the views do not spread over at least 15°; walk further round.
 - *LEDs lie … from tag …*: the row found is too far from its tag to be its bank; check `--bank`.
 - *an LED agrees in …* or *LED reprojection error …*: the frames disagree about the LEDs:

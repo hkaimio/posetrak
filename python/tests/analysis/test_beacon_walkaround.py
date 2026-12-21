@@ -10,7 +10,7 @@ import numpy as np
 
 from app.setup.extrinsics_solver import CamCalibState
 from posetrak.analysis.beacon_survey import (
-    Walkaround, edge_width_px, render_walkaround_report, survey_walkaround, walk_leds,
+    Walkaround, edge_width_px, read_walkaround, render_walkaround_report, survey_walkaround, walk_leds,
 )
 from posetrak.calibration.session_cameras import Intrinsics
 from posetrak.calibration.video_marker_body import FrameObservation
@@ -241,7 +241,7 @@ def test_walkaround_command_surveys_a_rendered_video(tmp_path, monkeypatch):
     session.write_bytes(b"")
     args = ["wand", "beacon", "walkaround", "--database", str(session), "--video", str(video),
             "--intrinsics", "intr", "--bank", "1=70", "--bank", "2=71", "--tag-size", str(TAG),
-            "--anchor-markers", "90,91,92,93", "--stride", "1", "--id", "walk-70"]
+            "--anchor-markers", "90,91,92,93", "--stride", "1", "--workers", "2", "--id", "walk-70"]
 
     result = CliRunner().invoke(main, args)
 
@@ -267,3 +267,85 @@ def test_a_bright_edge_beside_the_row_is_not_taken_for_it():
     cv2.line(image, (150, 225), (750, 215), (220, 255, 255), 4)  # a lit plank edge, brighter
     found = walk_leds(image, {70: quad}, {1: 70})
     assert np.abs(found[1] - leds).max() < 1.0
+
+
+# ------------------------------------------------------------------ LED rows in single frames
+
+QUAD = np.array([[400, 300], [500, 300], [500, 400], [400, 400]], float)
+
+
+def _strip(image, leds, *, core=(255, 255, 255), glow=None):
+    """LEDs as round white cores, optionally in a glowing diffuser band along the row."""
+    if glow is not None:
+        cv2.line(image, tuple(np.rint(leds[0]).astype(int)), tuple(np.rint(leds[-1]).astype(int)),
+                 glow, 14)
+    for x, y in leds:
+        cv2.circle(image, (int(round(x)), int(round(y))), 4, core, -1)
+    return cv2.GaussianBlur(image, (0, 0), 0.8)
+
+
+def _tag(image, quad, tag=70):
+    gray = np.full(image.shape[:2], 0, np.uint8)
+    gray[:] = image[..., 0]
+    margin = quad.mean(0) + (quad - quad.mean(0)) * 1.4
+    _paint_quad(gray, np.full((60, 60), 255, np.uint8), margin)
+    _paint_quad(gray, cv2.aruco.generateImageMarker(
+        cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_1000), tag, 120), quad)
+    image[:] = gray[..., None]
+
+
+def test_a_row_below_its_tag_and_beside_another_tag_is_found():
+    image = np.full((700, 1000, 3), 40, np.uint8)
+    leds = np.array([[300 + 23.5 * i, 470.0] for i in range(14)])
+    other = QUAD + [330, 190]  # a room marker nearer to the row's right end than its own tag
+    _tag(image, QUAD)
+    _tag(image, other, 65)
+    image = _strip(image, leds)
+    found = walk_leds(image, {70: QUAD, 65: other}, {1: 70})
+    assert np.abs(found[1] - leds).max() < 1.0
+
+
+def test_leds_in_a_diffuser_that_saturates_the_brightest_channel():
+    image = np.full((600, 900, 3), 40, np.uint8)
+    leds = np.array([[300 + 23.5 * i, 250.0] for i in range(14)])
+    image = _strip(image, leds, glow=(255, 110, 90))  # blue, saturated between the LEDs
+    found = walk_leds(image, {70: QUAD}, {1: 70})
+    assert np.abs(found[1] - leds).max() < 1.0
+
+
+def test_a_row_not_along_its_tag_is_not_taken_for_it():
+    image = np.full((600, 900, 3), 40, np.uint8)
+    leds = np.array([[300 + 18.0 * i, 470.0 - 13.0 * i] for i in range(14)])  # 36 degrees off
+    image = _strip(image, leds)
+    assert walk_leds(image, {70: QUAD}, {1: 70}) == {}
+
+
+def test_a_dim_end_cap_is_left_out_but_a_fifteenth_led_refuses_the_row():
+    leds = np.array([[300 + 23.5 * i, 250.0] for i in range(14)])
+    image = np.full((600, 900, 3), 40, np.uint8)
+    cv2.circle(image, (int(300 - 23.5), 250), 4, (170, 170, 170), -1)  # the strip's end cap
+    image = _strip(image, leds)
+    found = walk_leds(image, {70: QUAD}, {1: 70})
+    assert np.abs(found[1] - leds).max() < 1.0
+
+    image = np.full((600, 900, 3), 40, np.uint8)
+    image = _strip(image, np.r_[leds, [[300 + 23.5 * 14, 250.0]]])
+    assert walk_leds(image, {70: QUAD}, {1: 70}) == {}
+
+
+def test_reading_in_several_processes_gives_what_one_reads(tmp_path):
+    faces = _faces()
+    video = tmp_path / "walk.mp4"
+    _render(video, np.arange(0, 360, 9.0), faces, _anchors())
+    state = CamCalibState(video_id="intr", label="intr", K=RK, K_orig=RK, dist=np.zeros(5), fisheye=False)
+    args = (video, state, {1: 70, 2: 71}, {70, 71, 90, 91, 92, 93}, "DICT_4X4_1000")
+
+    one = read_walkaround(*args, stride=2, workers=1)
+    two = read_walkaround(*args, stride=2, workers=2)
+
+    assert (one.sampled, one.blurred, one.without_tags) == (two.sampled, two.blurred, two.without_tags)
+    assert one.sampled == 20
+    assert [f.frame for f in one.frames] == [f.frame for f in two.frames]
+    for a, b in zip(one.leds, two.leds):
+        assert sorted(a) == sorted(b)
+        assert all(np.allclose(a[k], b[k]) for k in a)

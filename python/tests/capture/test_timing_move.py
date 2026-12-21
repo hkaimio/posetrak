@@ -20,7 +20,6 @@ import pytest
 
 from pipeline.capture import wand_ingestion
 from posetrak.db import capture_json
-from posetrak.db.wand_analysis import select_wand_candidate
 from posetrak.sync.from_analysis import fingerprint
 from posetrak.sync.from_wand_analysis import camera_model, compile_wand_candidate
 from tests.capture.test_capture_json import _import, _workstation
@@ -83,7 +82,7 @@ def _lens(conn: sqlite3.Connection, lens_id: str, mode_id: str, fx: float = 100.
 
 
 def _laptop(tmp_path: Path, monkeypatch, *, contradictory: bool = False, decoder=OLD_DECODER,
-            select: bool = False) -> tuple[Rig, Path]:
+            selected: bool = True) -> tuple[Rig, Path]:
     """A daemon capture of three cameras whose ingestion stored the fixture's result; its capture folder."""
     monkeypatch.setenv("POSETRAK_VERIFIED_FILES", str(tmp_path / "verified.db"))
     (tmp_path / "laptop").mkdir()
@@ -120,10 +119,8 @@ def _laptop(tmp_path: Path, monkeypatch, *, contradictory: bool = False, decoder
 
     record = asyncio.run(go())
     assert record["state"] == "stored", record
-    if select:
-        key, manifest = rig.session.execute("SELECT sync_config_id, manifest_json FROM sync_wand_analyses").fetchone()
-        select_wand_candidate(rig.session, rig.ctl.capture_id, key, json.loads(manifest)["offline_admission"]["bundle"],
-                              accept_unknown_uncertainty=True)
+    if not selected:  # as if made before a ready result was selected by itself
+        rig.session.execute("DELETE FROM capture_sync_selections")
         rig.session.commit()
         rig.ctl._mirror(rig.ctl.capture_id)
     return rig, rig.videos / "capture-001"
@@ -147,11 +144,11 @@ def _rows(session_path: Path, sql: str) -> list:
 
 
 def test_a_ready_result_moves_with_its_selection_and_reimport_adds_nothing(tmp_path, monkeypatch, cleanup) -> None:
-    rig, folder = _laptop(tmp_path, monkeypatch, select=True)
+    rig, folder = _laptop(tmp_path, monkeypatch)
     cleanup(rig)
     doc = _doc(folder)
     [entry] = doc["timing"]
-    assert (entry["state"], entry["selected"]) == ("ready", True)
+    assert (entry["state"], entry["selected"], entry["selected_by"]) == ("ready", True, "daemon")
     assert (folder / entry["bundle"] / "result.json").is_file()
     assert entry["fingerprint"]["decoder"] == OLD_DECODER
     assert {s["intrinsics_calibration_id"] for s in entry["fingerprint"]["sources"].values()} == {"lens-a"}
@@ -163,7 +160,8 @@ def test_a_ready_result_moves_with_its_selection_and_reimport_adds_nothing(tmp_p
     session_path, registry_path = _workstation(tmp_path)
     result = _import(session_path, registry_path, folder)
     assert result.exit_code == 0, result.output
-    assert f"timing {entry['candidate_id'][:12]}: Ready (analysed on the capture computer), selected" in result.output
+    assert f"timing {entry['candidate_id'][:12]}: Ready (analysed on the capture computer), selected as on the capture computer" \
+        in result.output
     laptop = sqlite3.connect(rig.session.execute("PRAGMA database_list").fetchone()[2])
     assert _rows(session_path, "SELECT id FROM captures") == laptop.execute("SELECT id FROM captures").fetchall()
     assert _rows(session_path, "SELECT id, intrinsics_calibration_id FROM capture_videos ORDER BY id") == \
@@ -180,9 +178,55 @@ def test_a_ready_result_moves_with_its_selection_and_reimport_adds_nothing(tmp_p
 
     again = _import(session_path, registry_path, folder)
     assert again.exit_code == 0, again.output
+    assert "(analysed on the capture computer), selected already" in again.output
     assert _rows(session_path, "SELECT COUNT(*) FROM sync_wand_analyses") == [(1,)]
     assert _rows(session_path, "SELECT COUNT(*) FROM sync_configs") == [(1,)]
     assert _rows(session_path, "SELECT sync_config_id FROM capture_sync_selections") == [(key,)]
+
+
+def test_import_selects_a_ready_result_the_capture_computer_did_not(tmp_path, monkeypatch, cleanup) -> None:
+    rig, folder = _laptop(tmp_path, monkeypatch, selected=False)
+    cleanup(rig)
+    assert _doc(folder)["timing"][0]["selected"] is False
+    session_path, registry_path = _workstation(tmp_path)
+    result = _import(session_path, registry_path, folder)
+    assert result.exit_code == 0, result.output
+    assert "selected: it is Ready and the capture had no selected timing" in result.output
+    assert _rows(session_path, "SELECT sync_config_id FROM capture_sync_selections") == \
+        _rows(session_path, "SELECT sync_config_id FROM sync_wand_analyses")
+
+
+@pytest.mark.parametrize("recorded,kept", [("manual", "manual"), ("daemon", "import"), (None, "manual")])
+def test_import_keeps_a_persons_choice_apart_from_an_automatic_one(
+        tmp_path, monkeypatch, cleanup, recorded, kept) -> None:
+    rig, folder = _laptop(tmp_path, monkeypatch)
+    cleanup(rig)
+    doc = _doc(folder)
+    doc["timing"][0]["selected_by"] = recorded
+    if recorded is None:  # a folder written before the origin was recorded
+        del doc["timing"][0]["selected_by"]
+    capture_json.write(folder, doc)
+    session_path, registry_path = _workstation(tmp_path)
+    assert _import(session_path, registry_path, folder).exit_code == 0
+    assert _rows(session_path, "SELECT selected_by FROM capture_sync_selections") == [(kept,)]
+
+
+def test_import_never_replaces_a_selection(tmp_path, monkeypatch, cleanup) -> None:
+    rig, folder = _laptop(tmp_path, monkeypatch)
+    cleanup(rig)
+    doc = _doc(folder)
+    timing = doc.pop("timing")
+    capture_json.write(folder, doc)
+    session_path, registry_path = _workstation(tmp_path)
+    assert _import(session_path, registry_path, folder).exit_code == 0
+    with sqlite3.connect(session_path) as conn:
+        conn.execute("INSERT INTO sync_configs (id, shot_id) SELECT 'by-hand', id FROM captures")
+        conn.execute("INSERT INTO capture_sync_selections (capture_id, sync_config_id) SELECT id, 'by-hand' FROM captures")
+    capture_json.write(folder, dict(doc, timing=timing))
+    result = _import(session_path, registry_path, folder)
+    assert result.exit_code == 0, result.output
+    assert "not selected: the capture has another selected timing" in result.output
+    assert _rows(session_path, "SELECT sync_config_id FROM capture_sync_selections") == [("by-hand",)]
 
 
 def test_a_result_that_is_not_ready_comes_without_the_selection(tmp_path, monkeypatch, cleanup) -> None:
@@ -225,7 +269,7 @@ def test_a_result_of_other_videos_is_not_imported_and_says_why(tmp_path, monkeyp
 
 
 def test_a_video_with_another_lens_imports_the_result_with_a_note(tmp_path, monkeypatch, cleanup) -> None:
-    rig, folder = _laptop(tmp_path, monkeypatch, select=True)
+    rig, folder = _laptop(tmp_path, monkeypatch)
     cleanup(rig)
     doc = _doc(folder)
     lens_a = next(r for r in doc["cameras"]["intrinsics_calibrations"] if r["id"] == "lens-a")

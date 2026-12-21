@@ -43,7 +43,7 @@ def _open_session_required(ctx: click.Context) -> sqlite3.Connection:
 
 @video_group.command("list")
 @click.option("--capture", "capture_id", default=None, metavar="ID",
-              help="Filter to one capture (prefix accepted).")
+              help="Filter to one capture (number, id or unique id prefix).")
 @click.pass_context
 def cmd_list(ctx: click.Context, capture_id: str | None) -> None:
     """List video files across all captures (or one capture).
@@ -176,7 +176,7 @@ def cmd_locate(ctx: click.Context, video_id: str, new_path: str) -> None:
 @click.option("--to",   "new_prefix", required=True, metavar="NEW_PREFIX",
               help="Replacement prefix (e.g. D:\\mocap).")
 @click.option("--capture", "capture_id", default=None, metavar="ID",
-              help="Limit to one capture (prefix accepted).")
+              help="Limit to one capture (number, id or unique id prefix).")
 @click.option("--dry-run", is_flag=True, default=False,
               help="Show what would change without writing.")
 @click.pass_context
@@ -443,7 +443,7 @@ def _open_proxy(ctx: click.Context):
 
 @proxy_group.command("build")
 @click.option("--capture", "capture_id", default=None, metavar="ID",
-              help="Only this capture's videos (prefix accepted).")
+              help="Only this capture's videos (number, id or unique id prefix).")
 @click.option("--step", default=None, type=int, metavar="N",
               help="Keep every Nth frame (default: 8).")
 @click.option("--width", default=None, type=int, metavar="PX",

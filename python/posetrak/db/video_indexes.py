@@ -9,7 +9,7 @@ import hashlib
 import json
 import uuid
 
-from posetrak.db.db import resolve_id_prefix
+from posetrak.db.db import is_capture_number, resolve_id_prefix
 
 FORMAT_VERSION = 1
 TABLES = ("video_source_assets", "video_source_locations", "video_stream_indexes",
@@ -109,8 +109,13 @@ class BoundIndex:
 
 
 def target_video_ids(session, target):
-    """The ``capture_videos`` ids named by an id (prefix) of a video or of a capture."""
+    """The ``capture_videos`` ids named by an id (prefix) of a video or of a capture, or a capture number.
+
+    What :func:`is_capture_number` is always the capture number.
+    """
     try:
+        if is_capture_number(target):
+            raise ValueError(f"{target} is a capture number, not a video id")
         return [resolve_id_prefix(session, "capture_videos", target)]
     except ValueError as video_error:
         try:

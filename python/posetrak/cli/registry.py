@@ -689,6 +689,45 @@ def calib_import(
         click.echo(f"  skipped: {', '.join(sorted(result.skipped))}")
 
 
+@calib_group.command("default")
+@click.argument("calibration_id", metavar="[ID_OR_PREFIX]", required=False)
+@click.pass_obj
+def calib_default(obj: dict, calibration_id: str | None) -> None:
+    """Make a calibration the default lens of its camera mode, or show the defaults.
+
+    Videos copied or imported in a camera mode get the mode's default lens. Without an
+    argument every camera mode of the registry is listed with its default. Videos already
+    in a session keep the lens they have: `posetrak capture set-intrinsics` changes theirs.
+    """
+    registry = _open_registry(obj["registry"])
+    try:
+        mode_id = None
+        if calibration_id is not None:
+            calibration = _resolve(registry, "intrinsics_calibrations", calibration_id)
+            mode_id, before = registry.execute(
+                "SELECT m.id, m.default_intrinsics_calibration_id FROM intrinsics_calibrations c "
+                "JOIN camera_modes m ON m.id = c.camera_mode_id WHERE c.id = ?", (calibration,)).fetchone()
+            with registry:
+                registry.execute("UPDATE camera_modes SET default_intrinsics_calibration_id = ? WHERE id = ?",
+                                 (calibration, mode_id))
+            if before != calibration:
+                click.echo(f"Default lens of mode {mode_id} changed from {before or 'none'}", err=True)
+        rows = registry.execute(
+            "SELECT m.id, cm.manufacturer, cm.model_name, m.name, m.width_px, m.height_px, m.nominal_fps, "
+            "m.default_intrinsics_calibration_id, c.calibrated_at FROM camera_modes m "
+            "LEFT JOIN camera_models cm ON cm.id = m.camera_model_id "
+            "LEFT JOIN intrinsics_calibrations c ON c.id = m.default_intrinsics_calibration_id "
+            "WHERE ? IS NULL OR m.id = ? ORDER BY cm.manufacturer, cm.model_name, m.name, m.id",
+            (mode_id, mode_id)).fetchall()
+    finally:
+        registry.close()
+    print_table(
+        [{"mode_id": r[0], "camera": f"{r[1] or ''} {r[2] or ''}".strip(),
+          "mode": r[3] or f"{r[4]}x{r[5]} {r[6]:g} fps", "default_lens": r[7] or "", "calibrated_at": r[8] or ""}
+         for r in rows],
+        columns=["mode_id", "camera", "mode", "default_lens", "calibrated_at"], json_mode=obj["json_mode"])
+
+
 @calib_group.command("import-h5")
 @click.argument("h5_file", metavar="H5_FILE")
 @click.option("--camera-mode", required=True, metavar="UUID",

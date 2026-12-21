@@ -460,6 +460,7 @@ class SolutionsDialog(QDialog):
         self.accept_excluded.setChecked(False)
         config = self.current_config()
         record, refusal = self._qualification(config.config_id) if config else (None, None)
+        self.accept_uncertainty.setVisible(not (record and record.status == "ready"))
         self.accept_excluded.setVisible(bool(record and record.status == "partial"))
         if refusal:
             text = f"Qualification: {refusal}"
@@ -595,8 +596,8 @@ class SolutionsDialog(QDialog):
     def _update_buttons(self):
         idle = self._job is None
         config = self.current_config()
-        acknowledged = self.accept_uncertainty.isChecked() and (
-            self.accept_excluded.isHidden() or self.accept_excluded.isChecked())
+        acknowledged = all(check.isHidden() or check.isChecked()
+                           for check in (self.accept_uncertainty, self.accept_excluded))
         record = self._qualification(config.config_id)[0] if config else None
         usable = not (record and record.status == "needs-attention")
         self.select_button.setEnabled(bool(idle and config and acknowledged and usable))

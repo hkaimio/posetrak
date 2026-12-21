@@ -602,3 +602,25 @@ class TestCalibShow:
 
         assert unknown.exit_code != 0 and "No intrinsics calibration 'zzzz'" in unknown.output
         assert ambiguous.exit_code != 0 and "matches 2 calibrations" in ambiguous.output
+
+
+def test_calib_default_sets_and_shows_the_default_lens_of_a_mode(cli_runner: CliRunner, tmp_path: Path) -> None:
+    db_path, _, _, mode_id, calib_ids = _make_session_with_cameras(tmp_path, n_modes=2, n_calibrations=2)
+    registry_path = tmp_path / "registry.db"
+    create_registry(registry_path).close()
+    base = ["-s", str(db_path), "--registry", str(registry_path)]
+    assert cli_runner.invoke(main, [*base, "camera", "import-session"]).exit_code == 0
+
+    def defaults() -> dict[str, str]:
+        out = cli_runner.invoke(main, [*base, "--json", "calib", "default"])
+        assert out.exit_code == 0, out.output
+        return {r["mode_id"]: r["default_lens"] for r in map(json.loads, out.output.splitlines())}
+
+    before = defaults()
+    assert len(before) == 2 and before[mode_id] == ""
+    result = cli_runner.invoke(main, [*base, "calib", "default", calib_ids[1]])
+    assert result.exit_code == 0, result.output
+    assert "changed from none" in result.output
+    assert defaults() == before | {mode_id: calib_ids[1]}
+    unknown = cli_runner.invoke(main, [*base, "calib", "default", "nothing"])
+    assert unknown.exit_code == 1 and "No intrinsics_calibrations record" in unknown.output

@@ -40,6 +40,7 @@ from posetrak.db.db import DEFAULT_REGISTRY_PATH
     help="Path to the registry .db file.",
 )
 @click.option(
+    "-s",
     "--session",
     "session",
     envvar="POSETRAK_SESSION_DB",

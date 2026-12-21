@@ -393,3 +393,17 @@ def test_foreign_key_constraints_satisfied(
         assert exists is not None, (
             "camera_instances.camera_model_id references missing camera_models row"
         )
+
+
+def test_the_image_size_is_stored_and_its_absence_is_null(registry_db, camera_mode_id, tmp_path) -> None:
+    section = "[{0}]\nname = '{0}'\n{1}matrix = [[100.0, 0.0, 50.0], [0.0, 100.0, 40.0], [0.0, 0.0, 1.0]]\n"
+    path = tmp_path / "calib.toml"
+    path.write_text(section.format("cam1", "size = [3840.0, 2160.0]\n") + section.format("cam2", ""))
+    result = import_calib_toml(registry_db, path, camera_mode_id)
+    sizes = {label: tuple(registry_db.execute(
+        "SELECT image_width, image_height FROM intrinsics_calibrations WHERE id = ?", (i,)).fetchone())
+        for label, i in result.intrinsics_ids.items()}
+    assert sizes == {"cam1": (3840, 2160), "cam2": (None, None)}
+    path.write_text(section.format("cam1", "size = [0, 2160]\n"))
+    with pytest.raises(ValueError, match="size must be"):
+        import_calib_toml(registry_db, path, camera_mode_id)

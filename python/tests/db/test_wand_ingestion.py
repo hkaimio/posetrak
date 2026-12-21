@@ -86,7 +86,7 @@ def run(awaitable):
     return asyncio.run(awaitable)
 
 
-def test_stores_never_selects_and_idempotent(rig, tmp_path):
+def test_a_partial_result_is_stored_unselected_and_idempotent(rig, tmp_path):
     db, target, requested, bundle = rig
 
     async def go():
@@ -144,6 +144,7 @@ def test_stores_never_selects_and_idempotent(rig, tmp_path):
         "few",
         "partial",
         "static",
+        "lens",
     ],
 )
 def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
@@ -156,6 +157,9 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
             raise RuntimeError("Install the optional sync-device decoder")
 
         monkeypatch.setattr(hook.demo, "_decoder_required", absent)
+    if case == "lens":
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE capture_videos SET intrinsics_calibration_id=NULL WHERE id='v1'")
     if case == "few":
         requested = dict(list(requested.items())[:2])
     if case == "static":  # a static target, and the mode has no readout
@@ -211,6 +215,11 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
             assert "Heterogeneous" in job.records["capture"]["reason"]
         if case == "static":
             assert "has no readout" in job.records["capture"]["reason"]
+        if case == "lens":
+            reason = job.records["capture"]["reason"]
+            assert "No lens calibration for camera1:" in reason
+            assert "capture set-intrinsics 1 CAMERA CALIBRATION" in reason
+            assert "calib default CALIBRATION" in reason
         await job.close()
 
     run(go())
@@ -301,11 +310,7 @@ def test_interrupted_attempt_is_not_published_on_restart(rig):
         )
         folder = (
             job.root
-            / (
-                __import__("hashlib").sha256(b"capture").hexdigest()
-                + "-"
-                + identity[:12]
-            )
+            / hook.run_folder(job.root, "capture", identity).name
             / "attempt-1"
         )
         folder.mkdir(parents=True)
@@ -592,3 +597,81 @@ def test_process_terminates_worker_that_ignores_cancellation(monkeypatch, tmp_pa
     with pytest.raises(InterruptedError, match="Cancelled"):
         asyncio.run(instance._process("capture", {}, tmp_path, cancel, lambda event: None))
     assert child.terminated
+
+
+def test_the_analysis_writes_no_path_longer_than_its_budget(rig, tmp_path, monkeypatch):
+    """Every path of a run, the hidden staging folder of the clock validation included."""
+    import tempfile
+
+    from posetrak.analysis import wand_capture, wand_validation
+
+    db, target, requested, bundle = rig
+    root = tmp_path / "root"
+    written = set()
+
+    def note():
+        written.update(p.relative_to(root).as_posix() for p in root.rglob("*"))
+
+    def decode(request, *, sources, output, capture_id, **_):
+        # The names the native analysis stages its files under before it renames the folder.
+        stage = Path(tempfile.mkdtemp(prefix="." + output.name + "-partial-", dir=output.parent))
+        made = bundle(dict(request=request, sources=sources), stage, capture_id)
+        (made / "clock-validation.json").rename(tmp_path / "proof.json")
+        proofs = {p.parent.name: p.read_bytes() for p in made.glob("*/clock-validation-evidence.npz")}
+        for name, data in proofs.items():
+            (tmp_path / f"{name}.npz").write_bytes(data)
+            (made / name / "clock-validation-evidence.npz").unlink()
+        note()
+        made.rename(output)
+        stage.rmdir()
+
+    def validation(candidate, request, result, **_):
+        import numpy as np
+
+        evidence = {}
+        for i, video in enumerate(result["videos"]):
+            with np.load(tmp_path / f"video-{i:03d}.npz") as z:
+                evidence[video["video_id"]] = {k: z[k].copy() for k in z.files}
+        return dict(manifest=json.loads((tmp_path / "proof.json").read_text()), evidence=evidence)
+
+    original = wand_validation.shutil.copytree
+
+    def copytree(source, destination):
+        original(source, destination)
+        for folder in Path(destination).glob("video-*"):
+            (folder / "clock-validation-evidence.npz").touch()
+        note()
+
+    monkeypatch.setattr(wand_capture, "analyze_reusable_wand_capture", decode)
+    monkeypatch.setattr(wand_validation, "compute_clock_validation", validation)
+    monkeypatch.setattr(wand_validation, "shutil", type("shutil", (), dict(copytree=staticmethod(copytree))))
+    monkeypatch.setattr(hook.demo, "_index_recordings", lambda *a: {})
+    monkeypatch.setattr(hook.demo, "_validation",
+                        lambda source, destination, cancelled: wand_validation.augment_bundle(source, destination))
+
+    async def go():
+        async def worker(capture, prepared, folder, cancel, progress):
+            import multiprocessing as mp
+            import queue
+
+            await asyncio.to_thread(hook._child, db, capture, prepared, folder, 1, None,
+                                    mp.get_context("spawn").Event(), queue.Queue())
+            return demo_bundle(folder)
+
+        def demo_bundle(folder):
+            return hook.demo.read_json(folder / "worker-result.json")["bundle"]
+
+        job = hook.WandIngestion(db, EventBus(), target=target, root=root, runner=worker, settling_s=0)
+        job.start()
+        job.enqueue("capture", requested)
+        await job.wait()
+        await job.close()
+        assert job.records["capture"]["state"] == "stored", job.records
+
+    run(go())
+    note()
+    longest = max(written, key=len)
+    assert longest.endswith("clock-validation-evidence.npz") and "/.validated-" in longest
+    assert len(longest) <= hook.WORK_PATH_BUDGET, (len(longest), longest)
+    # A session path of 100 characters leaves room below Windows' limit of 259.
+    assert 100 + len(".wand-ingestion/") + hook.WORK_PATH_BUDGET < 260

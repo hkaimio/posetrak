@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Bounded, non-selecting wand admission after finalized capture offload.
+"""Bounded wand admission after finalized capture offload.
 
 Operational state is a sidecar, not a timing map or selection authority. Only
 this daemon's parent publishes to the session; analysis children use scratch DBs.
+A stored result that is ready becomes the selected timing of a capture that has none.
 """
 
 import asyncio
@@ -24,11 +25,17 @@ from posetrak.db.wand_analysis import (
     _hash,
     list_wand_videos,
     load_wand_analysis,
+    select_ready_timing,
+    selected_wand_config_id,
+    wand_qualification,
 )
 from posetrak.sync.from_analysis import fingerprint
 
 MAX_ATTEMPTS = 2
 CANCEL_GRACE_S = 2.0
+#: Characters the longest path of an analysis may add below the root folder. Windows refuses a path
+#: over 259 characters; with the default root a session path of 130 characters still fits.
+WORK_PATH_BUDGET = 110
 
 
 def default_root(database):
@@ -37,6 +44,11 @@ def default_root(database):
 
 def state_path(root, capture_id):
     return Path(root) / (hashlib.sha256(capture_id.encode()).hexdigest() + ".json")
+
+
+def run_folder(root, capture_id, identity):
+    """The folder of a capture's attempts on one set of inputs; its name counts in ``WORK_PATH_BUDGET``."""
+    return Path(root) / f"{hashlib.sha256(capture_id.encode()).hexdigest()[:12]}-{identity[:12]}"
 
 
 def read_state(database, capture_id, root=None):
@@ -52,6 +64,20 @@ def read_state(database, capture_id, root=None):
 
 class NotAnalyzed(ValueError):
     pass
+
+
+def _missing_lens_text(conn, capture_id):
+    """Why a capture whose videos lack a lens calibration is not analysed, and the commands that fix it."""
+    number = conn.execute("SELECT capture_number FROM captures WHERE id=?", (capture_id,)).fetchone()[0]
+    cameras = [r[0] for r in conn.execute(
+        "SELECT COALESCE(NULLIF(i.label,''),i.id) FROM capture_videos v "
+        "JOIN camera_instances i ON i.id=v.camera_instance_id "
+        "WHERE v.shot_id=? AND v.intrinsics_calibration_id IS NULL ORDER BY 1", (capture_id,))]
+    if not cameras:
+        return "Mode or intrinsics are missing from the session"
+    return (f"No lens calibration for {', '.join(cameras)}: their camera mode has no default lens. For this "
+            f"capture: posetrak --session DB capture set-intrinsics {number} CAMERA CALIBRATION, then retry; "
+            "for coming ones: posetrak calib default CALIBRATION")
 
 
 def prepare(database, capture_id, requested, target_path, settling_s=0.25):
@@ -111,7 +137,7 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25):
             s = path.stat()
             stats[str(path)] = [s.st_size, s.st_mtime_ns, s.st_ino]
             if video.camera_model is None:
-                raise NotAnalyzed("Mode or intrinsics are missing")
+                raise NotAnalyzed(_missing_lens_text(conn, capture_id))
             if demo.is_static(target) and video.readout is None:
                 raise NotAnalyzed(demo.no_readout_text(video))
         request, sources = demo.capture_inputs(
@@ -505,7 +531,7 @@ class WandIngestion:
                         )
 
                 with demo.connect(self.database, allow_live=True) as conn:
-                    return demo.analyze(
+                    result = demo.analyze(
                         conn,
                         capture,
                         output=folder / "published",
@@ -513,6 +539,17 @@ class WandIngestion:
                         cancelled=cancel.is_set,
                         input_guard=guard,
                     )
+                    # Stored and committed by now: a refused selection leaves the result as it is.
+                    key = result["sync_config_id"]
+                    try:
+                        select_ready_timing(
+                            conn, capture, key, wand_qualification(conn, key).bundle,
+                            selected_by="daemon",
+                        )
+                    except (ValueError, OSError, sqlite3.Error) as error:
+                        result["selection_error"] = str(error)
+                    result["selected_sync_config_id"] = selected_wand_config_id(conn, capture)
+                    return result
 
             result = await asyncio.to_thread(publish)
         return result
@@ -574,15 +611,7 @@ class WandIngestion:
                 if prior:
                     self._record(capture, last_success=prior)
             if prior and prior["input_sha256"] == identity:
-                folder = (
-                    self.root
-                    / (
-                        hashlib.sha256(capture.encode()).hexdigest()
-                        + "-"
-                        + identity[:12]
-                    )
-                    / "reuse"
-                )
+                folder = run_folder(self.root, capture, identity) / "reuse"
                 folder.mkdir(parents=True, exist_ok=True)
                 result = await self._admit(
                     capture, prepared, prior["bundle"], folder, cancel
@@ -606,15 +635,7 @@ class WandIngestion:
                 if cancel.is_set() or self._closing:
                     raise InterruptedError("Cancelled")
                 attempt = record["attempts"] + 1
-                folder = (
-                    self.root
-                    / (
-                        hashlib.sha256(capture.encode()).hexdigest()
-                        + "-"
-                        + identity[:12]
-                    )
-                    / f"attempt-{attempt}"
-                )
+                folder = run_folder(self.root, capture, identity) / f"attempt-{attempt}"
                 if folder.exists():
                     # A killed attempt never supplies a trusted completion receipt.
                     record["attempts"] = attempt

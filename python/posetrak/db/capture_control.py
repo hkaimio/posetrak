@@ -192,8 +192,9 @@ def delete_control_credential(conn: sqlite3.Connection, camera_instance_id: str,
 def upsert_capture_event(conn: sqlite3.Connection, event: CaptureEvent) -> None:
     """Insert a capture event, or update the existing row for the same camera and capture.
 
-    Timestamp fields that are None in *event* leave an existing value untouched,
-    so the start and stop phases of a capture can be written separately.
+    Timestamp fields and notes that are None in *event* leave an existing value untouched,
+    so the start and stop phases of a capture can be written separately. Empty notes ("")
+    clear the existing ones.
 
     Raises
     ------
@@ -220,7 +221,7 @@ def upsert_capture_event(conn: sqlite3.Connection, event: CaptureEvent) -> None:
             " stop_confirm_ts = COALESCE(excluded.stop_confirm_ts, stop_confirm_ts), "
             " confidence = excluded.confidence, "
             " status = excluded.status, "
-            " notes = COALESCE(excluded.notes, notes), "
+            " notes = NULLIF(COALESCE(excluded.notes, notes), ''), "
             " camera_mode_id = COALESCE(excluded.camera_mode_id, camera_mode_id), "
             " settings_json = COALESCE(excluded.settings_json, settings_json)",
             (

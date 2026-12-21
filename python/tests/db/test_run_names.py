@@ -142,7 +142,7 @@ def test_first_run_of_a_trial_pins_its_timing(session_db):
     _setup(session_db)
     session_db.commit()
     session_db.execute("PRAGMA foreign_keys=OFF")  # the selection normally needs a stored wand analysis
-    session_db.execute("INSERT INTO capture_sync_selections VALUES ('capture','cfg')")
+    session_db.execute("INSERT INTO capture_sync_selections (capture_id, sync_config_id) VALUES ('capture','cfg')")
     _run(session_db, "t1")
     assert trial_effective_config(session_db, "t1") == "cfg"
     _run(session_db, "t1")  # a pinned trial keeps its timing

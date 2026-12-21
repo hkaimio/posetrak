@@ -228,7 +228,7 @@ def _label_to_instance_id(conn: sqlite3.Connection) -> dict[str, str]:
 @click.option("--min-marker-perimeter-rate", type=float, default=0.01, show_default=True)
 @click.option("--method", default="rig-anchor", show_default=True)
 @click.option("--capture", default=None, metavar="UUID",
-              help="captures.id to link (sets extrinsic_calibration_id)")
+              help="Capture number, id or unique id prefix to link (sets extrinsic_calibration_id)")
 @click.option("--name", "group_name", required=True, metavar="NAME",
               help="Name grouping this room's scene markers (e.g. 'room7') so a later "
                    "capture can pick it by name via 'reanchor --name' or the GUI's "
@@ -369,7 +369,7 @@ def extrinsics_anchor_rig(
 
 
 @extrinsics_group.command("box-video")
-@click.option("--capture", required=True, metavar="UUID", help="captures.id (or prefix); its videos must be synchronised")
+@click.option("--capture", required=True, metavar="UUID", help="Capture number, id or unique id prefix; its videos must be synchronised")
 @click.option("--marker-body", required=True, metavar="ID_OR_PREFIX",
               help="marker_body_definitions.id (or prefix) of the calibration box")
 @click.option("--reference-camera", required=True, metavar="LABEL",
@@ -495,7 +495,7 @@ def extrinsics_box_video(
 @click.option("--min-marker-perimeter-rate", type=float, default=0.01, show_default=True)
 @click.option("--method", default="reanchor", show_default=True)
 @click.option("--capture", default=None, metavar="UUID",
-              help="captures.id to link (sets extrinsic_calibration_id)")
+              help="Capture number, id or unique id prefix to link (sets extrinsic_calibration_id)")
 @click.option("--name", "group_name", required=True, metavar="NAME",
               help="Re-anchor from this named group's markers (see 'anchor-rig --name' "
                    "and 'extrinsics scene-marker groups'). Required -- matches the GUI's "
@@ -614,7 +614,7 @@ def extrinsics_reanchor(
 
 
 @extrinsics_group.command("turned-camera")
-@click.option("--capture", required=True, metavar="UUID", help="captures.id")
+@click.option("--capture", required=True, metavar="UUID", help="Capture number, id or unique id prefix")
 @click.option("--camera", required=True, metavar="LABEL", help="The camera that was turned.")
 @click.option("--reference-frame", required=True, type=int,
               help="Frame of this camera's video from when the calibration was made.")
@@ -761,7 +761,7 @@ def scene_marker_delete(obj: dict, session_row: str, group_name: str | None, lab
 
 
 @extrinsics_group.command("wand-video")
-@click.option("--capture", required=True, metavar="UUID", help="captures.id (or prefix).")
+@click.option("--capture", required=True, metavar="UUID", help="Capture number, id or unique id prefix.")
 @click.option("--sync-config", required=True, metavar="ID_OR_PREFIX",
               help="Pinned sync_configs.id used to select stationary instants.")
 @click.option("--marker-body", required=True, metavar="ID_OR_PREFIX",
@@ -1042,7 +1042,7 @@ def _echo_floor_review(review, *, listing):
 
 @extrinsics_group.command("use")
 @click.argument("calibration", metavar="ID_OR_PREFIX")
-@click.option("--capture", required=True, metavar="ID_OR_PREFIX", help="captures.id")
+@click.option("--capture", required=True, metavar="ID_OR_PREFIX", help="Capture number, id or unique id prefix")
 @consent_options
 @click.pass_obj
 def extrinsics_use(obj, calibration, capture, **consent):

@@ -40,8 +40,18 @@ hardware sync signal. The same video also gives camera positions (see
   level; the dialog and the timing list name each camera's level. Camera positions from the
   wand use fine cameras only.
 - **Configuration states:** ready, partial, needs attention, and what each one allows.
-- **Selecting a configuration:** nothing is selected automatically; acknowledgements are
-  required for partial or unqualified stretches.
+- **Selecting a configuration:** a *Ready* timing is selected by itself when the capture has no selected
+  timing, after the capture computer's analysis and by `posetrak capture import`, whose output says so.
+  *Ready, see notes* and *Needs a look* are never selected by themselves, and a selection you have is
+  never replaced. To select one yourself: `posetrak wand select --database DB --capture 40`; for
+  *Ready, see notes* the command names the two acknowledgements it needs.
+- **Shared time does not start at zero:** it is read from the LED code, and counts seconds since the wand
+  or beacon started its code. A one-minute capture filmed when the wand had been running for
+  6½ minutes has shared times from about 394 s. The trial's start and end, the bookmark list and the run
+  pages all show these seconds. The value is the same for every camera, and captures filmed without
+  restarting the wand lie one after another on the same timeline. The code repeats after about
+  69.9 minutes, and the count then starts again from zero. Only differences of shared times carry a
+  meaning; for the position in one video use the per-camera times.
 - **Per-trial history:** a trial may switch to a better configuration later; earlier tracking
   runs stay tied to the configuration they were run with.
 - **What the numbers mean and do not mean:** offsets and residuals are internal consistency;

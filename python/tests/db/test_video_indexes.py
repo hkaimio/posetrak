@@ -84,6 +84,11 @@ def test_targets_name_a_video_or_a_capture(session):
         "VALUES ('capture0','session','take',1)")
     assert storage.target_video_ids(session, "capture0") == ["video0"]
     assert storage.target_video_ids(session, "video0") == ["video0"]
+    session.execute("UPDATE captures SET capture_number = 40 WHERE id = 'capture0'")
+    session.execute("UPDATE capture_videos SET id = '40video' WHERE id = 'video0'")
+    assert storage.target_video_ids(session, "40") == ["40video"]  # the capture's video, by its number
+    with pytest.raises(ValueError, match="No capture has number 4,"):
+        storage.target_video_ids(session, "4")  # not the video whose id begins with it
     with pytest.raises(ValueError):
         storage.target_video_ids(session, "nothing")
 

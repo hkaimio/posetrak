@@ -63,10 +63,35 @@ from PySide6.QtWidgets import (
 import logging
 
 from app.ui.numeric_input import parse_decimal
-from posetrak.db.db import generate_id
+from posetrak.db.db import current_id, generate_id
 from .intrinsics_calib_dialog import IntrinsicsCalibDialog
 
 _log = logging.getLogger(__name__)
+
+
+def _confirm_duplicate(dialog, conn: sqlite3.Connection, table: str, row: dict) -> bool:
+    """Whether a new row may be written although the database probably has it under another id.
+
+    The first save of a probable duplicate shows what it duplicates in the dialog's error label and
+    returns False; saving again without changing the entries returns True.
+
+    Args:
+        dialog: The dialog, with an ``_error`` label.
+        conn: The database the row goes to.
+        table: Its table.
+        row: Its columns, those :func:`posetrak.db.registry_items.duplicates` compares.
+    """
+    from posetrak.db.registry_items import describe, duplicates
+
+    found = duplicates(conn, table, row)
+    if not found or getattr(dialog, "_accepted_duplicate", None) == row:
+        return True
+    dialog._accepted_duplicate = row
+    dialog._error.setWordWrap(True)
+    dialog._error.setText(f"Probably registered already: {describe(conn, table, found[0])}. "
+                          "Use that one, or save again to create another.")
+    dialog._error.setVisible(True)
+    return False
 
 # ---------------------------------------------------------------------------
 # Tree item roles
@@ -140,6 +165,9 @@ class ModelDialog(QDialog):
             return
         manufacturer = self._manufacturer.text().strip() or None
         sensor = self._sensor_size.text().strip() or None
+        if not self._model_id and not _confirm_duplicate(
+                self, self._conn, "camera_models", {"manufacturer": manufacturer, "model_name": name}):
+            return
         try:
             if self._model_id:
                 self._conn.execute(
@@ -554,6 +582,9 @@ class ModeDialog(QDialog):
         codec = self._codec.text().strip() or None
         notes = self._notes.text().strip() or None
         is_new = self._mode_id is None
+        if is_new and not _confirm_duplicate(self, self._conn, "camera_modes", {
+                "camera_model_id": self._model_id, "width_px": w, "height_px": h, "nominal_fps": fps}):
+            return
 
         try:
             if not is_new:
@@ -811,6 +842,9 @@ class InlineCreateModelDialog(QDialog):
             self._error.setVisible(True)
             return
         manufacturer = self._manufacturer.text().strip() or None
+        if not _confirm_duplicate(self, self._registry_conn or self._session_conn, "camera_models",
+                                  {"manufacturer": manufacturer, "model_name": model_name}):
+            return
 
         model_id = generate_id()
         for conn in (self._session_conn, self._registry_conn):
@@ -914,6 +948,9 @@ class InlineCreateCameraDialog(QDialog):
             self._error.setVisible(True)
             return
         serial = self._serial.text().strip() or None
+        if not _confirm_duplicate(self, self._registry_conn or self._session_conn, "camera_instances",
+                                  {"serial_number": serial}):
+            return
 
         instance_id = generate_id()
         for conn in (self._session_conn, self._registry_conn):
@@ -923,7 +960,8 @@ class InlineCreateCameraDialog(QDialog):
                 conn.execute(
                     "INSERT OR IGNORE INTO camera_instances "
                     "(id, camera_model_id, serial_number, label) VALUES (?,?,?,?)",
-                    (instance_id, model_id, serial, label),
+                    # The session may know the model under an id the registry merged into another.
+                    (instance_id, current_id(conn, "camera_models", model_id), serial, label),
                 )
                 conn.commit()
             except Exception as exc:  # noqa: BLE001

@@ -484,7 +484,7 @@ class CaptureController:
                 self._write_event(
                     cam,
                     status="ok" if out.ok else "failed",
-                    notes=out.error,
+                    notes=out.error or "",  # the outcome is known: no longer pending
                     start_cmd_ts=out.cmd_ts,
                     start_ack_ts=out.ack_ts,
                     start_confirm_ts=out.confirm_ts,

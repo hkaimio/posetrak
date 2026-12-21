@@ -217,3 +217,12 @@ def test_bookmarks_merge_by_id_with_tombstones(tmp_path: Path) -> None:
         ("new", None, 0, capture), (kept["id"], "here", 1, capture), (undone["id"], "late note", 1, capture)]
     assert merge_bookmarks(conn, capture, other) == (0, 0)
     conn.close()
+
+
+def test_empty_notes_clear_the_notes_of_an_event(session_db: sqlite3.Connection, capture_id: str) -> None:
+    conn, camera_id = session_db, "cam"
+    conn.execute("INSERT INTO camera_models (id, manufacturer, model_name) VALUES ('m', 'GoPro', 'Hero13')")
+    conn.execute("INSERT INTO camera_instances (id, camera_model_id, label) VALUES ('cam', 'm', 'c')")
+    for notes, kept in (("start pending", "start pending"), (None, "start pending"), ("", None)):
+        upsert_capture_event(conn, CaptureEvent(capture_id, camera_id, "confirmed", "ok", notes=notes))
+        assert get_capture_events(conn, capture_id)[0].notes == kept

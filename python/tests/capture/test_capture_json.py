@@ -76,6 +76,7 @@ def test_the_daemon_writes_capture_json_at_start_and_on_every_change(rig: Rig) -
                                    "plan_id": None}
     assert at_start["session"]["location"] == "test"
     assert {e["status"] for e in at_start["events"]} == {"ok"} and at_start["videos"] == {}
+    assert {e["notes"] for e in at_start["events"]} == {None}  # confirmed starts are not pending any more
     assert (renamed["capture"]["label"], renamed["capture"]["notes"]) == ("Walk 2", "one person")
     assert all(e["stop_confirm_ts"] for e in stopped["events"])
     rows = {r["id"]: r["sha256"] for r in rig.session.execute("SELECT id, sha256 FROM capture_videos")}

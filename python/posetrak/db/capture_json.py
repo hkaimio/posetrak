@@ -245,7 +245,8 @@ def timing_entries(session: sqlite3.Connection, capture_id: str, folder: Path) -
     Returns:
         Per bundle with a stored analysis: ``bundle`` (path relative to the folder),
         ``candidate_id``, ``sync_config_id``, ``state`` (the qualification: ready, partial or
-        needs-attention), ``selected`` (the capture's selected timing here) and ``fingerprint``
+        needs-attention), ``selected`` (the capture's selected timing here), ``selected_by`` (who chose it:
+        ``manual``, ``daemon`` or ``import``; None when not selected) and ``fingerprint``
         (what the result depends on, see ``docs/capture-folder-format.md``).
     """
     from posetrak.sync.from_analysis import fingerprint
@@ -253,9 +254,9 @@ def timing_entries(session: sqlite3.Connection, capture_id: str, folder: Path) -
     root = Path(folder) / TIMING_DIR
     analyses = _stored_analyses(session, capture_id)
     row = session.execute(
-        "SELECT sync_config_id FROM capture_sync_selections WHERE capture_id = ?", (capture_id,)
+        "SELECT sync_config_id, selected_by FROM capture_sync_selections WHERE capture_id = ?", (capture_id,)
     ).fetchone()
-    selected = row[0] if row else None
+    selected, selected_by = row or (None, None)
     entries = []
     for bundle in sorted(p for p in root.glob("*") if p.is_dir() and not p.name.endswith(".partial")):
         mine = [a for a in analyses if a[1]["candidate_id"] == bundle.name]
@@ -273,6 +274,7 @@ def timing_entries(session: sqlite3.Connection, capture_id: str, folder: Path) -
             "sync_config_id": key,
             "state": qualification["status"],
             "selected": key == selected,
+            "selected_by": selected_by if key == selected else None,
             "fingerprint": {
                 "candidate_sha256": manifest["candidate_sha256"],
                 "time_map_sha256": manifest["time_map_sha256"],
@@ -472,9 +474,9 @@ def add_timing(session: sqlite3.Connection, capture_id: str, folder: Path, doc: 
     authenticates it and checks its sources against the capture's videos (hashes, cameras, modes).
     A result whose videos differ is not stored and its line says why. A lens that differs from the
     one the result was analysed with is no reason to refuse it: the line notes it. A result made
-    by another decoder is stored as it is, with the decoder's identity in its manifest. The laptop's
-    selection is carried only for a ``ready`` result, and only when the capture has no selected
-    timing here. Importing the same bundle again stores nothing new.
+    by another decoder is stored as it is, with the decoder's identity in its manifest. When the
+    capture has no selected timing here, a ``ready`` result is selected, the one selected on the
+    capture computer before others. Importing the same bundle again stores nothing new.
 
     Args:
         session: The destination session, with the capture's videos already written.
@@ -486,8 +488,7 @@ def add_timing(session: sqlite3.Connection, capture_id: str, folder: Path, doc: 
         One line per ``timing`` entry, then its notes.
     """
     from posetrak.db.wand_analysis import (
-        _files, load_wand_analysis, select_wand_candidate, selected_wand_config_id,
-        store_wand_candidate,
+        _files, load_wand_analysis, select_ready_timing, selected_wand_config_id, store_wand_candidate,
     )
     from posetrak.sync.from_analysis import fingerprint
     from posetrak.sync.qualification_text import state_word
@@ -495,7 +496,7 @@ def add_timing(session: sqlite3.Connection, capture_id: str, folder: Path, doc: 
     lines = []
     root = (Path(folder) / TIMING_DIR).resolve()
     rerun = f"analyse the timing here: posetrak --session DB wand analyze --capture-id {capture_id}"
-    for entry in doc.get("timing") or []:
+    for entry in sorted(doc.get("timing") or [], key=lambda e: not e.get("selected")):
         bundle = (Path(folder) / str(entry.get("bundle", ""))).resolve()
         name = f"timing {bundle.name[:12]}"
         if not bundle.is_relative_to(root) or not bundle.is_dir():
@@ -517,20 +518,30 @@ def add_timing(session: sqlite3.Connection, capture_id: str, folder: Path, doc: 
             config = store_wand_candidate(session, capture_id, bundle, carried=carried)
             stored = load_wand_analysis(session, config)
             status = stored["qualification"]["status"]
-            selected = ""
-            if entry.get("selected") and status == "ready" and selected_wand_config_id(session, capture_id) is None:
-                select_wand_candidate(session, capture_id, config, bundle, accept_unknown_uncertainty=True)
-                selected = ", selected as on the capture computer"
-            elif entry.get("selected") and status != "ready":
-                selected = ", not selected: only a Ready result carries the capture computer's selection"
         except (OSError, ValueError) as exc:
             lines.append(f"{name} not imported: {exc}; {rerun}")
             continue
+        chosen = selected_wand_config_id(session, capture_id)
+        if chosen is not None:
+            selected = ("selected already" if chosen == config
+                        else "not selected: the capture has another selected timing")
+        elif status != "ready":
+            selected = "not selected: only a Ready result is selected automatically"
+        else:
+            try:
+                # A folder without selected_by dates from when only a person could select.
+                by_person = entry.get("selected") and entry.get("selected_by") not in ("daemon", "import")
+                select_ready_timing(session, capture_id, config, bundle,
+                                    selected_by="manual" if by_person else "import")
+                selected = ("selected as on the capture computer" if entry.get("selected")
+                            else "selected: it is Ready and the capture had no selected timing")
+            except (OSError, ValueError) as exc:
+                selected = f"not selected: {exc}"
         # A map stored here before from the same analysis is reused and keeps its own record.
         record = stored["manifest"].get("carried")
         notes = list((record or {}).get("lens_notes") or [])
         decoder = _decoder_note(record.get("decoder")) if record else None
-        lines.append(f"{name}: {state_word(status)} (analysed on the capture computer){selected}")
+        lines.append(f"{name}: {state_word(status)} (analysed on the capture computer), {selected}")
         lines.extend("  lens: " + n for n in notes)
         lines.extend(["  decoder: " + decoder] if decoder else [])
     return lines

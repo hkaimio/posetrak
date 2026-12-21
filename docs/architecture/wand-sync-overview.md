@@ -44,7 +44,8 @@ video + configuration -> stop detection -> extrinsics candidate -> explicit appl
 ## Invariants
 
 - Tracking works from the session database alone; no external file is needed after storage.
-- Analysis and storage never select a configuration; selection is explicit.
+- A finished ingestion and a capture import select a `ready` configuration when the capture has none selected;
+  every other selection is explicit, and nothing replaces a selection automatically.
 - Typed storage, no free-form JSON for data that code reads.
 - Every claim is self-consistency only unless an independent reference exists; unknown
   physical uncertainty is stored as unknown, never as zero.

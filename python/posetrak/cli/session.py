@@ -685,8 +685,8 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
     the session nor the registry has are added to the session from its camera
     snapshot. Each video gets the lens calibration it was recorded with. The
     timing results in FOLDER/timing/ are stored when their videos match the
-    ones they were analysed from (a different lens is noted, never refused);
-    the capture computer's selection comes along for a Ready result. Importing
+    ones they were analysed from (a different lens is noted, never refused).
+    A Ready one is selected when the capture has no selected timing. Importing
     the same folder again adds only what is new.
 
     The capture gets no camera calibration: solve one from it, or give it one

@@ -1,6 +1,6 @@
 # Automatic wand analysis after capture ingestion
 
-The capture daemon can analyze finalized captures when an explicit measured wand target request is configured. Analysis is off by default when no request is configured. It stores analysis/candidate evidence and **never selects it**. This runs independently
+The capture daemon can analyze finalized captures when an explicit measured wand target request is configured. Analysis is off by default when no request is configured. It stores analysis/candidate evidence, and selects a `ready` result when the capture has no selected timing (see [Automatic selection](#automatic-selection)). This runs independently
 of person detection, segmentation and Cutie. No new GUI screen or timing consumer behavior is added.
 
 ## Configuration
@@ -83,7 +83,7 @@ aggregate resource cap and single-threaded validation child. Native camera orche
 siblings if a camera fails. Numeric validation is sequential after native analysis.
 
 A spawned analysis process uses a scratch session copy. It cannot publish into the actual session.
-Only the parent can import a complete authenticated result, through the existing non-selecting
+Only the parent can import a complete authenticated result, through the existing
 admission service and a serialized publication section. Its SQL transaction covers final revalidation
 and import, not the full decode. Source hashing and repeated bundle checks still cost time; publication
 is not advertised as constant-time for arbitrarily large captures.
@@ -103,30 +103,45 @@ On restart, queued/running jobs are recovered within that bound. Leftover child 
 rows are never a parent commit receipt and are not promoted. A valid row already committed in the
 actual session can be recovered and revalidated, including a crash between SQL commit and operational
 state update. Unchanged successful jobs reuse the same authenticated bundle and row indefinitely,
-without spending retry slots or decoding again. Older configurations and any explicit selection are
-preserved. Selection is neither created nor cleared by this hook.
+without spending retry slots or decoding again. Older configurations and any existing selection are
+preserved.
+
+## Automatic selection
+
+When a capture has no selected timing, a `ready` result is selected: by the daemon when it has stored
+the result, and by `posetrak capture import` for a result that came with the capture folder. Both go
+through `select_ready_timing`, which uses the same revalidation and writes the same record as
+`posetrak wand select`. A `partial` or `needs-attention` result is never selected automatically, and an
+existing selection is never replaced. If the revalidation refuses, the result stays stored and
+unselected; the daemon records the reason as `selection_error`, the import prints it.
+
+`capture_sync_selections.selected_by` says who chose: `daemon`, `import`, or `manual` for a person. A person's
+choice made on the capture computer stays `manual` after the import (`selected_by` in `capture.json`), and a
+person who selects a timing that was chosen automatically makes it theirs. Only an automatic choice may ever
+be replaced automatically; today none is.
 
 ## Visibility and operator commands
 
 The existing `GET /api/state` and WebSocket event stream expose `wand_analysis` state/events. States
 are `queued`, `running`, `stored` (plus qualification outcome), `not_analyzed` (plus reason/last error),
-and `stale`. A stored result can be `partial` or `needs-attention`; storage never implies selection.
+and `stale`. A stored result can be `partial` or `needs-attention`; those are stored unselected.
 The operational record includes attempts, progress, timing and the immutable configuration ID/summary.
 
 Read it without a GUI:
 
 ```sh
-posetrak --json wand summary --database /data/session.db --capture-id CAPTURE
+posetrak wand summary --database /data/session.db --capture 40
 # If wand_output_dir overrides the default:
-posetrak --json wand summary --database /data/session.db --capture-id CAPTURE --state-root /data/wand-analysis
+posetrak wand summary --database /data/session.db --capture 40 --state-root /data/wand-analysis
 # Read the validated stored timing map itself:
 posetrak --json wand summary --database /data/session.db --config-id CONFIG
 ```
 
-The capture-ID form reads operational history. Stored status describes the completed job; after external
-input changes, re-finalize/retry to update that status. The config-ID form revalidates stored host bindings.
-Neither form selects. Explicit selection remains the separate offline command with the required unknown
-uncertainty and partial-exclusion acknowledgements.
+The capture form (a capture number or id) lists every timing stored for the capture, wherever it was
+analysed, with its state in words and which one is selected; it adds the operational record when that is
+not simply `stored`. With `--json` the timings are under `timings`. Stored status describes the completed
+job; after external input changes, re-finalize/retry to update that status. The config-ID form revalidates
+stored host bindings. Neither form selects; `posetrak wand select` does.
 
 Existing authenticated, lease-holder command routing also exposes:
 
@@ -135,7 +150,7 @@ POST /api/wand/CAPTURE/cancel
 POST /api/wand/CAPTURE/retry
 ```
 
-No automatic-selection configuration option exists. Missing output storage records a non-fatal
+Missing output storage records a non-fatal
 operational failure; it must be repaired before restartable analysis can proceed.
 
 ## Cost and competition with pose work
@@ -148,10 +163,8 @@ The earlier three-camera 009 run took 246 s for a roughly 68 s take. The newer f
 
 ## Decisions still open
 
-Automatic selection would require an operator decision on who accepts unknown uncertainty and excluded
-intervals, and an audit record tying that acknowledgement to a particular qualification/input identity.
-It would also require explicit downstream binding of selected configuration IDs; existing native
-consumers do not automatically read the capture selection pointer. None of that is implemented here.
+Native consumers do not automatically read the capture selection pointer; downstream jobs bind a
+configuration ID explicitly.
 
 Before an extrinsics consumer, define its supported stop/frame query contract, how it uses or refuses
 unsupported intervals, target/body geometry ownership and calibration provenance, and explicit binding

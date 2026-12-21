@@ -59,7 +59,7 @@ def _policy_session(tmp_path, videos, *, select=True):
     conn.execute("INSERT INTO trials(id,capture_id,name,time_start_s,time_end_s) "
                  "VALUES ('trial','capture','Trial 1',?,?)", (_START_S, _END_S))
     if select:
-        conn.execute("INSERT INTO capture_sync_selections VALUES ('capture',?)", (config,))
+        conn.execute("INSERT INTO capture_sync_selections (capture_id, sync_config_id) VALUES ('capture',?)", (config,))
         set_trial_effective_config(conn, "trial", config)
     conn.commit()
     return conn, config

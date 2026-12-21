@@ -38,7 +38,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 31
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 106
+SESSION_SCHEMA_VERSION: Final[int] = 107
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -1332,6 +1332,22 @@ def _migrate_session_v105_to_v106(conn: sqlite3.Connection) -> None:
         conn, "capture_bookmarks", [("plan_id", "TEXT REFERENCES capture_plans(id)"), ("topic_id", "TEXT")]
     )
     _set_schema_version(conn, 106)
+    conn.commit()
+
+
+def _migrate_session_v106_to_v107(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 106 to 107.
+
+    v107 adds who selected a capture's timing (capture_sync_selections.selected_by). Existing
+    rows become 'manual': a person made them, and nothing may replace them automatically.
+
+    Args:
+        conn: Open session connection at schema version 106.
+    """
+    _add_missing_columns(conn, "capture_sync_selections", [
+        ("selected_by", "TEXT NOT NULL DEFAULT 'manual' CHECK (selected_by IN ('manual', 'daemon', 'import'))")
+    ])
+    _set_schema_version(conn, 107)
     conn.commit()
 
 
@@ -3668,6 +3684,9 @@ def open_session(
         actual = 105
     if actual == 105:
         _migrate_session_v105_to_v106(conn)
+        actual = 106
+    if actual == 106:
+        _migrate_session_v106_to_v107(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

@@ -1,7 +1,7 @@
 # Offline wand synchronization demonstrator
 
 The `posetrak wand` command analyzes one finalized capture, qualifies its image-derived timing,
-and stores an immutable configuration. Analysis never selects a configuration. This headless
+and stores an immutable configuration. An analysis started here never selects its configuration. This headless
 command lives in `python/posetrak/cli/wand.py`, alongside the other Click capture/session tools;
 its reusable orchestration is `posetrak.analysis.wand_demonstrator`. It changes no reader or wire
 semantics and requires no GUI or capture-control hardware.
@@ -295,16 +295,23 @@ user changed the target meanwhile, in which case the reason is shown and the use
 ## Inspect and select
 
 ```sh
+posetrak wand summary --database /scratch/session.db --capture 40
 posetrak --json wand summary --database /scratch/session.db --config-id CONFIG
-posetrak wand select --database /scratch/session.db --capture-id CAPTURE \
-  --config-id CONFIG --bundle /scratch/run/validated \
+posetrak wand select --database /scratch/session.db --capture 40
+# A "Ready, see notes" result (partial), or one of several:
+posetrak wand select --database /scratch/session.db --capture 40 --config-id CONFIG \
   --accept-unknown-uncertainty --accept-excluded-intervals
 ```
 
-Use the exact bundle path in `run.json` (for retained validation it is the original bundle).
+`--capture` takes the capture number or an id. The single stored timing is chosen; with several the
+command lists them and asks for `--config-id`. The bundle is found where the store recorded it; give
+`--bundle` only when it was moved (`run.json` names the original).
 Selection revalidates the group and returns a JSON receipt listing every excluded frame interval,
-with an exclusive end. `partial` requires both flags; `ready` requires the unknown-uncertainty
-acknowledgement. `needs-attention` cannot be selected. No gate is relaxed.
+with an exclusive end. `partial` requires both flags; `ready` requires none. The
+physical uncertainty of every image-derived timing is unknown, so asking for that acknowledgement for a
+`ready` result would tell the user nothing about this one; in a `partial` result cameras may have only
+coarse timing and frames are left out, and there the user has something to weigh.
+`needs-attention` cannot be selected. No gate is relaxed.
 
 The summaries name cameras/modes, admission reasons, per-camera observed/unsupported counts by
 reason, excluded intervals, separate common observed spans and their longest continuous length,
@@ -357,7 +364,7 @@ route cancellation and JSON progress, and serialize the short database admission
 The validation child is sequential after decoding. Its cost and repeated authentication count
 against the whole-operation budget of 300 seconds per minute of take.
 
-The automatic, non-selecting hook is documented in [Capture ingestion](wand-capture-ingestion.md), including bounded retry and restart policy. Automatic selection, who may acknowledge partial coverage/unknown uncertainty, future chapter support, and propagation of the selected ID to downstream jobs remain undecided. Pair query, frame-aligned support and consumer changes are not implemented.
+The automatic hook, which selects a `ready` result when the capture has no selection, is documented in [Capture ingestion](wand-capture-ingestion.md), including bounded retry and restart policy. Future chapter support, and propagation of the selected ID to downstream jobs remain undecided. Pair query, frame-aligned support and consumer changes are not implemented.
 
 ## Wand extrinsics stop selection
 

@@ -50,7 +50,7 @@ stored. Written by `posetrak.db.capture_json`.
              "topics": [{"id": "kote-gaeshi", "label": "Kote-gaeshi", "hint": "both sides"}],
              "derived_from": null, "created_at": "…"}],
   "timing": [{"bundle": "timing/<candidate id>/", "candidate_id": "…", "sync_config_id": "<uuid>",
-              "state": "ready", "selected": true,
+              "state": "ready", "selected": true, "selected_by": "daemon",
               "fingerprint": {"candidate_sha256": "…", "time_map_sha256": "…", "artifacts_sha256": "…",
                               "request_sha256": "…", "detector_fingerprint": "…",
                               "decoder": {"package": "sync_device", "version": "…", "algorithm": "…",
@@ -69,7 +69,7 @@ stored. Written by `posetrak.db.capture_json`.
 | `cameras` | a snapshot of the registry rows describing the capture's cameras, as table name -> rows; columns as in `registry_schema.sql`. Byte values are `{"base64": "…"}`. The undistortion maps of a lens are left out (they are rebuilt from the lens) |
 | `bookmarks` | the capture's `capture_bookmarks` rows without `capture_id` (columns in `session_schema.sql`), undone ones included as tombstones (`deleted: 1`); a press of a plan's topic button has `plan_id` and `topic_id` |
 | `plans` | every plan the capture or a bookmark names, as `capture_plans` rows with the topics as a list (`posetrak/db/capture_plans.py`); a plan's id is the SHA-256 of its content, and import refuses one whose id does not match |
-| `timing` | one entry per wand analysis bundle in `timing/` that is stored in the session: the bundle's path, its candidate id, the `sync_configs.id` it is stored as on the capture computer (provenance only), `state` (the qualification: `ready`, `partial`, `needs-attention`), `selected` (whether it was the capture's selected timing there when the file was written) and `fingerprint`, what the result depends on: the candidate's and time map's hashes, the hash of the bundle's artifact list, the request (target and options), the marker detector, the decoder that made it (null for a bundle made before results recorded it) and per video the source hash, camera mode and lens it was analysed with |
+| `timing` | one entry per wand analysis bundle in `timing/` that is stored in the session: the bundle's path, its candidate id, the `sync_configs.id` it is stored as on the capture computer (provenance only), `state` (the qualification: `ready`, `partial`, `needs-attention`), `selected` (whether it was the capture's selected timing there when the file was written), `selected_by` (who chose it: `manual` a person, `daemon` or `import` automatically; null when not selected; absent in older files, which means a person) and `fingerprint`, what the result depends on: the candidate's and time map's hashes, the hash of the bundle's artifact list, the request (target and options), the marker detector, the decoder that made it (null for a bundle made before results recorded it) and per video the source hash, camera mode and lens it was analysed with |
 
 Credentials and network names live in registry-only tables (`registry_private_schema.sql`) and are never
 written.
@@ -118,7 +118,7 @@ bundle (`timing <candidate id>`), the state in words and where it was analysed. 
 | The bundle's files differ from the `artifacts_sha256` listed | not imported, with that reason |
 | A video uses another lens than the one analysed | imported, with a note naming both lenses. The lens is an input of the LED search (tag pose, LED projection), not of the clock fit, so it is never a reason to refuse a timing result. Admitting an analysis on the computer that ran it keeps the strict lens check: there a changed lens means the analysis ran on inputs that are no longer the capture's |
 | Made by another or an older decoder | imported as it is (the bundle is self-contained evidence); the line names the decoder it was made with and this computer's |
-| `selected` and `ready` | the capture's selected timing becomes this result, unless one is already selected on the importing computer |
-| `selected` but not `ready` | imported unselected; select it as usual |
+| `ready` | the capture's selected timing becomes this result, unless one is already selected on the importing computer. Of several, the one with `selected` goes first. The output line says what was selected and why |
+| not `ready` | imported unselected, also when it was `selected` on the capture computer; select it with `posetrak wand select --capture NUMBER` |
 
 Importing again stores nothing new: the same time map is recognised and reused.

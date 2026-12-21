@@ -126,7 +126,9 @@ systematic uncertainty remain unknown, never zero.
 `store_wand_candidate` authenticates bundle files, source hashes and current
 capture/camera/mode/intrinsics bindings. It calls validated transactional
 `import_time_map`. The normalized repository remains the only timing-map storage;
-there is no duplicated map JSON column. Store/import never selects.
+there is no duplicated map JSON column. Storing never selects; callers that have
+just stored a result may call `select_ready_timing`, which selects a ready one
+when the capture has no selection.
 
 Session schema remains 78. No SQL migration, wire capability or reader change is
 needed. Existing `sync_wand_analyses` rows hold the versioned manifest and
@@ -136,9 +138,9 @@ automatic selection/readers do not consult. New records use
 `interval-tested-prediction-v2`. Loaders continue to accept legacy records.
 
 `load_wand_analysis` returns qualification and the excluded interval list for
-inspection. `select_wand_candidate` always requires
-`accept_unknown_uncertainty=True`. A `partial` record additionally requires
-`accept_excluded_intervals=True`, explicitly acknowledging that the listed frames
+inspection. `select_wand_candidate` takes a ready record as it is. A `partial`
+record requires `accept_unknown_uncertainty=True` and
+`accept_excluded_intervals=True`, the latter explicitly acknowledging that the listed frames
 remain unsupported. A partial selection always returns a receipt containing the
 configuration ID, qualification ID, status and full excluded interval list. Ready
 selection retains its configuration-ID return unless `return_details=True` is
@@ -168,8 +170,8 @@ cannot acquire selection authority merely because a new policy exists.
 ## Transfer and cleanup
 
 The manifest table participates in the schema-driven transfer closure. Active
-selection pointers are intentionally nonportable: import never selects or
-overwrites a destination selection. Public transfer preserves manifest,
+selection pointers are intentionally nonportable: a transfer between sessions
+never selects or overwrites a destination selection. Public transfer preserves manifest,
 qualification, prior qualification snapshot, references, contributors and unknown
 uncertainty. Missing/conflicting dependencies refuse atomically.
 

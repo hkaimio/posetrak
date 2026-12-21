@@ -610,10 +610,32 @@ def select_wand_candidate(
     accept_unknown_uncertainty=False,
     accept_excluded_intervals=False,
     return_details=False,
+    selected_by="manual",
 ):
-    """Explicit group selection; all admission checks precede the atomic pointer write."""
-    if accept_unknown_uncertainty is not True:
-        raise ValueError("Consumer must explicitly accept unknown uncertainty")
+    """Make a stored analysis the capture's selected timing; every check precedes the write.
+
+    The bundle, the source videos and their bindings are checked again. No wand analysis knows
+    its physical uncertainty, so for a ``ready`` result acknowledging that would tell nothing
+    of the result and is not asked. A ``partial`` one may time a camera only coarsely and
+    leaves frames without timing: both have to be acknowledged.
+
+    Args:
+        session: The session database.
+        capture_id: ``captures.id``.
+        config_id: ``sync_configs.id`` of the stored analysis.
+        bundle: Its bundle folder.
+        accept_unknown_uncertainty: Acknowledges that the uncertainty is unknown (``partial``).
+        accept_excluded_intervals: Acknowledges that the excluded frames have no timing (``partial``).
+        return_details: Return the receipt for a ``ready`` result too.
+        selected_by: Who chooses it, stored as ``capture_sync_selections.selected_by``.
+
+    Returns:
+        *config_id*, or a receipt with the qualification and the excluded intervals.
+
+    Raises:
+        ValueError: If the result is neither ready nor partial, an acknowledgement is missing,
+            or the bundle, the videos or their bindings are not the stored ones.
+    """
     with _transaction(session, "select_wand_candidate"):
         stored = load_wand_analysis(session, config_id)
         if stored["manifest"]["capture_id"] != capture_id:
@@ -631,6 +653,11 @@ def select_wand_candidate(
             raise ValueError(
                 "Wand qualification is stale or not ready/partial-selectable"
             )
+        if (
+            qualification["status"] == "partial"
+            and accept_unknown_uncertainty is not True
+        ):
+            raise ValueError("Consumer must explicitly accept unknown uncertainty")
         if (
             qualification["status"] == "partial"
             and accept_excluded_intervals is not True
@@ -655,8 +682,10 @@ def select_wand_candidate(
         ):
             raise ValueError("Wand capture/source/mode binding changed")
         session.execute(
-            "INSERT INTO capture_sync_selections(capture_id,sync_config_id) VALUES (?,?) ON CONFLICT(capture_id) DO UPDATE SET sync_config_id=excluded.sync_config_id",
-            (capture_id, config_id),
+            "INSERT INTO capture_sync_selections(capture_id,sync_config_id,selected_by) VALUES (?,?,?) "
+            "ON CONFLICT(capture_id) DO UPDATE SET "
+            "sync_config_id=excluded.sync_config_id,selected_by=excluded.selected_by",
+            (capture_id, config_id, selected_by),
         )
     if return_details or qualification["status"] == "partial":
         return dict(
@@ -666,6 +695,67 @@ def select_wand_candidate(
             excluded_intervals=qualification["excluded_intervals"],
         )
     return config_id
+
+
+def select_ready_timing(session, capture_id, config_id, bundle, *, selected_by):
+    """Select a stored analysis if it is ``ready`` and the capture has no selected timing.
+
+    Args:
+        session: The session database.
+        capture_id: ``captures.id``.
+        config_id: ``sync_configs.id`` of the stored analysis.
+        bundle: Its bundle folder.
+        selected_by: ``daemon`` or ``import`` for an automatic selection; ``manual`` for a
+            person's choice that came with the capture folder.
+
+    Returns:
+        Whether it was selected: False when the capture has a selected timing already, which is
+        never replaced, or the result is not ``ready``.
+
+    Raises:
+        ValueError: As :func:`select_wand_candidate`; nothing is selected then.
+    """
+    with _transaction(session, "select_ready_timing"):
+        if session.execute(
+            "SELECT 1 FROM capture_sync_selections WHERE capture_id=?", (capture_id,)
+        ).fetchone():
+            return False
+        if load_wand_analysis(session, config_id)["qualification"]["status"] != "ready":
+            return False
+        select_wand_candidate(session, capture_id, config_id, bundle, selected_by=selected_by)
+    return True
+
+
+@dataclass(frozen=True)
+class StoredTiming:
+    """One stored wand analysis of a capture, as a list of them shows it."""
+
+    config_id: str
+    name: str | None  # sync_configs.name; None when it has none
+    status: str  # ready, partial or needs-attention; "unreadable" for a record that fails its checks
+    reasons: tuple[str, ...]  # of the qualification; why the record is unreadable
+    selected: bool
+    carried: bool  # came with a capture folder, analysed on another computer
+    bundle: str | None  # its bundle folder on this computer, if recorded
+
+
+def stored_timings(session, capture_id):
+    """The capture's stored wand analyses as ``StoredTiming``, oldest first."""
+    selected = selected_wand_config_id(session, capture_id)
+    result = []
+    for key, name, raw in session.execute(
+        "SELECT a.sync_config_id,c.name,a.manifest_json FROM sync_wand_analyses a "
+        "JOIN sync_configs c ON c.id=a.sync_config_id "
+        "WHERE json_extract(a.manifest_json,'$.capture_id')=? ORDER BY a.rowid",
+        (capture_id,),
+    ).fetchall():
+        try:
+            record = wand_qualification(session, key)
+        except ValueError as error:
+            record = WandQualification("unreadable", (str(error),), None, None)
+        result.append(StoredTiming(key, name, record.status, record.reasons, key == selected,
+                                   "carried" in json.loads(raw), record.bundle))
+    return result
 
 
 def requalify_wand_candidate(session, config_id, bundle):

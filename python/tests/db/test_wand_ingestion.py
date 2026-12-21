@@ -86,7 +86,7 @@ def run(awaitable):
     return asyncio.run(awaitable)
 
 
-def test_stores_never_selects_and_idempotent(rig, tmp_path):
+def test_a_partial_result_is_stored_unselected_and_idempotent(rig, tmp_path):
     db, target, requested, bundle = rig
 
     async def go():

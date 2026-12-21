@@ -9,10 +9,11 @@ import shutil
 import sqlite3
 import numpy as np
 import pytest
-from posetrak.db.db import SESSION_SCHEMA_VERSION, create_session
+from posetrak.db.db import SESSION_SCHEMA_VERSION, create_session, open_session
 from posetrak.db.wand_analysis import (
     store_wand_candidate,
     load_wand_analysis,
+    select_ready_timing,
     select_wand_candidate,
     selected_wand_config_id,
     delete_wand_analysis,
@@ -151,14 +152,7 @@ def test_store_load_and_explicit_selection_preserve_original(stored_fixture):
     loaded = load_wand_analysis(conn, config)
     assert loaded["config"].clock().document == c["time_map"] and c == before
     assert loaded["qualification"]["status"] == "ready"
-    with pytest.raises(ValueError, match="unknown uncertainty"):
-        select_wand_candidate(conn, "capture", config, bundle)
-    assert (
-        select_wand_candidate(
-            conn, "capture", config, bundle, accept_unknown_uncertainty=True
-        )
-        == config
-    )
+    assert select_wand_candidate(conn, "capture", config, bundle) == config
     second = store_wand_candidate(conn, "capture", bundle, reuse=False)
     assert second != config and selected_wand_config_id(conn, "capture") == config
 
@@ -806,3 +800,47 @@ def test_a_changed_lens_refuses_admission_but_not_a_carried_result(stored_fixtur
     manifest = load_wand_analysis(conn, key)["manifest"]
     assert len(manifest["carried"]["lens_notes"]) == 3
     assert manifest["carried"]["lens_notes"][0].startswith("camera0: analysed with lens calibration")
+
+
+def test_only_a_ready_result_is_selected_by_itself_and_only_when_none_is(stored_fixture, tmp_path):
+    conn, bundle, *_ = stored_fixture
+    media = tmp_path / "attention-media"
+    media.mkdir()
+    attention = tmp_path / "attention"
+    write_bundle(attention, *make_bundle(media, contradictory=True))
+    doubtful = store_wand_candidate(conn, "capture", attention)
+    assert not select_ready_timing(conn, "capture", doubtful, attention, selected_by="daemon")
+    assert selected_wand_config_id(conn, "capture") is None
+    ready = store_wand_candidate(conn, "capture", bundle)
+    conn.execute("INSERT INTO capture_sync_selections(capture_id,sync_config_id) VALUES ('capture',?)", (doubtful,))
+    assert not select_ready_timing(conn, "capture", ready, bundle, selected_by="import")
+    assert selected_wand_config_id(conn, "capture") == doubtful
+    conn.execute("DELETE FROM capture_sync_selections")
+    assert select_ready_timing(conn, "capture", ready, bundle, selected_by="daemon")
+    chosen = "SELECT sync_config_id, selected_by FROM capture_sync_selections"
+    assert [tuple(r) for r in conn.execute(chosen)] == [(ready, "daemon")]
+    select_wand_candidate(conn, "capture", ready, bundle)  # a person confirms it: theirs from now on
+    assert [tuple(r) for r in conn.execute(chosen)] == [(ready, "manual")]
+
+
+def test_a_refused_check_leaves_the_capture_without_a_selection(stored_fixture):
+    conn, bundle, _, q, *_ = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    Path(q["videos"][0]["path"]).write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        select_ready_timing(conn, "capture", config, bundle, selected_by="daemon")
+    assert selected_wand_config_id(conn, "capture") is None
+
+
+def test_migration_marks_existing_selections_as_a_persons(tmp_path):
+    path = tmp_path / "old.db"
+    conn = create_session(path)
+    conn.execute("ALTER TABLE capture_sync_selections DROP COLUMN selected_by")
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("INSERT INTO capture_sync_selections VALUES ('c', 's')")
+    conn.execute("PRAGMA user_version = 106")
+    conn.commit()
+    conn.close()
+    conn = open_session(path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SESSION_SCHEMA_VERSION
+    assert conn.execute("SELECT selected_by FROM capture_sync_selections").fetchone()[0] == "manual"

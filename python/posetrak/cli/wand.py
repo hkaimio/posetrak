@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Explicit offline wand workflows; decoder imports stay behind analyze."""
 
+from dataclasses import asdict
 from functools import wraps
 import json
 import sqlite3
@@ -71,7 +72,7 @@ def database_options(function):
 
 @wand_group.command("analyze")
 @database_options
-@click.option("--capture-id", required=True)
+@click.option("--capture-id", required=True, help="Capture number, id or unique id prefix.")
 @click.option("--output", type=click.Path(path_type=Path),
               help="New analysis directory. Default: <session>.wand-analyses/<time> beside the session.")
 @click.option("--bundle", type=click.Path(exists=True, file_okay=False, path_type=Path))
@@ -184,17 +185,27 @@ def _prepare_videos(conn, database, capture_id, static=False):
                        err=True)
 
 
+def _timing_line(timing):
+    """One line on a ``StoredTiming``: id, name, state in words, selected, where it was analysed."""
+    from posetrak.sync.qualification_text import state_word
+
+    return (f"  {timing.config_id[:8]}  {timing.name or 'unnamed'}: {state_word(timing.status)}"
+            + (", selected" if timing.selected else "")
+            + (" (analysed on the capture computer)" if timing.carried else "")
+            + (f"; {timing.reasons[0]}" if timing.status == "unreadable" else ""))
+
+
 @wand_group.command("select")
 @database_options
-@click.option("--capture-id", required=True)
-@click.option("--config-id", required=True)
-@click.option(
-    "--bundle",
-    type=click.Path(exists=True, file_okay=False, path_type=Path),
-    required=True,
-)
-@click.option("--accept-unknown-uncertainty", is_flag=True)
-@click.option("--accept-excluded-intervals", is_flag=True)
+@click.option("--capture", "--capture-id", "capture_id", required=True, metavar="N|ID",
+              help="The capture: its number in the session, its id or a unique prefix of the id.")
+@click.option("--config-id", help="Which stored timing, when the capture has several (id, name or id prefix).")
+@click.option("--bundle", type=click.Path(exists=True, file_okay=False, path_type=Path),
+              help="The timing's analysis bundle (default: the folder recorded when it was stored).")
+@click.option("--accept-unknown-uncertainty", is_flag=True,
+              help='For "Ready, see notes": accept that the uncertainty of its times is unknown.')
+@click.option("--accept-excluded-intervals", is_flag=True,
+              help='For "Ready, see notes": accept that its excluded frames have no timing.')
 @guarded
 def select(
     database,
@@ -205,8 +216,42 @@ def select(
     accept_unknown_uncertainty,
     accept_excluded_intervals,
 ):
-    """Revalidate and select explicitly; partial results require both acknowledgements."""
+    """Check a stored timing again and make it the capture's selected timing.
+
+    A capture's only stored timing needs no --config-id; several are listed. A Ready
+    result needs no acknowledgement. "Ready, see notes" needs both --accept options: it
+    may time a camera only coarsely and leaves some frames without timing. "Needs a
+    look" cannot be selected.
+    """
+    from posetrak.db.db import resolve_id_prefix
+    from posetrak.db.wand_analysis import stored_timings
+    from posetrak.sync.qualification_text import state_word
+
     with service.connect(database, allow_live=allow_live) as conn:
+        capture_id = resolve_id_prefix(conn, "captures", capture_id)
+        stored = {t.config_id: t for t in stored_timings(conn, capture_id)}
+        if config_id is not None:
+            config_id = resolve_id_prefix(conn, "sync_configs", config_id)
+        elif len(stored) == 1:
+            config_id = next(iter(stored))
+        elif stored:
+            raise ValueError("The capture has several stored timings; choose one with --config-id:\n"
+                             + "\n".join(_timing_line(t) for t in stored.values()))
+        else:
+            raise ValueError("The capture has no stored timing; make one with: posetrak wand analyze")
+        timing = stored.get(config_id)
+        if timing is not None:
+            if timing.status == "partial" and not (accept_unknown_uncertainty and accept_excluded_intervals):
+                raise ValueError(
+                    f"The timing is \"{state_word('partial')}\" ({', '.join(timing.reasons)}): its uncertainty is "
+                    "unknown and some frames have no timing. Select it with --accept-unknown-uncertainty "
+                    "--accept-excluded-intervals")
+            bundle = bundle or timing.bundle
+            if not bundle or not Path(bundle).is_dir():
+                raise ValueError(f"The timing's analysis bundle is not at {bundle or 'a recorded place'}; "
+                                 "give its folder with --bundle")
+        elif bundle is None:
+            raise ValueError(f"{config_id} is not a stored wand timing of the capture")
         receipt = service.select(
             conn,
             capture_id,
@@ -224,9 +269,11 @@ def select(
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     required=True,
 )
-@click.option("--config-id")
-@click.option("--capture-id")
-@click.option("--state-root", type=click.Path(path_type=Path))
+@click.option("--config-id", help="Report this stored timing in full.")
+@click.option("--capture", "--capture-id", "capture_id", metavar="N|ID",
+              help="List the stored timings of a capture (its number or id) and its ingestion analysis.")
+@click.option("--state-root", type=click.Path(path_type=Path),
+              help="The capture daemon's wand_output_dir, when it is not beside the session.")
 @click.pass_context
 @guarded
 def summary(ctx, database, config_id, capture_id, state_root):
@@ -235,21 +282,29 @@ def summary(ctx, database, config_id, capture_id, state_root):
         raise ValueError("Choose either --config-id or --capture-id")
     with service.connect(database, readonly=True) as conn:
         if capture_id is not None:
-            if (
-                conn.execute(
-                    "SELECT 1 FROM captures WHERE id=?", (capture_id,)
-                ).fetchone()
-                is None
-            ):
-                raise ValueError("Unknown capture")
-            from pipeline.capture.wand_ingestion import read_state
+            from pipeline.capture.wand_ingestion import default_root, read_state, state_path
+            from posetrak.db.db import resolve_id_prefix
+            from posetrak.db.wand_analysis import stored_timings
+            from posetrak.sync.qualification_text import state_word
 
+            capture_id = resolve_id_prefix(conn, "captures", capture_id)
+            stored = stored_timings(conn, capture_id)
             state = read_state(database, capture_id, state_root)
-            click.echo(
-                json.dumps(state)
-                if ctx.obj.get("json_mode")
-                else f"Capture {capture_id}: {state['state']}; {state.get('reason') or state.get('outcome', '')}"
-            )
+            analysed_here = state_path(state_root or default_root(database), capture_id).exists()
+            if stored and not analysed_here:
+                # Imported, or analysed without the daemon: the session's results are all there is to say.
+                current = next((t for t in stored if t.selected), stored[-1])
+                state = dict(capture_id=capture_id, state="stored", reason=None,
+                             config_id=current.config_id, outcome=current.status)
+            if ctx.obj.get("json_mode"):
+                click.echo(json.dumps(dict(state, timings=[asdict(t) for t in stored])))
+                return
+            click.echo(f"Capture {capture_id}: {len(stored)} stored timing{'' if len(stored) == 1 else 's'}")
+            for timing in stored:
+                click.echo(_timing_line(timing))
+            if analysed_here or not stored:
+                detail = state.get("reason") or (state_word(state["outcome"]) if state.get("outcome") else "")
+                click.echo(f"Ingestion analysis: {state['state']}" + (f"; {detail}" if detail else ""))
             return
         result = service.summary(conn, config_id)
     click.echo(
@@ -261,7 +316,7 @@ def summary(ctx, database, config_id, capture_id, state_root):
 @wand_group.command("refine")
 @database_options
 @click.option("--trial")
-@click.option("--capture-id")
+@click.option("--capture-id", help="Capture number, id or unique id prefix.")
 @click.option("--start", type=float)
 @click.option("--end", type=float)
 @click.option("--parent", required=True)
@@ -441,7 +496,7 @@ def _bank_option(value):
 
 @beacon_group.command("survey")
 @click.option("--database", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
-@click.option("--capture-id", required=True)
+@click.option("--capture-id", required=True, help="Capture number, id or unique id prefix.")
 @click.option("--start", type=float, required=True,
               help="Start of the still moment, seconds from the start of each video.")
 @click.option("--end", type=float, required=True, help="Its end; 1-2 s is enough.")

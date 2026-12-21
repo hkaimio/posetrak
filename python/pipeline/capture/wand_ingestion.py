@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Bounded, non-selecting wand admission after finalized capture offload.
+"""Bounded wand admission after finalized capture offload.
 
 Operational state is a sidecar, not a timing map or selection authority. Only
 this daemon's parent publishes to the session; analysis children use scratch DBs.
+A stored result that is ready becomes the selected timing of a capture that has none.
 """
 
 import asyncio
@@ -24,6 +25,9 @@ from posetrak.db.wand_analysis import (
     _hash,
     list_wand_videos,
     load_wand_analysis,
+    select_ready_timing,
+    selected_wand_config_id,
+    wand_qualification,
 )
 from posetrak.sync.from_analysis import fingerprint
 
@@ -527,7 +531,7 @@ class WandIngestion:
                         )
 
                 with demo.connect(self.database, allow_live=True) as conn:
-                    return demo.analyze(
+                    result = demo.analyze(
                         conn,
                         capture,
                         output=folder / "published",
@@ -535,6 +539,17 @@ class WandIngestion:
                         cancelled=cancel.is_set,
                         input_guard=guard,
                     )
+                    # Stored and committed by now: a refused selection leaves the result as it is.
+                    key = result["sync_config_id"]
+                    try:
+                        select_ready_timing(
+                            conn, capture, key, wand_qualification(conn, key).bundle,
+                            selected_by="daemon",
+                        )
+                    except (ValueError, OSError, sqlite3.Error) as error:
+                        result["selection_error"] = str(error)
+                    result["selected_sync_config_id"] = selected_wand_config_id(conn, capture)
+                    return result
 
             result = await asyncio.to_thread(publish)
         return result

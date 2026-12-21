@@ -340,7 +340,7 @@ def test_refresh_follows_the_selected_configuration(qapp, tmp_path, videos):
     assert capture_sync_config(conn, "capture")[0] == "legacy"  # oldest without a selection
     panel = CapturePanel(conn, "capture", tmp_path / "session.db")
     try:
-        conn.execute("INSERT INTO capture_sync_selections VALUES ('capture',?)", (policy,))
+        conn.execute("INSERT INTO capture_sync_selections (capture_id, sync_config_id) VALUES ('capture',?)", (policy,))
         panel._refresh_sync()
         assert isinstance(panel._scrubber, PolicyScrubber)
         shown = panel._scrubber
@@ -362,7 +362,7 @@ def test_refresh_follows_the_selected_configuration(qapp, tmp_path, videos):
 
 def _select(conn, config_id):
     conn.execute(
-        "INSERT INTO capture_sync_selections VALUES ('capture',?) "
+        "INSERT INTO capture_sync_selections (capture_id, sync_config_id) VALUES ('capture',?) "
         "ON CONFLICT(capture_id) DO UPDATE SET sync_config_id=excluded.sync_config_id",
         (config_id,))
 

@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Offline admission, safe defaults, unchanged reruns and transactional failures."""
 
+import json
 import sys
 import pytest
 from click.testing import CliRunner
 from posetrak.cli.main import main
 from posetrak.analysis import wand_demonstrator as service
 from posetrak.db.db import create_session
-from posetrak.db.wand_analysis import selected_wand_config_id
-from .wand_fixture import make_interval_bundle
+from posetrak.db.wand_analysis import selected_wand_config_id, store_wand_candidate
+from .wand_fixture import make_bundle, make_interval_bundle
 from .test_wand_analysis import seed, write_bundle
 
 
@@ -312,3 +313,55 @@ def test_unreadable_earlier_analysis_is_settled_before_decoding(
         # The readable result is still reused, with the old record still present.
         again = run(conn, "again")
         assert again["reused"] and again["sync_config_id"] == result["sync_config_id"]
+
+
+def _wand(*args):
+    return CliRunner().invoke(main, ["wand", *map(str, args)])
+
+
+def test_select_by_capture_number_finds_the_stored_timing_and_its_bundle(tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    c, q, r, a = make_bundle(media)
+    bundle = tmp_path / "bundle"
+    write_bundle(bundle, c, q, r, a)
+    db = tmp_path / "session.db"
+    conn = create_session(db)
+    seed(conn, c, q, r, a)
+    conn.close()
+    options = ["--database", db, "--capture", 1]
+    none = _wand("select", *options, "--allow-live")
+    assert none.exit_code == 1 and "no stored timing" in none.output
+    assert "not_analyzed; No ingestion analysis recorded" in _wand("summary", *options).output
+
+    with service.connect(db, allow_live=True) as conn:
+        key = store_wand_candidate(conn, "capture", bundle, carried=dict(path=str(bundle)))
+    listed = _wand("summary", *options)
+    assert "1 stored timing" in listed.output and "not_analyzed" not in listed.output
+    assert f"{key[:8]}  Wand sync 1: Ready (analysed on the capture computer)" in listed.output
+    selected = _wand("select", *options, "--allow-live")
+    assert selected.exit_code == 0, selected.output
+    assert "Ready, selected" in _wand("summary", *options).output
+    record = json.loads(CliRunner().invoke(
+        main, ["--json", "wand", "summary", *map(str, options)]).output)
+    assert (record["state"], record["outcome"], record["timings"][0]["selected"]) == ("stored", "ready", True)
+
+    with service.connect(db, allow_live=True) as conn:
+        second = store_wand_candidate(conn, "capture", bundle, reuse=False)
+    several = _wand("select", *options, "--allow-live")
+    assert several.exit_code == 1 and "--config-id" in several.output
+    assert key[:8] in several.output and second[:8] in several.output
+    moved = _wand("select", *options, "--allow-live", "--config-id", second[:8])
+    assert moved.exit_code == 1 and "give its folder with --bundle" in moved.output  # none was recorded for it
+
+
+def test_select_of_a_result_with_notes_names_the_acknowledgements(data, tmp_path):
+    db, bundle, *_ = data
+    with service.connect(db) as conn:
+        service.analyze(conn, "capture", output=tmp_path / "out", bundle=bundle)
+    options = ["--database", db, "--capture", "1"]
+    refused = _wand("select", *options, "--accept-unknown-uncertainty")
+    assert refused.exit_code == 1 and "Ready, see notes" in refused.output
+    assert "--accept-excluded-intervals" in refused.output
+    accepted = _wand("select", *options, "--accept-unknown-uncertainty", "--accept-excluded-intervals")
+    assert accepted.exit_code == 0, accepted.output

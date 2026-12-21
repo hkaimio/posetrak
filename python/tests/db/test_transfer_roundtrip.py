@@ -33,6 +33,7 @@ VALUES = {
     "capture_events": {"confidence": "manual", "status": "ok"},
     "capture_bookmarks": {"source": "daemon", "deleted": 0},
     "capture_plans": {"kind": "shot_list"},
+    "capture_sync_selections": {"selected_by": "daemon"},
     "dot_assignment_edits": {"kind": "assign", "method": "one"},
     "tracking_runs": {"status": "complete"},
     "dot_review_ranges": {"role": "learn"},

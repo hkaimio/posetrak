@@ -119,11 +119,11 @@ def test_unsupported_format_shows_the_refusal(solutions):
     dialog.timeline.grab()
 
 
-def test_select_requires_the_acknowledgement_and_marks_the_config(qapp, solutions):
+def test_a_ready_config_needs_no_acknowledgement_and_is_marked_when_selected(qapp, solutions):
     dialog, conn, bundle, parent, _ = solutions
     dialog.bundle_edit.setText(str(bundle))
-    assert not dialog.select_button.isEnabled()
-    _acknowledge(dialog)
+    assert dialog.accept_uncertainty.isHidden() and dialog.accept_excluded.isHidden()
+    assert dialog.select_button.isEnabled()
 
     dialog.select_button.click()
     assert not dialog.select_button.isEnabled() and not dialog.config_table.isEnabled()

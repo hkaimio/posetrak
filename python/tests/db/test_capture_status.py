@@ -45,7 +45,7 @@ def _wand_timing(conn, config="wand", selected=True):
             "end_frame,support,payload_json) VALUES (?,'video-A',?,?,?,?,'{}')",
             (config, ordinal, first, end, support))
     if selected:
-        conn.execute("INSERT INTO capture_sync_selections VALUES ('c',?)", (config,))
+        conn.execute("INSERT INTO capture_sync_selections (capture_id, sync_config_id) VALUES ('c',?)", (config,))
 
 
 def _calibration(conn, calibration, cameras, *, at="2026-01-02", use=False):

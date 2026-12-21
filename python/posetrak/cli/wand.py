@@ -382,6 +382,7 @@ def _store_readout(ctx, conn, mode_id, readout_ms, source, sync_config_id):
     Returns:
         Where it was stored, in words.
     """
+    from posetrak.db.db import current_id
     from posetrak.db.mode_readouts import set_mode_readout
 
     value = set_mode_readout(conn, mode_id, readout_ms, source, sync_config_id)
@@ -390,8 +391,9 @@ def _store_readout(ctx, conn, mode_id, readout_ms, source, sync_config_id):
     registry = _registry(ctx)
     if registry is not None:
         with registry:
-            if registry.execute("SELECT 1 FROM camera_modes WHERE id = ?", (mode_id,)).fetchone():
-                set_mode_readout(registry, mode_id, readout_ms, source, sync_config_id)
+            kept_id = current_id(registry, "camera_modes", mode_id)
+            if registry.execute("SELECT 1 FROM camera_modes WHERE id = ?", (kept_id,)).fetchone():
+                set_mode_readout(registry, kept_id, readout_ms, source, sync_config_id)
                 places += " and registry"
         registry.close()
     return f"{mode_id[:8]}: {value.describe()} (stored in the {places})"

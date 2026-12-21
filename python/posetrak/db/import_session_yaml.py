@@ -78,6 +78,7 @@ from typing import Any
 
 from posetrak.db.db import (
     add_session_camera,
+    current_id,
     add_shot_video,
     create_mocap_session,
     create_shot,
@@ -334,9 +335,11 @@ def import_session_yaml(
         instance_id: str = cam_cfg.get("camera_instance_id") or _resolve_camera_instance(
             registry, cam_key
         )
-        intrinsics_id: str | None = cam_cfg.get("intrinsics_calibration_id")
+        instance_id = current_id(registry, "camera_instances", instance_id)
+        intrinsics_id: str | None = current_id(
+            registry, "intrinsics_calibrations", cam_cfg.get("intrinsics_calibration_id"))
         mode_id: str = (
-            cam_cfg.get("camera_mode_id")
+            current_id(registry, "camera_modes", cam_cfg.get("camera_mode_id"))
             or (intrinsics_id and _mode_from_intrinsics(registry, intrinsics_id))
             or _resolve_camera_mode(registry, instance_id)
         )

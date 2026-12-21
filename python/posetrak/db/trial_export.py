@@ -441,6 +441,7 @@ def prepare_policy_transfer(src, anchor, scope, *, skip_tables=frozenset(), incl
 def _copy_policy_plan(dst, plan, anchor, *, dry_run=False, dst_registry=None, on_progress=None):
     """Session atomicity; an optional registry mirror commits on its own connection."""
     from .transfer_plan import REGISTRY_TABLES, TransferError, validate_destination
+    from .registry_items import follow_plan
     from .transfer_writer import execute_plan
 
     if dst is None and not dry_run:
@@ -461,7 +462,8 @@ def _copy_policy_plan(dst, plan, anchor, *, dry_run=False, dst_registry=None, on
         registry_path = dst_registry.execute("PRAGMA database_list").fetchone()[2]
         if session_path and session_path == registry_path:
             raise TransferError("Registry mirror must use a different database", code="invalid_destination")
-        validate_destination(dst_registry, plan, registry=True)
+        registry_plan = follow_plan(dst_registry, plan)
+        validate_destination(dst_registry, registry_plan, registry=True)
         if dst_registry.execute("PRAGMA foreign_key_check").fetchone():
             raise TransferError("Registry has foreign-key violations", code="foreign_key_violation")
     counts = tuple((batch.table, len(batch.rows)) for batch in plan.tables)
@@ -473,12 +475,12 @@ def _copy_policy_plan(dst, plan, anchor, *, dry_run=False, dst_registry=None, on
         elif on_progress:
             for table, rows in counts: on_progress(f"  {table}: {rows} rows (planned)")
         if dst_registry is not None:
-            execute_plan(dst_registry, plan, dry_run=True, registry=True)
+            execute_plan(dst_registry, registry_plan, dry_run=True, registry=True)
         mirrored = tuple((b.table,len(b.rows)) for b in plan.tables if b.table in REGISTRY_TABLES) if dst_registry is not None else ()
         return ExportResult(anchor, [TableResult(table, rows) for table,rows in counts+mirrored],
                             list(plan.notes))
     if dst_registry is not None:
-        execute_plan(dst_registry, plan, registry=True)
+        execute_plan(dst_registry, registry_plan, registry=True)
     try:
         execute_plan(dst, plan, on_progress=on_progress)
     except TransferError as error:

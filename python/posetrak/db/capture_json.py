@@ -28,6 +28,7 @@ from typing import Any
 
 from posetrak.db import capture_plans
 from posetrak.db.capture_control import list_bookmarks
+from posetrak.db.db import current_id
 
 SCHEMA_ID = "posetrak.capture-folder.v1"
 FILE_NAME = "capture.json"
@@ -350,7 +351,8 @@ def add_snapshot_cameras(
     """Add the snapshot's camera rows that the session lacks to the session.
 
     Every such row is added, also one the registry has, so that a camera the registry lacks finds
-    the model or mode it refers to in the session. A row is never changed. The caller commits.
+    the model or mode it refers to in the session. A row is never changed. A row that the registry
+    has merged into another one is not added to the registry again. The caller commits.
 
     Args:
         session: The destination session.
@@ -363,10 +365,12 @@ def add_snapshot_cameras(
         added to the registry.
 
     Raises:
-        ValueError: If *to_registry* is asked without a registry.
+        ValueError: If *to_registry* is asked without a registry, or a row does not fit in it.
     """
     if to_registry and registry is None:
         raise ValueError("there is no registry to add the cameras to")
+    from posetrak.db.registry_items import insert_rows
+
     added = []
     snapshot = doc.get("cameras") or {}
     for conn in (session, registry if to_registry else None):
@@ -377,14 +381,13 @@ def add_snapshot_cameras(
     for table, key in SNAPSHOT_TABLES:
         for row in snapshot.get(table) or []:
             value = row.get(key)
-            in_registry = _has(registry, table, key, value)
+            in_registry = _has(registry, table, key, current_id(registry, table, value))
             if not _has(session, table, key, value):
                 _insert(session, table, row)
                 if not in_registry:
                     added.append(f"{table} {value}")
-            if to_registry and not in_registry:
-                _insert(registry, table, row)
-                added.append(f"{table} {value} (registry)")
+    if to_registry:
+        added += [f"{table} {value} (registry)" for table, value in insert_rows(registry, snapshot)[0]]
     return added
 
 

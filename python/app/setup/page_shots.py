@@ -224,7 +224,7 @@ class _VideoRow(QWidget):
         """The camera's label if its chosen mode has no lens calibration, else None."""
         if self._entry.camera_mode_id is None or self._entry.intrinsics_calibration_id:
             return None
-        return self._cam_combo.currentText().removesuffix(" [registry]")
+        return self._cam_combo.currentText().removesuffix(" [registry]").removesuffix(" [replaced id]")
 
     def set_error(self, msg: str) -> None:
         self._meta_label.setText(f"Probe failed: {msg}")
@@ -248,6 +248,8 @@ class _VideoRow(QWidget):
             label = row["label"]
             if row["from_registry"]:
                 label += " [registry]"
+            elif self._db_context.is_merged(row["id"]):
+                label += " [replaced id]"
             self._cam_combo.addItem(label, row["id"])
         self._cam_combo.addItem("Create new camera…", self._CREATE_SENTINEL)
         self._cam_combo.blockSignals(False)

@@ -127,6 +127,10 @@ when neither the trial nor the capture has a default of its own.
 
 ### Camera calibrations
 
+- `posetrak registry export` and `registry import` carry cameras, modes and lens calibrations to
+  another computer with their ids, and `registry merge` brings cameras that were registered on two
+  computers to one id. Registering a camera that is probably in the registry already now warns. See
+  [Moving cameras between computers](user-guide/moving-cameras.md).
 - **One calibration serves several captures.** The capture page lists the session's calibrations
   with the capture each was calculated from, the cameras it places, the fit error and the floor.
   **Use** gives the capture one without copying it. It asks whether the cameras have moved (the

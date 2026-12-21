@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from posetrak.db.db import set_capture_video_intrinsics
+from posetrak.db.db import current_id, set_capture_video_intrinsics
 from posetrak.db.reassign_camera import (
     Assignment,
     CameraReassignError,
@@ -169,12 +169,14 @@ class SetIntrinsicsDialog(QDialog):
             "SELECT c.id, c.calibrated_at, c.calibration_tool, c.fx, m.width_px, m.height_px, c.notes "
             "FROM intrinsics_calibrations c JOIN camera_modes m ON m.id = c.camera_mode_id "
             "JOIN camera_instances i ON i.camera_model_id = m.camera_model_id "
-            "WHERE i.id = ? ORDER BY c.calibrated_at DESC", (camera_id,)):
+            "WHERE i.id = ? ORDER BY c.calibrated_at DESC",
+                (current_id(self._registry, "camera_instances", camera_id),)):
             self._calibration.addItem(
                 f"{when[:10]}  {width}x{height}  fx {fx:.0f}  {tool}  {notes or ''}  [{calib_id[:8]}]",
                 calib_id)
         if current:
-            self._calibration.setCurrentIndex(max(0, self._calibration.findData(current[0])))
+            self._calibration.setCurrentIndex(max(0, self._calibration.findData(
+                current_id(self._registry, "intrinsics_calibrations", current[0]))))
 
     def _apply(self) -> None:
         """Set the chosen calibration, show refusals and warnings, and close on success."""

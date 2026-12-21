@@ -605,7 +605,7 @@ def store_refinement(
         The new ids.
     """
     from posetrak.db.calibrations import CalibrationOrigin, CameraPosition, insert_calibration
-    from posetrak.db.db import _copy_rows_if_missing, generate_id
+    from posetrak.db.db import _copy_rows_if_missing, current_id, generate_id
 
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     session_id, base_provisional = session.execute(
@@ -619,7 +619,7 @@ def store_refinement(
                   "focal_scale": change.focal_scale, "lens_id": cam.intrinsics_id}
         if abs(change.focal_scale - 1) >= min_focal_change:
             src = registry.execute("SELECT * FROM intrinsics_calibrations WHERE id = ?",
-                                   (cam.intrinsics_id,)).fetchone()
+                                   (current_id(registry, "intrinsics_calibrations", cam.intrinsics_id),)).fetchone()
             if src is None:
                 raise ValueError(f"lens calibration {cam.intrinsics_id} of {label} is not in the registry")
             row = dict(zip(columns, src))

@@ -33,7 +33,7 @@ _log = logging.getLogger(__name__)
 # Schema version constants
 # ---------------------------------------------------------------------------
 
-REGISTRY_SCHEMA_VERSION: Final[int] = 31
+REGISTRY_SCHEMA_VERSION: Final[int] = 32
 
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
@@ -501,6 +501,9 @@ def open_registry(
         actual = 30
     if actual == 30:
         _migrate_registry_v30_to_v31(conn)
+        actual = 31
+    if actual == 31:
+        _migrate_registry_v31_to_v32(conn)
     _check_schema_version(conn, REGISTRY_SCHEMA_VERSION, "registry")
     return conn
 
@@ -1313,6 +1316,19 @@ def _migrate_registry_v30_to_v31(conn: sqlite3.Connection) -> None:
     """
     conn.executescript((_DB_DIR / "migrations" / "060_capture_plans.sql").read_text(encoding="utf-8"))
     _set_schema_version(conn, 31)
+    conn.commit()
+
+
+def _migrate_registry_v31_to_v32(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 31 to 32.
+
+    v32 adds superseded_ids, a registry-only table: sessions keep their version. See 061_superseded_ids.sql.
+
+    Args:
+        conn: Open registry connection at schema version 31.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "061_superseded_ids.sql").read_text(encoding="utf-8"))
+    _set_schema_version(conn, 32)
     conn.commit()
 
 
@@ -3739,6 +3755,14 @@ def set_project_root(registry: sqlite3.Connection, root: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _warn_duplicates(registry: sqlite3.Connection, table: str, row_id: str) -> None:
+    """Log a warning for each row of *table* that probably describes the same thing as the new row *row_id*."""
+    from posetrak.db.registry_items import duplicate_warnings
+
+    for line in duplicate_warnings(registry, table, row_id):
+        _log.warning("%s", line)
+
+
 def create_camera_model(
     registry: sqlite3.Connection,
     *,
@@ -3774,6 +3798,7 @@ def create_camera_model(
             "VALUES (?, ?, ?, ?)",
             (model_id, manufacturer, model_name, sensor_size),
         )
+    _warn_duplicates(registry, "camera_models", model_id)
     return model_id
 
 
@@ -3834,6 +3859,7 @@ def create_camera_mode(
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (mode_id, camera_model_id, width_px, height_px, nominal_fps, codec, notes, name, settings_json),
         )
+    _warn_duplicates(registry, "camera_modes", mode_id)
     return mode_id
 
 
@@ -3903,6 +3929,7 @@ def create_camera_instance(
             "VALUES (?, ?, ?, ?)",
             (instance_id, camera_model_id, serial_number, label),
         )
+    _warn_duplicates(registry, "camera_instances", instance_id)
     return instance_id
 
 
@@ -4013,6 +4040,10 @@ def _copy_rows_if_missing(
         row = src.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()
         if row is None:
             raise ValueError(f"Row '{row_id}' not found in {table} of source database")
+        if table == "intrinsics_calibrations":
+            # A session from before its camera mode was merged holds the mode under the replaced id.
+            row = {**dict(zip(row.keys(), row)),
+                   "camera_mode_id": known_as(src, dst, "camera_modes", row["camera_mode_id"])}.values()
         dst.execute(
             f"INSERT OR IGNORE INTO {table} VALUES ({', '.join('?' * len(row))})",
             tuple(row),
@@ -4139,7 +4170,8 @@ def add_session_camera(
     session_id:
         ID of the parent ``mocap_sessions`` row.
     camera_instance_id:
-        Registry ``camera_instances.id`` for the camera.
+        Registry ``camera_instances.id`` for the camera. For this and the ids below,
+        an id that was merged into another stands for the one that replaced it.
     camera_mode_id:
         Registry ``camera_modes.id`` describing the capture mode.
     intrinsics_calibration_id:
@@ -4154,6 +4186,9 @@ def add_session_camera(
     sqlite3.IntegrityError
         If the (session_id, camera_instance_id) pair already exists.
     """
+    camera_instance_id = current_id(registry, "camera_instances", camera_instance_id)
+    camera_mode_id = current_id(registry, "camera_modes", camera_mode_id)
+    intrinsics_calibration_id = current_id(registry, "intrinsics_calibrations", intrinsics_calibration_id)
     instance_row = registry.execute(
         "SELECT camera_model_id FROM camera_instances WHERE id = ?",
         (camera_instance_id,),
@@ -4219,7 +4254,8 @@ def copy_camera_rows(
     Copies the registry rows of the camera, its model, the mode and the mode's default
     intrinsic calibration into the session, and lists the camera among the session's
     cameras. Rows that are already there are left alone, so it can be called for every
-    video. Unlike :func:`add_session_camera` it does not need a calibration.
+    video. Unlike :func:`add_session_camera` it does not need a calibration. A camera the
+    session holds under an id that was merged into another in *registry* keeps that id.
 
     Raises
     ------
@@ -4229,12 +4265,18 @@ def copy_camera_rows(
     instance = registry.execute(
         "SELECT camera_model_id FROM camera_instances WHERE id = ?", (camera_instance_id,)
     ).fetchone()
-    if instance is None:
+    merged = current_id(registry, "camera_instances", camera_instance_id) != camera_instance_id
+    if merged and session.execute(
+            "SELECT 1 FROM camera_instances WHERE id = ?", (camera_instance_id,)).fetchone() is None:
+        raise ValueError(f"camera_instance '{camera_instance_id}' was merged into "
+                         f"{current_id(registry, 'camera_instances', camera_instance_id)}")
+    if instance is None and not merged:
         raise ValueError(f"camera_instance '{camera_instance_id}' not found in registry")
     calibration_id = None
     if camera_mode_id is not None:
         mode = registry.execute(
-            "SELECT default_intrinsics_calibration_id FROM camera_modes WHERE id = ?", (camera_mode_id,)
+            "SELECT default_intrinsics_calibration_id, camera_model_id FROM camera_modes WHERE id = ?",
+            (camera_mode_id,)
         ).fetchone()
         if mode is None:
             raise ValueError(f"camera_mode '{camera_mode_id}' not found in registry")
@@ -4242,9 +4284,11 @@ def copy_camera_rows(
     with session:
         # A mode and its calibration refer to each other; see add_session_camera.
         session.execute("PRAGMA defer_foreign_keys = ON")
-        _copy_rows_if_missing(registry, session, "camera_models", [instance["camera_model_id"]])
-        _copy_rows_if_missing(registry, session, "camera_instances", [camera_instance_id])
+        if instance is not None:
+            _copy_rows_if_missing(registry, session, "camera_models", [instance["camera_model_id"]])
+            _copy_rows_if_missing(registry, session, "camera_instances", [camera_instance_id])
         if camera_mode_id is not None:
+            _copy_rows_if_missing(registry, session, "camera_models", [mode["camera_model_id"]])
             _copy_rows_if_missing(registry, session, "camera_modes", [camera_mode_id])
             if calibration_id is not None:
                 _copy_rows_if_missing(registry, session, "intrinsics_calibrations", [calibration_id])
@@ -4432,6 +4476,7 @@ def set_capture_video_intrinsics(
     ).fetchall()
     if not videos:
         raise ValueError(f"Camera {camera_instance_id} has no video in capture {capture_id}")
+    intrinsics_calibration_id = current_id(registry, "intrinsics_calibrations", intrinsics_calibration_id)
     calibration = registry.execute(
         "SELECT c.camera_mode_id, m.camera_model_id, "
         "COALESCE(c.image_width, m.width_px), COALESCE(c.image_height, m.height_px) "
@@ -4443,7 +4488,8 @@ def set_capture_video_intrinsics(
         raise ValueError(f"Intrinsic calibration {intrinsics_calibration_id} is not in the registry")
     mode_id, model_id, width, height = calibration
     camera = registry.execute(
-        "SELECT camera_model_id FROM camera_instances WHERE id = ?", (camera_instance_id,)
+        "SELECT camera_model_id FROM camera_instances WHERE id = ?",
+        (current_id(registry, "camera_instances", camera_instance_id),)
     ).fetchone()
     if camera is None or camera[0] != model_id:
         raise ValueError("The calibration is for another camera model than the camera")
@@ -4472,7 +4518,7 @@ def set_capture_video_intrinsics(
     if all(video[1] == intrinsics_calibration_id for video in videos):
         return []
     warnings = []
-    if any(video[0] is not None and video[0] != mode_id for video in videos):
+    if any(video[0] is not None and current_id(registry, "camera_modes", video[0]) != mode_id for video in videos):
         warnings.append("The calibration was made in another camera mode than the video's; "
                         "check that both modes use the same part of the sensor.")
     extrinsics = session.execute(
@@ -4573,6 +4619,52 @@ def is_capture_number(text: str) -> bool:
     return text.isascii() and text.isdigit() and len(text) < 8
 
 
+def _has_superseded(conn: sqlite3.Connection) -> bool:
+    """Whether *conn* is a registry with replaced ids; a session has no such table."""
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'superseded_ids'").fetchone() is not None
+
+
+def current_id(registry: sqlite3.Connection | None, table: str, row_id: str | None) -> str | None:
+    """The id that stands for *row_id* in the registry now.
+
+    Args:
+        registry: A registry database; a session or None knows no replaced ids.
+        table: ``camera_models``, ``camera_modes``, ``camera_instances`` or ``intrinsics_calibrations``.
+        row_id: An id, which may come from an older session or capture folder.
+
+    Returns:
+        The id of the row *row_id* was merged into, else *row_id* itself.
+    """
+    if registry is None or row_id is None or not _has_superseded(registry):
+        return row_id
+    row = registry.execute(
+        "SELECT new_id FROM superseded_ids WHERE table_name = ? AND old_id = ?", (table, row_id)).fetchone()
+    return row[0] if row else row_id
+
+
+def known_as(registry: sqlite3.Connection, session: sqlite3.Connection, table: str, row_id: str) -> str:
+    """The id under which *session* holds the registry row *row_id*.
+
+    Args:
+        registry: A registry database.
+        session: A session database, which may be from before the row was merged.
+        table: As for :func:`current_id`.
+        row_id: An id of the registry's *table*.
+
+    Returns:
+        *row_id* if the session has it or knows no replaced id of it, else the replaced id it has.
+    """
+    def has(value: str) -> bool:
+        return session.execute(f"SELECT 1 FROM {table} WHERE id = ?", (value,)).fetchone() is not None  # noqa: S608
+
+    if has(row_id) or not _has_superseded(registry):
+        return row_id
+    old = registry.execute(
+        "SELECT old_id FROM superseded_ids WHERE table_name = ? AND new_id = ?", (table, row_id))
+    return next((r[0] for r in old if has(r[0])), row_id)
+
+
 def matching_ids(conn: sqlite3.Connection, table: str, prefix: str) -> list[str]:
     """The ids of *table* that *prefix* selects.
 
@@ -4583,7 +4675,8 @@ def matching_ids(conn: sqlite3.Connection, table: str, prefix: str) -> list[str]
     several mocap sessions that share the number are all returned. Without the exact matches an id
     that begins another one (``factory-defaults`` and ``factory-defaults-hierarchical``)
     could not be selected at all. Several rows of that name and no id match returns them
-    all, so that the caller reports the ambiguity.
+    all, so that the caller reports the ambiguity. In a registry the id, or the start of
+    the id, of a row that was merged into another selects that other row.
     """
     def ids(where: str) -> list[str]:
         rows = conn.execute(f"SELECT id FROM {table} WHERE {where}", (prefix,))  # noqa: S608
@@ -4594,12 +4687,19 @@ def matching_ids(conn: sqlite3.Connection, table: str, prefix: str) -> list[str]
     if table == "captures" and is_capture_number(prefix):
         numbered = conn.execute("SELECT id FROM captures WHERE capture_number = CAST(? AS INTEGER)", (prefix,))
         return [r[0] for r in numbered]
+    if (current := current_id(conn, table, prefix)) != prefix:
+        return [current]
     named: list[str] = []
     if any(column[1] == "name" for column in conn.execute(f"PRAGMA table_info({table})")):
         named = ids("name = ?")
     if len(named) == 1:
         return named
-    return ids("id LIKE ? || '%'") or named
+    found = ids("id LIKE ? || '%'")
+    if _has_superseded(conn):
+        found += [r[0] for r in conn.execute(
+            "SELECT DISTINCT new_id FROM superseded_ids WHERE table_name = ? AND old_id LIKE ? || '%'",
+            (table, prefix)) if r[0] not in found]
+    return found or named
 
 
 def resolve_id_prefix(conn: sqlite3.Connection, table: str, prefix: str) -> str:

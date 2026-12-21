@@ -85,7 +85,9 @@ also:
   kept) and adds its camera events;
 - adds the snapshot's camera rows that the session lacks to the session, so a camera unknown to the
   registry comes with its model, modes and lenses; with `--to-registry` it also adds the rows the registry
-  lacks to the registry. A row is never changed;
+  lacks to the registry. A row is never changed. A row that the registry probably has under another id is
+  reported with the command that merges the two, and a row merged into another one is not added again (see
+  [Moving cameras between computers](user-guide/moving-cameras.md));
 - refuses a video whose SHA-256 differs from the one `capture.json` records for its id;
 - merges bookmarks by id: a new one is added, a tombstone undoes the local copy and an undone bookmark
   never comes back, and a note fills only an empty note;

@@ -459,6 +459,15 @@ Remote capture control (`python/pipeline/capture/`, see
   read. An undone bookmark stays as a tombstone, so that importing an older copy
   of the capture folder does not bring it back. A press of a capture plan's topic
   button is a bookmark with `plan_id` and `topic_id`.
+- `superseded_ids` (registry only) holds the ids of camera models, modes, cameras and
+  lens calibrations that were merged into another row (`posetrak registry merge`), with
+  the replaced row as JSON. The replaced row itself is deleted, so a list or a search by
+  label, serial number or format sees one row without a filter, and a reader that does
+  not follow replaced ids fails with "not found" instead of using an outdated camera. A
+  lookup by id in the registry goes through `posetrak.db.db.current_id`. Triggers skip
+  the insertion of a replaced row, so an import cannot bring it back. Sessions hold their
+  own copies of the camera rows and are never rewritten: an older session keeps its ids,
+  and `known_as` gives the id by which it knows a registry row.
 - `capture_plans` (registry table, copied into a session) holds capture plans:
   named lists of topics (a shot list, or a shipped calibration plan) that become
   buttons in the capture web client. A row is immutable, its id the SHA-256 of

@@ -52,6 +52,7 @@ nav:
       - "Tutorial: tracking a capture": user-guide/tutorial1.md
       - Your first capture: user-guide/first-capture.md
       - Camera intrinsics: user-guide/camera-intrinsics.md
+      - Moving cameras between computers: user-guide/moving-cameras.md
       - Extrinsics calibration: user-guide/extrinsics-calibration.md
       - Synchronizing videos: user-guide/synchronizing-videos.md
       - Segmenting multi-person scenes: user-guide/segmentation.md

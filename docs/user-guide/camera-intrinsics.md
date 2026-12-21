@@ -144,6 +144,8 @@ current option list.
 
 - [Your first capture](first-capture.md) — where this fits in the
   overall workflow.
+- [Moving cameras between computers](moving-cameras.md) — using the same
+  calibration on another computer.
 - [Extrinsics calibration](extrinsics-calibration.md) — the next step,
   which assumes intrinsics are already done.
 

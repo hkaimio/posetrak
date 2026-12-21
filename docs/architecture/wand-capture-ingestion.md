@@ -65,7 +65,8 @@ present state ([file verification](../roadmap/features/video-ingest-index/design
 After analysis the hook rechecks the complete registration, modes, intrinsics, source identities and
 target request. An additional caller input guard checks them inside the final import transaction to
 close the registration-change/publication race. A changed input becomes `stale`, without publication
-or selection. The hook never repairs metadata or modifies media to make it pass.
+or selection. A camera without a lens calibration is refused with the two commands that give it one:
+`posetrak capture set-intrinsics` for this capture, `posetrak calib default` for coming ones. The hook never repairs metadata or modifies media to make it pass.
 
 ## Scheduling, cancellation, retry and restart
 

@@ -54,6 +54,20 @@ class NotAnalyzed(ValueError):
     pass
 
 
+def _missing_lens_text(conn, capture_id):
+    """Why a capture whose videos lack a lens calibration is not analysed, and the commands that fix it."""
+    number = conn.execute("SELECT capture_number FROM captures WHERE id=?", (capture_id,)).fetchone()[0]
+    cameras = [r[0] for r in conn.execute(
+        "SELECT COALESCE(NULLIF(i.label,''),i.id) FROM capture_videos v "
+        "JOIN camera_instances i ON i.id=v.camera_instance_id "
+        "WHERE v.shot_id=? AND v.intrinsics_calibration_id IS NULL ORDER BY 1", (capture_id,))]
+    if not cameras:
+        return "Mode or intrinsics are missing from the session"
+    return (f"No lens calibration for {', '.join(cameras)}: their camera mode has no default lens. For this "
+            f"capture: posetrak --session DB capture set-intrinsics {number} CAMERA CALIBRATION, then retry; "
+            "for coming ones: posetrak calib default CALIBRATION")
+
+
 def prepare(database, capture_id, requested, target_path, settling_s=0.25):
     """Read only; bind complete registered sources and reject unstable files."""
     if target_path is None or not Path(target_path).is_file():
@@ -111,7 +125,7 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25):
             s = path.stat()
             stats[str(path)] = [s.st_size, s.st_mtime_ns, s.st_ino]
             if video.camera_model is None:
-                raise NotAnalyzed("Mode or intrinsics are missing")
+                raise NotAnalyzed(_missing_lens_text(conn, capture_id))
             if demo.is_static(target) and video.readout is None:
                 raise NotAnalyzed(demo.no_readout_text(video))
         request, sources = demo.capture_inputs(

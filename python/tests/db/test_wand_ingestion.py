@@ -144,6 +144,7 @@ def test_stores_never_selects_and_idempotent(rig, tmp_path):
         "few",
         "partial",
         "static",
+        "lens",
     ],
 )
 def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
@@ -156,6 +157,9 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
             raise RuntimeError("Install the optional sync-device decoder")
 
         monkeypatch.setattr(hook.demo, "_decoder_required", absent)
+    if case == "lens":
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE capture_videos SET intrinsics_calibration_id=NULL WHERE id='v1'")
     if case == "few":
         requested = dict(list(requested.items())[:2])
     if case == "static":  # a static target, and the mode has no readout
@@ -211,6 +215,11 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
             assert "Heterogeneous" in job.records["capture"]["reason"]
         if case == "static":
             assert "has no readout" in job.records["capture"]["reason"]
+        if case == "lens":
+            reason = job.records["capture"]["reason"]
+            assert "No lens calibration for camera1:" in reason
+            assert "capture set-intrinsics 1 CAMERA CALIBRATION" in reason
+            assert "calib default CALIBRATION" in reason
         await job.close()
 
     run(go())

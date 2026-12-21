@@ -774,7 +774,8 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
         for p in planned:
             if p.intrinsics_id is None:
                 click.echo(f"WARNING: {p.camera_label}'s mode {p.mode_id} has no default lens calibration; "
-                           "set one with: posetrak capture set-intrinsics CAPTURE CAMERA CALIBRATION", err=True)
+                           "set one for this capture with: posetrak capture set-intrinsics CAPTURE CAMERA "
+                           "CALIBRATION, for coming ones with: posetrak calib default CALIBRATION", err=True)
         if dry_run:
             click.echo("Dry run: nothing written.", err=True)
             return

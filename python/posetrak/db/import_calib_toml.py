@@ -66,6 +66,9 @@ def import_calib_toml(
     ``camera_instances`` row and an ``intrinsics_calibrations`` row are
     inserted. All inserts are executed in a single transaction.
 
+    A section's ``size`` (width, height) is stored as the image size the calibration is for;
+    a section without one leaves it NULL.
+
     Only intrinsics are imported (Phase 1). Extrinsic data (``rotation``,
     ``translation``) present in the TOML is silently ignored.
 
@@ -106,7 +109,8 @@ def import_calib_toml(
     Raises
     ------
     ValueError
-        If any camera mode ID in *camera_modes* does not exist in the registry.
+        If any camera mode ID in *camera_modes* does not exist in the registry, or a
+        section's ``size`` is not two positive numbers.
     """
     if calibrated_at is None:
         calibrated_at = datetime.date.today().isoformat()
@@ -146,7 +150,8 @@ def import_calib_toml(
     result = CalibImportResult()
 
     rows_instances: list[tuple[str, str, str, str]] = []
-    rows_intrinsics: list[tuple[str, str, str, str, str, float, float, float, float, bytes, str]] = []
+    rows_intrinsics: list[tuple[str, str, str, str, str, float, float, float, float, bytes,
+                                int | None, int | None, str]] = []
 
     for cam_key in cam_keys:
         # Resolve mode for this camera; skip if not in per-camera mapping.
@@ -175,6 +180,15 @@ def import_calib_toml(
         )
         dist_blob: bytes = struct.pack(f"<{len(dist)}d", *dist)
 
+        width = height = None
+        if "size" in vals:
+            try:
+                width, height = (int(round(float(v))) for v in vals["size"])  # type: ignore[union-attr]
+            except (TypeError, ValueError):
+                width = height = 0
+            if width <= 0 or height <= 0:
+                raise ValueError(f"[{cam_key}] size must be [width, height] in pixels, not {vals['size']!r}")
+
         instance_id = generate_id()
         intrinsics_id = generate_id()
 
@@ -191,6 +205,8 @@ def import_calib_toml(
                 cx,
                 cy,
                 dist_blob,
+                width,
+                height,
                 notes,
             )
         )
@@ -207,8 +223,8 @@ def import_calib_toml(
         registry.executemany(
             "INSERT INTO intrinsics_calibrations "
             "(id, camera_mode_id, calibrated_at, calibration_tool, distortion_model, "
-            "fx, fy, cx, cy, dist_coeffs, notes) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "fx, fy, cx, cy, dist_coeffs, image_width, image_height, notes) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows_intrinsics,
         )
 

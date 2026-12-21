@@ -161,6 +161,18 @@ def test_cameras_go_to_the_registry_only_when_asked(rig: Rig, tmp_path) -> None:
     reg.close()
 
 
+def test_import_warns_of_a_camera_the_registry_has_under_another_id(rig: Rig, tmp_path) -> None:
+    folder = _laptop_capture(rig)
+    session_path, registry_path = _workstation(tmp_path)
+    reg = sqlite3.connect(registry_path)
+    reg.execute("INSERT INTO camera_models (id, model_name) VALUES ('other', 'HERO 13')")
+    reg.commit()
+    reg.close()
+    result = _import(session_path, registry_path, folder)
+    assert result.exit_code == 0, result.output
+    assert "WARNING: model Hero13" in result.output and "posetrak registry merge --model" in result.output
+
+
 def test_a_name_given_on_the_workstation_is_kept_on_reimport(rig: Rig, tmp_path) -> None:
     folder = _laptop_capture(rig)
     session_path, registry_path = _workstation(tmp_path)

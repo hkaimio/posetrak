@@ -32,6 +32,7 @@ from pathlib import Path
 
 from app.setup.db_context import DBContext
 from app.setup.video_probe import VideoProbeResult, mode_matches, probe_video
+from posetrak.db.db import current_id
 from posetrak.db.video_hashes import verified_sha256
 
 MANIFEST = "manifest.json"
@@ -144,6 +145,11 @@ def _instance(conns: list[sqlite3.Connection], camera: str, by_id: bool) -> tupl
                                 (camera, camera + "%")).fetchall()
         if len(rows) == 1:
             return rows[0][0], rows[0][1]
+    # A manifest from before the camera was merged into another registry row names the replaced id.
+    for conn in conns if by_id else ():
+        merged = current_id(conn, "camera_instances", camera)
+        if merged != camera:
+            return _instance([conn], merged, True)
     return None
 
 
@@ -252,7 +258,8 @@ def _mode(ctx: DBContext, instance_id: str, label: str, wanted: str | None,
     if wanted:
         if any(m["id"] == wanted for m in candidates):
             return wanted, None
-        hits = [m["id"] for m in candidates if m["id"].startswith(wanted)]
+        merged = current_id(ctx.registry, "camera_modes", wanted)
+        hits = [m["id"] for m in candidates if m["id"].startswith(wanted) or m["id"] == merged]
         if len(hits) == 1:
             return hits[0], None
         return None, f"{label}: camera mode {wanted} is not a mode of this camera's model"

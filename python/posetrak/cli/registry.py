@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import sys
@@ -25,6 +26,8 @@ from posetrak.db.db import (
     list_camera_instances,
     list_camera_models,
     list_camera_modes,
+    current_id,
+    matching_ids,
     open_registry,
     resolve_id_prefix,
     set_project_root,
@@ -72,8 +75,11 @@ def _import_table(
 
     Returns (imported, skipped) counts.  Columns present in src but absent
     from dst are silently dropped so schema-version differences don't abort
-    the whole import.
+    the whole import. A row that dst has merged into another counts as skipped,
+    and a new row that refers to such a row refers to the kept one.
     """
+    from posetrak.db.registry_items import follow_references
+
     try:
         src_rows = src.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608
     except sqlite3.DatabaseError as exc:
@@ -93,11 +99,11 @@ def _import_table(
     imported = skipped = 0
     existing_ids = {r[0] for r in dst.execute(f"SELECT id FROM {table}")}  # noqa: S608
     for row in src_rows:
-        if row["id"] in existing_ids:
+        if current_id(dst, table, row["id"]) in existing_ids:
             skipped += 1
             continue
         if not dry_run:
-            dst.execute(insert_sql, tuple(row[c] for c in use_cols))
+            dst.execute(insert_sql, tuple(follow_references(dst, table, {c: row[c] for c in use_cols}).values()))
         imported += 1
     return imported, skipped
 
@@ -212,6 +218,190 @@ def registry_info(obj: dict) -> None:
         click.echo(f"  camera models  : {n_models}")
         click.echo(f"  camera modes   : {n_modes}")
         click.echo(f"  intrinsics     : {n_intrinsics}")
+
+
+def _items_errors(function):
+    """Show a :class:`RegistryItemsError` of a command as its error message."""
+    import functools
+
+    @functools.wraps(function)
+    def wrapped(*args, **kwargs):
+        from posetrak.db.registry_items import RegistryItemsError
+
+        try:
+            return function(*args, **kwargs)
+        except RegistryItemsError as exc:
+            raise click.ClickException(str(exc)) from exc
+
+    return wrapped
+
+
+def _pairs(table: str, values: tuple[str, ...]) -> list[tuple[str, str, str]]:
+    """(table, old id, id to keep) of repeated OLD=NEW options."""
+    pairs = [(table, *value.partition("=")[::2]) for value in values]
+    if any(not old or not new for _, old, new in pairs):
+        raise click.UsageError("give OLD_ID=ID_TO_KEEP")
+    return pairs
+
+
+@registry_group.command("merge")
+@click.option("--from", "source", type=click.Path(exists=True, dir_okay=False, path_type=Path), metavar="FILE",
+              help="capture.json, or a file of 'registry export', from the computer whose ids are kept.")
+@click.option("--model", "models", multiple=True, metavar="OLD=KEEP", help="Merge a camera model into another.")
+@click.option("--mode", "modes", multiple=True, metavar="OLD=KEEP", help="Merge a camera mode into another.")
+@click.option("--camera", "cameras", multiple=True, metavar="OLD=KEEP", help="Merge a camera into another.")
+@click.option("--lens", "lenses", multiple=True, metavar="OLD=KEEP",
+              help="Merge a copy of a lens calibration into another; both must describe the same lens.")
+@click.option("--separate", multiple=True, metavar="ID", help="Do not match this row with any other.")
+@click.option("--apply", "apply_", is_flag=True, help="Write the registry; without it nothing is written.")
+@click.pass_obj
+@_items_errors
+def registry_merge(obj: dict, source: Path | None, models: tuple[str, ...], modes: tuple[str, ...],
+                   cameras: tuple[str, ...], lenses: tuple[str, ...], separate: tuple[str, ...],
+                   apply_: bool) -> None:
+    """Give cameras that were registered on two computers one id each.
+
+    With --from, the camera rows of the file are added and their ids kept; the
+    registry's own models of the same name are matched to them, with their modes,
+    cameras and copied lens calibrations. Without it, --model, --mode, --camera
+    or --lens name rows the registry has.
+
+    A dry run by default: prints the matches, every change, and the command that
+    applies them. --apply needs every match named in an option, so that nothing is
+    merged on a guess, and writes everything or nothing. A replaced id keeps
+    finding the kept row; sessions are not changed.
+
+    Example:
+
+        posetrak registry merge --from capture-040/capture.json
+    """
+    from posetrak.db.registry_items import (
+        CAMERAS, LENSES, MODELS, MODES, MergeResult, merge, read_items, scratch_copy,
+    )
+
+    pairs = [*_pairs(MODELS, models), *_pairs(MODES, modes), *_pairs(CAMERAS, cameras), *_pairs(LENSES, lenses)]
+    if source is None and not pairs:
+        raise click.UsageError("give --from FILE, or the rows to merge")
+    snapshot = read_items(source) if source is not None else None
+    if not Path(obj["registry"]).is_file():
+        raise click.ClickException(f"Registry database not found: {obj['registry']}")
+
+    def show(result: MergeResult) -> None:
+        click.echo(f"Matches ({len(result.matches)}):")
+        for m in result.matches:
+            click.echo(f"  {m.text}\n    {m.option}   [{'confirmed' if m.confirmed else 'PROPOSED'}: {m.reason}]")
+        for question in result.questions:
+            click.echo(f"  UNDECIDED: {question}")
+        click.echo(f"Changes ({len(result.changes)}):")
+        for line in result.changes:
+            click.echo(f"  {line}")
+
+    conn = _open_registry(obj["registry"]) if apply_ else scratch_copy(Path(obj["registry"]))
+    try:
+        result = merge(conn, snapshot, pairs, separate)
+        show(result)
+        if not apply_:
+            click.echo("Dry run: nothing written.")
+            if result.matches and not result.questions:
+                words = ["posetrak registry merge", *([f'--from "{source}"'] if source else []),
+                         *(m.option for m in result.matches), *(f"--separate {i}" for i in separate), "--apply"]
+                click.echo("When every match is right, apply them with (--separate ID instead of a wrong one):\n  "
+                           + " ".join(words))
+            return
+        if result.undecided:
+            conn.rollback()
+            raise click.ClickException("Nothing written: --apply needs every match above confirmed with its "
+                                       "option, or refused with --separate ID.")
+        conn.commit()
+        click.echo("Applied.")
+    finally:
+        conn.close()
+
+
+@registry_group.command("superseded")
+@click.pass_obj
+def registry_superseded(obj: dict) -> None:
+    """List the ids that were merged into other rows, which the camera lists no longer show."""
+    registry = _open_registry(obj["registry"])
+    try:
+        rows = [dict(r) for r in registry.execute(
+            "SELECT table_name, old_id, new_id, superseded_at FROM superseded_ids ORDER BY superseded_at, rowid")]
+    finally:
+        registry.close()
+    if rows or obj["json_mode"]:
+        print_table(rows, columns=["table_name", "old_id", "new_id", "superseded_at"], json_mode=obj["json_mode"])
+    else:
+        click.echo("No merged ids.")
+
+
+@registry_group.command("export")
+@click.argument("file", type=click.Path(dir_okay=False, path_type=Path))
+@click.option("--model", "models", multiple=True, metavar="ID", help="A model with its modes, lenses and cameras.")
+@click.option("--mode", "modes", multiple=True, metavar="ID", help="A mode with its model and default lens.")
+@click.option("--camera", "cameras", multiple=True, metavar="ID", help="A camera with its model.")
+@click.option("--lens", "lenses", multiple=True, metavar="ID", help="A lens calibration with its mode and model.")
+@click.option("--marker-body", "bodies", multiple=True, metavar="ID", help="The marker geometry of a prop.")
+@click.pass_obj
+@_items_errors
+def registry_export(obj: dict, file: Path, models: tuple[str, ...], modes: tuple[str, ...],
+                    cameras: tuple[str, ...], lenses: tuple[str, ...], bodies: tuple[str, ...]) -> None:
+    """Write cameras, modes, lens calibrations and marker bodies to FILE (JSON) for another computer.
+
+    The rows keep their ids there ('registry import'), so what is recorded on
+    either computer refers to the same cameras and props. Without options every
+    camera row and marker body is written. Camera passwords and undistortion maps are left out.
+    """
+    from posetrak.db.registry_items import BODIES, CAMERAS, LENSES, MODELS, MODES, export_items, write_items
+
+    registry = _open_registry(obj["registry"])
+    try:
+        picks = [(table, _resolve(registry, table, value)) for table, values in
+                 ((MODELS, models), (MODES, modes), (CAMERAS, cameras), (LENSES, lenses), (BODIES, bodies))
+                 for value in values]
+        document = export_items(registry, picks)
+    finally:
+        registry.close()
+    write_items(file, document)
+    click.echo(f"{file}: " + ", ".join(f"{len(rows)} {table}" for table, rows in document["cameras"].items())
+               + f", {len(document['marker_bodies'])} marker bodies")
+
+
+@registry_group.command("import")
+@click.argument("file", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--dry-run", is_flag=True, help="Show what would be added without writing.")
+@click.pass_obj
+@_items_errors
+def registry_import(obj: dict, file: Path, dry_run: bool) -> None:
+    """Add the rows of a 'registry export' file, or the cameras of a capture.json, with their ids.
+
+    A row the registry has is kept as it is. A row that the registry probably has
+    under another id is added with a warning; 'registry merge' brings the two to
+    one id.
+    """
+    from posetrak.db.registry_items import insert_rows, read_items, scratch_copy, snapshot_warnings
+
+    snapshot = read_items(file)
+    if not Path(obj["registry"]).is_file():
+        raise click.ClickException(f"Registry database not found: {obj['registry']}")
+    registry = scratch_copy(Path(obj["registry"])) if dry_run else _open_registry(obj["registry"])
+    try:
+        for line in snapshot_warnings(registry, snapshot):
+            click.echo(f"WARNING: {line}", err=True)
+        registry.execute("BEGIN IMMEDIATE")
+        registry.execute("PRAGMA defer_foreign_keys = ON")  # a mode and its lens refer to each other
+        added, differing = insert_rows(registry, snapshot)
+        try:
+            registry.commit()
+        except sqlite3.IntegrityError as exc:
+            raise click.ClickException(f"{file}: a row refers to one that neither it nor the registry has") from exc
+    finally:
+        registry.close()
+    for table, key in added:
+        click.echo(f"{'would add' if dry_run else 'added'} {table} {key}")
+    for line in differing:
+        click.echo(line)
+    if not added:
+        click.echo("Nothing to add.")
 
 
 # ---------------------------------------------------------------------------
@@ -475,6 +665,8 @@ def camera_list(obj: dict, model_id: str) -> None:
 def camera_import_session(obj: dict, dry_run: bool) -> None:
     """Copy camera data from a session DB into the registry.
 
+    Rows merged into others in the registry are skipped.
+
     Reads camera_models, camera_modes, camera_instances, and
     intrinsics_calibrations from the session DB (--session required) and
     inserts any rows not already present in the registry.  Existing rows
@@ -482,6 +674,8 @@ def camera_import_session(obj: dict, dry_run: bool) -> None:
     and handles the case where a model already exists but some of its modes
     or calibrations are missing.
     """
+    from posetrak.db.registry_items import snapshot_warnings
+
     session_path = obj.get("session")
     if not session_path:
         raise click.ClickException("--session is required for 'camera import-session'.")
@@ -495,6 +689,10 @@ def camera_import_session(obj: dict, dry_run: bool) -> None:
         raise click.ClickException(f"Cannot open session: {exc}") from exc
 
     dst = _open_registry(obj["registry"])
+    with contextlib.suppress(sqlite3.DatabaseError):  # an unreadable table is reported below
+        for line in snapshot_warnings(dst, {t: [dict(r) for r in src.execute(f"SELECT * FROM {t}")] for t in (
+                "camera_models", "camera_modes", "camera_instances")}):
+            click.echo(f"  WARNING: {line}", err=True)
 
     if dry_run:
         click.echo("Dry run — nothing will be written.")
@@ -817,6 +1015,9 @@ def calib_show(obj: dict, calibration_id: str) -> None:
     else:
         conn = _open_registry(obj["registry"])
     try:
+        found = matching_ids(conn, "intrinsics_calibrations", calibration_id)
+        if len(found) == 1:
+            calibration_id = found[0]  # also the row that a merged id stands for
         rows = conn.execute(
             "SELECT ic.id, ic.camera_mode_id, ic.calibrated_at, ic.calibration_tool, ic.rms_error, ic.notes,"
             " ic.distortion_model, ic.fx, ic.fy, ic.cx, ic.cy, ic.dist_coeffs, ic.matrix_original,"

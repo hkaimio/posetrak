@@ -24,7 +24,7 @@ from pipeline.capture.collect import recorded_hash
 from pipeline.capture.mode_detect import ProbeError, VideoFacts, detect_mode, read_video_facts
 from pipeline.capture.modes import load_modes
 from posetrak.analysis.native_video import UnsupportedOrientation, file_view
-from posetrak.db.db import add_capture_video, copy_camera_rows
+from posetrak.db.db import add_capture_video, copy_camera_rows, current_id
 
 
 class RegisterError(RuntimeError):
@@ -112,7 +112,8 @@ def register_video(
     if sha256 is not None and recorded is not None and sha256 != recorded:
         raise HashMismatchError(path, recorded, sha256)
     instance = registry.execute(
-        "SELECT camera_model_id FROM camera_instances WHERE id = ?", (camera_instance_id,)
+        "SELECT camera_model_id FROM camera_instances WHERE id = ?",
+        (current_id(registry, "camera_instances", camera_instance_id),)
     ).fetchone()
     if instance is None:
         raise RegisterError(f"camera {camera_instance_id} is not in the registry")
@@ -135,6 +136,7 @@ def register_video(
 
     modes = load_modes(registry, instance["camera_model_id"])
     names = {m.id: m.name for m in modes}
+    expected_mode_id = current_id(registry, "camera_modes", expected_mode_id)
     chosen, status, notes = _choose_mode(facts, modes, expected_mode_id, names, read_error)
 
     copy_camera_rows(session, registry, session_id, camera_instance_id, chosen, label=label)

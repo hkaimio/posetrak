@@ -19,10 +19,14 @@ and a differing one is reported and never overwritten.
 from __future__ import annotations
 
 import enum
+import logging
 import sqlite3
 from dataclasses import dataclass
 
 from posetrak.db.capture_control import ControlEndpoint, get_control_endpoint, set_control_endpoint
+from posetrak.db.registry_items import duplicate_warnings
+
+_log = logging.getLogger(__name__)
 
 
 #: control methods whose device identity is a GoPro serial: over the WLAN (Hero13) and over
@@ -141,4 +145,6 @@ def reconcile_serial(registry: sqlite3.Connection, camera: RegistryCamera, full_
     if fill:
         with registry:
             registry.execute("UPDATE camera_instances SET serial_number = ? WHERE id = ?", (full_serial, camera.instance_id))
+        for line in duplicate_warnings(registry, "camera_instances", camera.instance_id):
+            _log.warning("%s", line)
     return SerialCheck.FILLED

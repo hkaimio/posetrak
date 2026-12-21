@@ -23,7 +23,7 @@ _log = logging.getLogger(__name__)
 
 import numpy as np
 
-from posetrak.db.db import generate_id
+from posetrak.db.db import current_id, generate_id, known_as
 
 
 # ---------------------------------------------------------------------------
@@ -274,33 +274,36 @@ class DBContext:
         if reg is None:
             return
 
+        def copy_model(model_id: str) -> None:
+            model_row = reg.execute(
+                "SELECT id, manufacturer, model_name, sensor_size FROM camera_models WHERE id = ?",
+                (model_id,),
+            ).fetchone()
+            if model_row:
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO camera_models (id, manufacturer, model_name, sensor_size) "
+                    "VALUES (?, ?, ?, ?)",
+                    (model_row["id"], model_row["manufacturer"],
+                     model_row["model_name"], model_row["sensor_size"]),
+                )
+
         # camera_instances → camera_model_id
         inst_row = reg.execute(
             "SELECT id, camera_model_id, serial_number, label FROM camera_instances WHERE id = ?",
             (camera_instance_id,),
         ).fetchone()
-        if inst_row is None:
-            return
-
-        model_id = inst_row["camera_model_id"]
-        model_row = reg.execute(
-            "SELECT id, manufacturer, model_name, sensor_size FROM camera_models WHERE id = ?",
-            (model_id,),
-        ).fetchone()
-        if model_row:
+        if inst_row is not None:
+            copy_model(inst_row["camera_model_id"])
             self._conn.execute(
-                "INSERT OR IGNORE INTO camera_models (id, manufacturer, model_name, sensor_size) "
-                "VALUES (?, ?, ?, ?)",
-                (model_row["id"], model_row["manufacturer"],
-                 model_row["model_name"], model_row["sensor_size"]),
+                "INSERT OR IGNORE INTO camera_instances "
+                "(id, camera_model_id, serial_number, label) VALUES (?, ?, ?, ?)",
+                (inst_row["id"], inst_row["camera_model_id"],
+                 inst_row["serial_number"], inst_row["label"]),
             )
-
-        self._conn.execute(
-            "INSERT OR IGNORE INTO camera_instances "
-            "(id, camera_model_id, serial_number, label) VALUES (?, ?, ?, ?)",
-            (inst_row["id"], inst_row["camera_model_id"],
-             inst_row["serial_number"], inst_row["label"]),
-        )
+        elif current_id(reg, "camera_instances", camera_instance_id) == camera_instance_id:
+            return
+        # else: the session holds the camera under an id that was merged into another in
+        # the registry; it keeps that id and may still need the mode and the lens.
 
         if camera_mode_id:
             mode_row = reg.execute(
@@ -310,6 +313,7 @@ class DBContext:
                 (camera_mode_id,),
             ).fetchone()
             if mode_row:
+                copy_model(mode_row["camera_model_id"])
                 # default_intrinsics_calibration_id is a registry-level hint and
                 # its referenced row may not be in the session DB yet, so store NULL.
                 self._conn.execute(
@@ -338,7 +342,9 @@ class DBContext:
                     " fx, fy, cx, cy, dist_coeffs, rms_error, notes,"
                     " image_width, image_height, matrix_original, undistort_mapx, undistort_mapy) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (ic_row["id"], ic_row["camera_mode_id"], ic_row["calibrated_at"],
+                    (ic_row["id"],
+                     known_as(reg, self._conn, "camera_modes", ic_row["camera_mode_id"]),
+                     ic_row["calibrated_at"],
                      ic_row["calibration_tool"], ic_row["distortion_model"],
                      ic_row["fx"], ic_row["fy"], ic_row["cx"], ic_row["cy"],
                      ic_row["dist_coeffs"], ic_row["rms_error"], ic_row["notes"],
@@ -346,12 +352,22 @@ class DBContext:
                      ic_row["matrix_original"], ic_row["undistort_mapx"], ic_row["undistort_mapy"]),
                 )
 
+    @property
+    def registry(self) -> sqlite3.Connection | None:
+        """The registry connection; None without one."""
+        return self._registry_conn
+
+    def is_merged(self, camera_instance_id: str) -> bool:
+        """Whether the registry has merged this camera of the session into another one."""
+        return current_id(self._registry_conn, "camera_instances", camera_instance_id) != camera_instance_id
+
     def list_camera_instances(self) -> list[sqlite3.Row]:
         """Return all camera_instances from the session DB (and registry if available).
 
         Registry instances not yet in the session DB are included with a
         ``from_registry`` marker.  Rows are sqlite3.Row objects with columns:
-        id, label, model_name, from_registry (0 or 1).
+        id, label, model_name, from_registry (0 or 1). A session camera that the
+        registry has merged into another one comes last.
         """
         session_rows = self._conn.execute(
             "SELECT ci.id, ci.label, COALESCE(cm.model_name, '') AS model_name, 0 AS from_registry"
@@ -372,7 +388,7 @@ class DBContext:
         ).fetchall()
 
         extra = [r for r in reg_rows if r["id"] not in session_ids]
-        return session_rows + extra
+        return sorted(session_rows + extra, key=lambda r: self.is_merged(r["id"]))
 
     def list_camera_modes(self, model_id: str) -> list[sqlite3.Row]:
         """Return camera_modes for *model_id*, querying session DB first, then registry.
@@ -392,7 +408,7 @@ class DBContext:
         return self._registry_conn.execute(
             "SELECT id, width_px, height_px, nominal_fps, notes, default_intrinsics_calibration_id"
             " FROM camera_modes WHERE camera_model_id = ? ORDER BY width_px DESC, nominal_fps DESC",
-            (model_id,),
+            (current_id(self._registry_conn, "camera_models", model_id),),
         ).fetchall()
 
     def default_calibration(self, camera_mode_id: str) -> sqlite3.Row | None:
@@ -409,7 +425,7 @@ class DBContext:
                 "SELECT ic.id, ic.calibrated_at, ic.rms_error, ic.notes FROM camera_modes cm"
                 " JOIN intrinsics_calibrations ic ON ic.id = cm.default_intrinsics_calibration_id"
                 " WHERE cm.id = ?",
-                (camera_mode_id,),
+                (current_id(conn, "camera_modes", camera_mode_id),),
             ).fetchone()
             if row:
                 return row

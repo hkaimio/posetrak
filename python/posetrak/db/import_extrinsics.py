@@ -29,7 +29,7 @@ from pathlib import Path
 import numpy as np
 
 from posetrak.db.calibrations import CameraPosition, insert_calibration
-from posetrak.db.db import _copy_rows_if_missing
+from posetrak.db.db import _copy_rows_if_missing, current_id, known_as
 
 
 @dataclass
@@ -163,6 +163,9 @@ def import_extrinsics(
                 result.skipped.add(cam_key)
                 continue
             instance_id = camera_instances[cam_key]
+        if registry is not None:
+            instance_id = known_as(registry, session, "camera_instances",
+                                   current_id(registry, "camera_instances", instance_id))
 
         vals: dict[str, object] = raw[cam_key]  # type: ignore[assignment]
         rvec = np.array(vals["rotation"], dtype=np.float64)

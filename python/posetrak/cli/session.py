@@ -696,6 +696,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
     from posetrak.db.capture_folder import (
         FolderProblem, folder_capture_number, plan_videos, read_manifest, register_videos,
     )
+    from posetrak.db.registry_items import RegistryItemsError, snapshot_warnings
 
     folder = folder.resolve()
     conn = _open_session_required(obj)
@@ -745,6 +746,9 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                         lenses[v.path] = entry.get("intrinsics_calibration_id")
                     new.append(v)
                 videos = new
+                if registry is not None:
+                    for line in snapshot_warnings(registry, doc.get("cameras") or {}):
+                        click.echo(f"WARNING: {line}", err=True)
                 for line in capture_json.add_snapshot_cameras(conn, registry, doc, to_registry=to_registry):
                     click.echo(f"Added from {capture_json.FILE_NAME}: {line}", err=True)
             planned = plan_videos(ctx, conn, registry, videos, dict(_pairs(modes, "--mode")),
@@ -753,7 +757,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                       f"{expected[p.path]}" for p in planned if expected.get(p.path) not in (None, p.sha256)]
             if differ:
                 raise FolderProblem("\n".join(differ))
-        except FolderProblem as exc:
+        except (FolderProblem, RegistryItemsError) as exc:
             raise click.ClickException(f"{folder} was not registered:\n{exc}") from exc
         if not existing:
             if number is None:

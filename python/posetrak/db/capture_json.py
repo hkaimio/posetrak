@@ -502,7 +502,7 @@ def add_timing(session: sqlite3.Connection, capture_id: str, folder: Path, doc: 
 
     lines = []
     root = (Path(folder) / TIMING_DIR).resolve()
-    rerun = f"analyse the timing here: posetrak --session DB sync analyze --capture-id {capture_id}"
+    rerun = f"analyse the timing here: posetrak --session DB sync analyze --capture {capture_id}"
     for entry in sorted(doc.get("timing") or [], key=lambda e: not e.get("selected")):
         bundle = (Path(folder) / str(entry.get("bundle", ""))).resolve()
         name = f"timing {bundle.name[:12]}"

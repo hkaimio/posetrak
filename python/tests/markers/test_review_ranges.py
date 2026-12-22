@@ -125,7 +125,7 @@ def test_markers_range_stores_a_range_and_refuses_an_overlap(tmp_path):
     _insert(conn, "trials", id="trial-1", name="one")
     _insert(conn, "detection_runs", id="dots-1")
     conn.commit()
-    args = ["--session", str(path), "markers", "range", "--trial", "one", "--dot-run", "dots"]
+    args = ["--session", str(path), "markers", "range", "--trial", "one", "--detection-run", "dots"]
     made = CliRunner().invoke(main, [*args, "--name", "B", "--start", "10", "--end", "20", "--role", "score"])
     assert made.exit_code == 0, made.output
     refused = CliRunner().invoke(main, [*args, "--name", "A", "--start", "0", "--end", "11", "--role", "learn"])

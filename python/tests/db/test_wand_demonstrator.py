@@ -84,7 +84,7 @@ def test_analyze_needs_a_database_and_writes_the_given_session(data, tmp_path):
             "analyze",
             "--database",
             str(tmp_path / "live.db"),
-            "--capture-id",
+            "--capture",
             "capture",
             "--bundle",
             str(bundle),
@@ -108,7 +108,7 @@ def test_stale_source_exit_and_artifact_change(data, tmp_path):
         "analyze",
         "--database",
         str(db),
-        "--capture-id",
+        "--capture",
         "capture",
         "--bundle",
         str(bundle),
@@ -348,9 +348,9 @@ def test_select_by_capture_number_finds_the_stored_timing_and_its_bundle(tmp_pat
     with service.connect(db) as conn:
         second = store_wand_candidate(conn, "capture", bundle, reuse=False)
     several = _wand("select", *options)
-    assert several.exit_code == 1 and "--config-id" in several.output
+    assert several.exit_code == 1 and "--sync-config" in several.output
     assert key[:8] in several.output and second[:8] in several.output
-    moved = _wand("select", *options, "--config-id", second[:8])
+    moved = _wand("select", *options, "--sync-config", second[:8])
     assert moved.exit_code == 1 and "give its folder with --bundle" in moved.output  # none was recorded for it
 
 

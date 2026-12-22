@@ -124,7 +124,7 @@ again and generate a new skeleton.
 
 ```bash
 posetrak -s session.db marker-body calibrate --capture <capture> \
-    --time-start 34.4 --time-end 100.6 --marker-size 0.05 \
+    --start 34.4 --end 100.6 --marker-size 0.05 \
     --marker-ids 3,7 --reference-id 3 --detect-dots --output bokken.yaml
 ```
 
@@ -192,7 +192,7 @@ posetrak -s session.db trial create --capture <capture> --name "Swing 1" --start
 
 ```bash
 posetrak -s session.db detect run --type aruco --object bokken --trial <trial> \
-    --capture <capture> --sync <sync> --start 34 --end 100
+    --capture <capture> --sync-config <sync> --start 34 --end 100
 # prints the detection run id
 ```
 
@@ -205,7 +205,7 @@ look for them:
 
 ```bash
 posetrak -s session.db detect run --type aruco --object bokken --trial <trial> \
-    --capture <capture> --sync <sync> --start 34 --end 100 \
+    --capture <capture> --sync-config <sync> --start 34 --end 100 \
     --dots-camera gopro13_01 --dots-camera gopro13_02
 ```
 
@@ -241,7 +241,7 @@ are stored in the session and also written as CSV files, one folder per subject,
 `<session folder>/posetrak_results/<capture>/<trial>/tracking`. When it ends it reports how
 many steps were tracked and how many were lost.
 
-By default the tracked range is the range of the sequence. `--start-time` and `--end-time`
+By default the tracked range is the range of the sequence. `--start` and `--end`
 narrow it. `--config` selects a tracker configuration other than the trial's default.
 
 You can also give a sequence directly, which is all that is needed for one subject:
@@ -268,7 +268,7 @@ from the shared run. Detect once for every marker id, bound to no object:
 
 ```bash
 posetrak -s session.db detect run --type aruco --marker-ids 2,3,16,17 --trial <trial> \
-    --capture <capture> --sync <sync> --start 34 --end 100
+    --capture <capture> --sync-config <sync> --start 34 --end 100
 # prints the shared run
 ```
 
@@ -317,7 +317,7 @@ Either detect the dots automatically, bound to the ball:
 
 ```bash
 posetrak -s session.db detect run --type dots --object ball --trial <trial> \
-    --capture <capture> --sync <sync> --start 56 --end 70 \
+    --capture <capture> --sync-config <sync> --start 56 --end 70 \
     --dots-camera gopro13_01 --dots-camera gopro13_02 --dot-background-mode blacklist
 ```
 
@@ -328,7 +328,7 @@ origin at the top left). `python/tools/blender/blender_export_2d_tracks.py` writ
 this form.
 
 ```bash
-posetrak -s session.db detect import-2d --capture <capture> --sync <sync> \
+posetrak -s session.db detect import-2d --capture <capture> --sync-config <sync> \
     --object ball --trial <trial> --source blender \
     --camera gopro13_01 ball-gopro13_01.csv \
     --camera gopro13_01 ball-gopro13_01-b.csv \
@@ -386,7 +386,7 @@ Step 3 is on the command line. Detect the dots over the whole span, then add the
 person's sequence:
 
 ```bash
-posetrak -s session.db detect run --type dots --capture <capture> --sync <sync> \
+posetrak -s session.db detect run --type dots --capture <capture> --sync-config <sync> \
     --start 30 --end 130 --dots-camera gopro13_01 --dots-camera gopro13_02 \
     --dot-background-mode blacklist --dot-threshold-by-camera gopro13_02=200
 # prints the run
@@ -434,7 +434,7 @@ posetrak -s session.db track run-persons --trial <trial> \
   it is only dots. Repeat `--object` for several objects. Every subject's detections must be
   recorded on the trial: for objects, through `--trial` on `detect run` or `detect import-2d`.
 - All subjects are stepped together over one time range. The default is where every
-  subject's sequence overlaps; `--start-time` and `--end-time` set it explicitly.
+  subject's sequence overlaps; `--start` and `--end` set it explicitly.
 - `--config` gives one tracker configuration to every subject, which is what subjects that
   share dot detections need: they must agree on the dot settings. To give props settings of
   their own in such a run, use the settings of each kind, below.
@@ -483,7 +483,7 @@ cameras.
 
 ```bash
 posetrak -s session.db marker-body calibrate --capture <capture> \
-    --time-start 98 --time-end 113 --marker-size 0.095 \
+    --start 98 --end 113 --marker-size 0.095 \
     --marker-ids 2,3 --reference-id 2 --output pen.yaml
 ```
 

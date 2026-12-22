@@ -213,7 +213,7 @@ def _label_to_instance_id(conn: sqlite3.Connection) -> dict[str, str]:
 
 
 @extrinsics_group.command("anchor-rig")
-@click.option("--session", "session_row", required=True, metavar="UUID", help="mocap_sessions.id")
+@click.option("--session-id", "session_row", required=True, metavar="UUID", help="mocap_sessions.id")
 @click.option("--marker-body", required=True, metavar="ID_OR_PREFIX",
               help="marker_body_definitions.id (or prefix) for the calibration rig")
 @click.option("--camera", "cameras", multiple=True, required=True, metavar="SPEC",
@@ -374,9 +374,9 @@ def extrinsics_anchor_rig(
               help="marker_body_definitions.id (or prefix) of the calibration box")
 @click.option("--reference-camera", required=True, metavar="LABEL",
               help="camera_instances.label scanned for moments when the box is at rest")
-@click.option("--time-start", type=float, default=6.0, show_default=True, metavar="SECONDS",
+@click.option("--start", "time_start", type=float, default=6.0, show_default=True, metavar="SECONDS",
               help="Start of the scanned range on the synchronised timeline")
-@click.option("--time-end", type=float, default=33.0, show_default=True, metavar="SECONDS",
+@click.option("--end", "time_end", type=float, default=33.0, show_default=True, metavar="SECONDS",
               help="End of the scanned range; the box must be set down inside it")
 @click.option("--rig-dict", default="DICT_4X4_50", show_default=True,
               help="ArUco dictionary for box markers whose body definition names none")
@@ -394,7 +394,7 @@ def extrinsics_anchor_rig(
                    "or its 90th-percentile error four times this")
 @click.option("--residuals", "residuals_csv", type=click.Path(dir_okay=False), default=None,
               help="Write every box-corner observation's reprojection error to this CSV file")
-@click.option("--write", is_flag=True,
+@click.option("--store", "write", is_flag=True,
               help="Store the calibration as a new extrinsic_calibrations row and link it to the "
                    "capture. Without it nothing is written (dry run).")
 @click.option("--method", default="moving-box-anchor", show_default=True)
@@ -477,7 +477,7 @@ def extrinsics_box_video(
             give_capture(conn, capture_id, calib_id, stored=True, **consent)
             click.echo(f"linked to capture {capture_id}")
         else:
-            click.echo("\n(dry run -- pass --write to store this calibration)")
+            click.echo("\n(dry run -- pass --store to store this calibration)")
     finally:
         conn.close()
 
@@ -488,7 +488,7 @@ def extrinsics_box_video(
 
 
 @extrinsics_group.command("reanchor")
-@click.option("--session", "session_row", required=True, metavar="UUID", help="mocap_sessions.id")
+@click.option("--session-id", "session_row", required=True, metavar="UUID", help="mocap_sessions.id")
 @click.option("--camera", "cameras", multiple=True, required=True, metavar="SPEC",
               help="'label|camera_mode|video_path|frame_idx' (repeatable, one per camera)")
 @click.option("--tag-dict", default="DICT_5X5_50", show_default=True)
@@ -619,7 +619,7 @@ def extrinsics_reanchor(
 @click.option("--reference-frame", required=True, type=int,
               help="Frame of this camera's video from when the calibration was made.")
 @click.option("--frame", required=True, type=int, help="Frame of the same video after the turn.")
-@click.option("--write", is_flag=True,
+@click.option("--store", "write", is_flag=True,
               help="Store the calibration and make the capture use it. Without it only the turn is shown.")
 @consent_options
 @click.pass_obj
@@ -646,7 +646,7 @@ def extrinsics_turned_camera(obj: dict, capture: str, camera: str, reference_fra
         click.echo(f"{camera}: turned {turn.degrees:.3f} deg ({turn.matches} features, "
                    f"median residual {turn.residual_px:.1f} px)")
         if not write:
-            click.echo("(dry run -- pass --write to store the calibration)")
+            click.echo("(dry run -- pass --store to store the calibration)")
             return
         current = conn.execute("SELECT extrinsic_calibration_id FROM captures WHERE id = ?",
                                (capture_id,)).fetchone()[0]
@@ -675,7 +675,7 @@ def scene_marker_group() -> None:
 
 
 @scene_marker_group.command("list")
-@click.option("--session", "session_row", required=True, metavar="UUID", help="mocap_sessions.id")
+@click.option("--session-id", "session_row", required=True, metavar="UUID", help="mocap_sessions.id")
 @click.pass_obj
 def scene_marker_list(obj: dict, session_row: str) -> None:
     """List every scene marker stored for a session, across every group."""
@@ -702,7 +702,7 @@ def scene_marker_list(obj: dict, session_row: str) -> None:
 
 
 @scene_marker_group.command("groups")
-@click.option("--session", "session_row", required=True, metavar="UUID", help="mocap_sessions.id")
+@click.option("--session-id", "session_row", required=True, metavar="UUID", help="mocap_sessions.id")
 @click.pass_obj
 def scene_marker_groups(obj: dict, session_row: str) -> None:
     """List named scene-marker groups for a session (e.g. one per room),
@@ -731,7 +731,7 @@ def scene_marker_groups(obj: dict, session_row: str) -> None:
 
 
 @scene_marker_group.command("delete")
-@click.option("--session", "session_row", required=True, metavar="UUID", help="mocap_sessions.id")
+@click.option("--session-id", "session_row", required=True, metavar="UUID", help="mocap_sessions.id")
 @click.option("--group", "group_name", default=None, metavar="NAME",
               help="The marker's group (see 'scene-marker groups'). Omit for the "
                    "ungrouped default -- markers saved without --name.")
@@ -771,8 +771,8 @@ def scene_marker_delete(obj: dict, session_row: str, group_name: str | None, lab
 @click.option("--workers", type=click.IntRange(1, 24), default=4, show_default=True,
               help="Marker-scan workers per video (at most 4 are used); videos are scanned side by side "
                    "while the CPU cores last.")
-@click.option("--from-time", "start_s", type=float, help="Inclusive start on the pinned shared clock, in seconds.")
-@click.option("--to-time", "end_s", type=float, help="Exclusive end on the pinned shared clock, in seconds.")
+@click.option("--start", "start_s", type=float, help="Inclusive start on the pinned shared clock, in seconds.")
+@click.option("--end", "end_s", type=float, help="Exclusive end on the pinned shared clock, in seconds.")
 @click.option("--minimum-poses", type=click.IntRange(10), default=10, show_default=True)
 @click.option("--ground-stop", metavar="INDEX_OR_TIME",
               help="Explicitly confirm a proposed stationary interval was flat on the floor; use proposal index or time:<seconds>.")

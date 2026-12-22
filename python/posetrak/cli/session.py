@@ -75,7 +75,7 @@ def _session_row_id(conn: sqlite3.Connection, given: str | None) -> str:
         return _resolve(conn, "mocap_sessions", given)
     rows = conn.execute("SELECT id FROM mocap_sessions").fetchall()
     if len(rows) != 1:
-        raise click.ClickException(f"The database has {len(rows)} mocap sessions; pass --session UUID.")
+        raise click.ClickException(f"The database has {len(rows)} mocap sessions; pass --session-id UUID.")
     return rows[0][0]
 
 
@@ -316,7 +316,7 @@ def _resolve_mode_and_intrinsics(
 @click.option("--capture", "capture_id", default=None, metavar="ID",
               help="Disambiguate which capture's mode/intrinsics to use, if a "
                    "camera was recalibrated between captures in the source.")
-@click.option("--session", "mocap_session_id", default=None, metavar="UUID",
+@click.option("--session-id", "mocap_session_id", default=None, metavar="UUID",
               help="mocap_sessions.id to add the camera(s) to. Only needed if "
                    "the target session DB already has more than one — a fresh "
                    "DB's sole session, or a newly created one, is used "
@@ -333,7 +333,7 @@ def session_add_camera(
 
     Copies camera_models/camera_modes/camera_instances/intrinsics_calibrations
     for each --camera from the source DB (any session or registry) into the
-    target session (--session, created if it doesn't exist yet), and links
+    target session database (created if it doesn't exist yet), and links
     each one via session_cameras. Does not touch captures, videos, trials,
     or tracking data — this is camera setup only, e.g. to start a new
     session pre-configured with an existing session's camera intrinsics.
@@ -380,7 +380,7 @@ def session_add_camera(
             else:
                 raise click.ClickException(
                     f"{len(existing)} mocap_sessions rows exist in {sess_path} — "
-                    "pass --session UUID to pick one."
+                    "pass --session-id UUID to pick one."
                 )
 
         for label_or_id in cameras:
@@ -425,7 +425,7 @@ def capture_group() -> None:
 
 
 @capture_group.command("list")
-@click.option("--session", default=None, metavar="UUID",
+@click.option("--session-id", "session", default=None, metavar="UUID",
               help="Filter by mocap_sessions.id")
 @click.pass_obj
 def capture_list(obj: dict, session: str | None) -> None:
@@ -622,7 +622,7 @@ def _write_videos(obj: dict, conn: sqlite3.Connection, videos: tuple[str, ...], 
 
 
 @capture_group.command("create")
-@click.option("--session", "mocap_session_id", default=None, metavar="UUID",
+@click.option("--session-id", "mocap_session_id", default=None, metavar="UUID",
               help="mocap_sessions.id; only needed when the database has more than one")
 @click.option("--number", type=int, default=None, metavar="N", help="Capture number. Default: the next free one.")
 @click.option("--label", default="", metavar="S")
@@ -719,7 +719,7 @@ def _recording_cameras(conn: sqlite3.Connection, doc: dict | None) -> dict[str, 
 
 @capture_group.command("import")
 @click.argument("folder", type=click.Path(exists=True, file_okay=False, path_type=Path))
-@click.option("--session", "mocap_session_id", default=None, metavar="UUID",
+@click.option("--session-id", "mocap_session_id", default=None, metavar="UUID",
               help="mocap_sessions.id; only needed when the database has more than one")
 @click.option("--number", type=int, default=None, metavar="N",
               help="Capture number. Default: the number ending the folder name (capture-031 -> 31), "
@@ -1127,13 +1127,13 @@ def extrinsics_group() -> None:
 
 
 @extrinsics_group.command("import")
-@click.option("--session", required=True, metavar="UUID",
+@click.option("--session-id", "session", required=True, metavar="UUID",
               help="mocap_sessions.id")
 @click.option("--calib", required=True, metavar="TOML_PATH")
 @click.option("--camera-instance", multiple=True, metavar="SPEC",
               help="cam1=<uuid> pairs or single UUID")
 @click.option("--method", default="pose2sim", metavar="S")
-@click.option("--shot", default=None, metavar="UUID",
+@click.option("--capture", "shot", default=None, metavar="UUID",
               help="Capture number, id or unique id prefix to link after import (sets extrinsic_calibration_id)")
 @consent_options
 @click.pass_obj
@@ -1183,7 +1183,7 @@ def extrinsics_import(
 
 
 @extrinsics_group.command("list")
-@click.option("--session", default=None, metavar="UUID",
+@click.option("--session-id", "session", default=None, metavar="UUID",
               help="Filter by mocap_sessions.id")
 @click.pass_obj
 def extrinsics_list(obj: dict, session: str | None) -> None:
@@ -1233,7 +1233,7 @@ def sync_group() -> None:
 
 
 @sync_group.command("list")
-@click.option("--shot", default=None, metavar="UUID",
+@click.option("--capture", "shot", default=None, metavar="UUID",
               help="Only this capture (number, id or unique id prefix)")
 @click.pass_obj
 def sync_list(obj: dict, shot: str | None) -> None:

@@ -5,7 +5,7 @@
 """The Markers group of Run tracker: what the subjects with dot slots follow for their dots.
 
 The choices are those of ``posetrak track run`` and ``track run-persons``, one for the whole run as there:
-the detection run whose dots the decisions name (``--dot-detection-run``), the review decisions of the
+the detection run whose dots the decisions name (``--detection-run``), the review decisions of the
 trial (``--dot-edits-trial``), the proposals (``--dot-proposals``, ``--proposal-set``), the mask
 (``--seg-run``, ``--seg-revision``) with each subject's label in it (``--seg-label``) and the strict mask
 (``--strict-mask`` and its settings). Run tracker turns them into the run through

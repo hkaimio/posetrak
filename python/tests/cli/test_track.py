@@ -960,7 +960,7 @@ class TestRunPersonsWithObjects:
         result = _invoke(
             [
                 "track", "run-persons", "--trial", info["trial_id"], "--persons", "Alice",
-                "--object", f"ball={obj['skel_id'][:8]}", "--start-time", "3.0", "--end-time", "4.0",
+                "--object", f"ball={obj['skel_id'][:8]}", "--start", "3.0", "--end", "4.0",
                 "--output-dir", str(tmp_path / "out"),
             ],
             seeded_session_db_path,

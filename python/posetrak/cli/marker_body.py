@@ -353,8 +353,8 @@ _CALIBRATION_DEFAULTS = CalibrationOptions(marker_ids=[], reference_id="", marke
 
 @marker_body_group.command("calibrate")
 @click.option("--capture", required=True, metavar="ID", help="Capture to calibrate from (number, id or unique id prefix).")
-@click.option("--time-start", type=float, required=True, help="Start of the footage to use, global seconds.")
-@click.option("--time-end", type=float, required=True, help="End of the footage to use, global seconds.")
+@click.option("--start", "time_start", type=float, required=True, help="Start of the footage to use, global seconds.")
+@click.option("--end", "time_end", type=float, required=True, help="End of the footage to use, global seconds.")
 @click.option("--marker-size", type=float, required=True, help="Side length of the body's ArUco markers, metres.")
 @click.option("--marker-ids", required=True, metavar="ID,ID,...", help="Every ArUco id on the body.")
 @click.option("--reference-id", required=True, help="The marker whose frame becomes the body's frame.")
@@ -436,7 +436,7 @@ def marker_body_calibrate(
     Example:
 
         posetrak -s session.db marker-body calibrate --capture <id> \\
-            --time-start 34.4 --time-end 100.6 --marker-size 0.05 \\
+            --start 34.4 --end 100.6 --marker-size 0.05 \\
             --marker-ids 2,3 --reference-id 2 --detect-dots --import
     """
     if not output and not import_to_session:

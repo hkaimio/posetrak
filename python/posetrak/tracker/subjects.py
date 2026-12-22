@@ -74,7 +74,7 @@ def dot_inputs(conn: sqlite3.Connection, choice: DotChoice, subject_id: str | No
         sets.append(found)
     if run is None:
         raise ValueError("Following decisions or proposals needs the dot detection run they are about"
-                         " (--dot-detection-run).")
+                         " (--detection-run).")
     trial = None if choice.edits_trial is None else resolve_id_prefix(conn, "trials", choice.edits_trial)
     followed = []
     if choice.proposals or sets:

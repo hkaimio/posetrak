@@ -112,8 +112,8 @@ _CAMERA = ("--camera", "cam1|mode|x.mp4|0")
 
 
 @pytest.mark.parametrize("command", [
-    ("anchor-rig", "--session", "s", "--marker-body", "rig", "--name", "room"),
-    ("reanchor", "--session", "s", "--name", "room"),
+    ("anchor-rig", "--session-id", "s", "--marker-body", "rig", "--name", "room"),
+    ("reanchor", "--session-id", "s", "--name", "room"),
 ])
 def test_rig_commands_ask_before_replacing(session, no_video, command):
     _refused_then_replaced(session, (*command, *_CAMERA, "--capture", "cap1"), ("--replace",))
@@ -130,20 +130,20 @@ def test_box_video_asks_before_replacing(session, monkeypatch):
                         lambda *a, **k: result)
     _refused_then_replaced(session, (
         "box-video", "--capture", "cap1", "--marker-body", "rig", "--reference-camera", "cam1",
-        "--write"), ("--replace",))
+        "--store"), ("--replace",))
 
 
 def test_import_asks_before_replacing_and_about_moved_cameras(session, tmp_path):
     calib = tmp_path / "cameras.toml"
     calib.write_text("[cam1]\nrotation=[0.0,0.0,0.0]\ntranslation=[0.0,0.0,0.0]\n")
-    arguments = ("import", "--session", "s", "--calib", str(calib),
-                 "--camera-instance", "cam1=i1", "--shot", "cap1")
+    arguments = ("import", "--session-id", "s", "--calib", str(calib),
+                 "--camera-instance", "cam1=i1", "--capture", "cap1")
     _refused_then_replaced(session, arguments, ("--cameras-not-moved", "--replace"))
 
 
 def test_import_for_an_unknown_capture_stores_nothing(session, tmp_path):
     calib = tmp_path / "cameras.toml"
     calib.write_text("[cam1]\nrotation=[0.0,0.0,0.0]\ntranslation=[0.0,0.0,0.0]\n")
-    code, output = _run(session, "import", "--session", "s", "--calib", str(calib),
-                        "--camera-instance", "cam1=i1", "--shot", "nope")
+    code, output = _run(session, "import", "--session-id", "s", "--calib", str(calib),
+                        "--camera-instance", "cam1=i1", "--capture", "nope")
     assert code != 0 and _state(session) == ("old", 1), output

@@ -163,7 +163,7 @@ posetrak sync show --database /data/session.db --capture 40
 # If wand_output_dir overrides the default:
 posetrak sync show --database /data/session.db --capture 40 --state-root /data/wand-analysis
 # Read the validated stored timing map itself:
-posetrak --json sync show --database /data/session.db --config-id CONFIG
+posetrak --json sync show --database /data/session.db --sync-config CONFIG
 ```
 
 The capture form (a capture number or id) lists every timing stored for the capture, wherever it was

@@ -99,6 +99,6 @@ def test_list_commands_filter_by_capture_number(command, tmp_path):
                      "pose_model) VALUES (?, ?, ?, 0, 1, 'm')", [("one", "40aa", "one"), ("two", "f44c", "two")])
     conn.commit()
     conn.close()
-    out = CliRunner().invoke(main, ["-s", str(path), command, "list", "--shot", "40"])
+    out = CliRunner().invoke(main, ["-s", str(path), command, "list", "--capture", "40"])
     assert out.exit_code == 0, out.output
     assert "two" in out.output and "one" not in out.output

@@ -240,7 +240,7 @@ def test_walkaround_command_surveys_a_rendered_video(tmp_path, monkeypatch):
     session = tmp_path / "session.db"
     session.write_bytes(b"")
     args = ["beacon", "calibrate-video", "--database", str(session), "--video", str(video),
-            "--intrinsics", "intr", "--bank", "1=70", "--bank", "2=71", "--tag-size", str(TAG),
+            "--intrinsics", "intr", "--bank", "1=70", "--bank", "2=71", "--marker-size", str(TAG),
             "--anchor-markers", "90,91,92,93", "--stride", "1", "--workers", "2", "--id", "walk-70"]
 
     result = CliRunner().invoke(main, args)

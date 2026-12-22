@@ -16,7 +16,7 @@ beside itself. Summary is read-only.
 ## Analyze
 
 ```sh
-posetrak --json sync analyze --database /scratch/session.db --capture-id CAPTURE \
+posetrak --json sync analyze --database /scratch/session.db --capture CAPTURE \
   --request request.json --sources sources.json --output /scratch/run \
   --workers 3 --resource-cap 24
 ```
@@ -29,7 +29,7 @@ hash. `--target` and `--check-windows` replace the target and the window count; 
 to a new `<session>.wand-analyses/<time>` directory beside the session.
 
 ```sh
-posetrak sync analyze --database /scratch/session.db --capture-id CAPTURE
+posetrak sync analyze --database /scratch/session.db --capture CAPTURE
 ```
 
 Request and source JSON use the existing capture-wide native adapter contracts, described in
@@ -62,7 +62,7 @@ unreadable analysis refuses the run as stale inputs.
 For authenticated retained artifacts, replace `--request/--sources` with:
 
 ```sh
-posetrak --json sync analyze --database /scratch/session.db --capture-id CAPTURE \
+posetrak --json sync analyze --database /scratch/session.db --capture CAPTURE \
   --bundle /data/validated-bundle --output /scratch/retained-run
 ```
 
@@ -285,15 +285,15 @@ user changed the target meanwhile, in which case the reason is shown and the use
 
 ```sh
 posetrak sync show --database /scratch/session.db --capture 40
-posetrak --json sync show --database /scratch/session.db --config-id CONFIG
+posetrak --json sync show --database /scratch/session.db --sync-config CONFIG
 posetrak sync select --database /scratch/session.db --capture 40
 # A "Ready, see notes" result (partial), or one of several:
-posetrak sync select --database /scratch/session.db --capture 40 --config-id CONFIG \
+posetrak sync select --database /scratch/session.db --capture 40 --sync-config CONFIG \
   --accept-unknown-uncertainty --accept-excluded-intervals
 ```
 
 `--capture` takes the capture number or an id. The single stored timing is chosen; with several the
-command lists them and asks for `--config-id`. The bundle is found where the store recorded it; give
+command lists them and asks for `--sync-config`. The bundle is found where the store recorded it; give
 `--bundle` only when it was moved (`run.json` names the original).
 Selection revalidates the group and returns a JSON receipt listing every excluded frame interval,
 with an exclusive end. `partial` requires both flags; `ready` requires none. The

@@ -342,8 +342,8 @@ def _by_subject(items: tuple[str, ...], option: str, names: list[str]) -> dict[s
 @click.option("--config", "base_config_id", default=None, help="Base tracker config ID (prefix accepted). Default: the trial's default config, else the capture's, else the factory default (hierarchical for a skeleton with hand groups).")
 @click.option("--output-dir", default=None, help="Output directory. Default: <session-dir>/posetrak_results/<capture>/<skeleton>/tracking")
 @click.option("--person-id", default=0, show_default=True, type=int, help="Person index.")
-@click.option("--start-time", default=None, type=float, help="Override sequence start time (s).")
-@click.option("--end-time", default=None, type=float, help="Override sequence end time (s).")
+@click.option("--start", "start_time", default=None, type=float, help="Override sequence start time (s).")
+@click.option("--end", "end_time", default=None, type=float, help="Override sequence end time (s).")
 @click.option("--no-smooth", is_flag=True, default=False, help="Disable RTS smoothing.")
 @click.option("--binary", default=None, help="Path to posetrak-tracker binary. Default: $POSETRAK_TRACKER, else the repository's optbuild, else ~/.posetrak.")
 @click.option("--seg-run", "seg_run", default=None, help="Segmentation (seg_quality_runs) ID (prefix accepted) whose masks gate dot-assignment trust for the tracked subject; needs the tracker config's dot_seg_mask_enabled. The subject's mask label is looked up in the subject registry.")
@@ -351,9 +351,9 @@ def _by_subject(items: tuple[str, ...], option: str, names: list[str]) -> dict[s
 @click.option("--explain", "explain", default=None, metavar="TOPICS", callback=explain_option, help="Record the tables that explain the run's decisions, as a comma list of topics (all = every topic; default none, the tables are large). Topics: dots = what the dot assignment did with each dot candidate (tracking_dot_outcomes).")
 @click.option("--trace-steps", "trace_steps", nargs=2, type=int, default=None, metavar="FIRST LAST", help="Record the full dot-assignment decision trace (every candidate considered per marker slot, its cost, what excluded it, whether it won) for tracker steps FIRST..LAST (inclusive) into tracking_assignment_trace. Keep the range narrow. Step 0 is the run's start time; steps follow the tracker frame rate.")
 @click.option("--seg-label", "seg_label", default=None, type=int, help="Override the mask label looked up for --seg-run (e.g. for a label not yet mapped to a subject).")
-@click.option("--dot-detection-run", "dot_detection_run", default=None, help="Detection run (prefix accepted) whose dot tracklet ids the decisions below refer to; needed with --dot-edits-trial or --dot-proposals, taken from the proposal sets with --proposal-set.")
+@click.option("--detection-run", "dot_detection_run", default=None, help="Detection run (prefix accepted) whose dot tracklet ids the decisions below refer to; needed with --dot-edits-trial or --dot-proposals, taken from the proposal sets with --proposal-set.")
 @click.option("--dot-edits-trial", "dot_edits_trial", default=None, help="Trial ID (prefix accepted) whose dot-assignment review decisions (assign / forbid / reject / other, from the review tool) the tracker follows for whole dot tracklets.")
-@click.option("--dot-proposals", "dot_proposals", is_flag=True, default=False, help="Also use the automatic dot-to-slot proposals of --dot-detection-run, as the review of --dot-edits-trial (else of the detection run's trial) shows them: each tracklet with the newest proposal set listing it, inside a score range the set pinned on it. A high-confidence proposal is followed like a review decision, any other makes its slot cheaper; a review decision overrides a proposal.")
+@click.option("--dot-proposals", "dot_proposals", is_flag=True, default=False, help="Also use the automatic dot-to-slot proposals of --detection-run, as the review of --dot-edits-trial (else of the detection run's trial) shows them: each tracklet with the newest proposal set listing it, inside a score range the set pinned on it. A high-confidence proposal is followed like a review decision, any other makes its slot cheaper; a review decision overrides a proposal.")
 @click.option("--proposal-set", "proposal_sets", multiple=True, help="Use the proposals of this set (prefix accepted) instead; repeatable, each tracklet taking the newest of the sets given that lists it.")
 @click.option("--candidates/--no-candidates", "candidates", default=None, help="Take the sequence's keypoint candidates (detect run --candidates) instead of its fixed body observations for the markers bound to the pose model, choosing among them with the tracker's prediction. Default: the base config's setting, off if it has none. Hand stages keep their refined-hand observations.")
 @click.option("--kp-peak-weight", "kp_peak_weight", default=None, type=float, help="Weight of ln(peak) in the assignment cost of a keypoint candidate (cost = distance^2 + ln det S - weight * ln(peak)). Default: the base config's, else 0.")
@@ -872,9 +872,9 @@ def _anchor_text(mm: float | None) -> str:
          "needs the position (e.g. ball=1a2b3c4d@0.0,-0.97,1.1). Repeat for several "
          "objects.",
 )
-@click.option("--start-time", type=float, default=None,
+@click.option("--start", "start_time", type=float, default=None,
               help="Start of the tracked range in seconds. Default: the latest start of the subjects' sequences.")
-@click.option("--end-time", type=float, default=None,
+@click.option("--end", "end_time", type=float, default=None,
               help="End of the tracked range in seconds. Default: the earliest end of the subjects' sequences.")
 @click.option(
     "--config", "base_config_id", default=None,
@@ -891,7 +891,7 @@ def _anchor_text(mm: float | None) -> str:
 @click.option("--seg-run", "seg_run", default=None, help="Segmentation (seg_quality_runs) ID (prefix accepted) whose masks gate the dots of the subjects that have a label in it; needs the tracker config's dot_seg_mask_enabled.")
 @click.option("--seg-revision", "seg_revision", default=None, type=int, help="Revision of --seg-run's masks to read (default: the newest saved one).")
 @click.option("--seg-label", "label_items", multiple=True, help="NAME=LABEL: mask label of a subject in --seg-run instead of the one the subject registry gives; 0 holds the subject against no mask. Repeatable.")
-@click.option("--dot-detection-run", "dot_detection_run", default=None, help="Detection run whose dot tracklet ids the decisions below refer to, as in 'track run'.")
+@click.option("--detection-run", "dot_detection_run", default=None, help="Detection run whose dot tracklet ids the decisions below refer to, as in 'track run'.")
 @click.option("--dot-edits-trial", "dot_edits_trial", default=None, help="Trial whose dot-assignment review decisions the tracker follows, each subject its own and the others' as not its dots.")
 @click.option("--dot-proposals", "dot_proposals", is_flag=True, default=False, help="Also use the automatic dot-to-slot proposals, as in 'track run'.")
 @click.option("--proposal-set", "proposal_sets", multiple=True, help="Use the proposals of this set instead, as in 'track run'. Repeatable.")

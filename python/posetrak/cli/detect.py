@@ -48,7 +48,7 @@ def detect_group() -> None:
 # Options that only make sense for one kind of run. ``detect run`` rejects them for the others
 # rather than ignoring them silently. --trial is shared by pose and marker runs, so it is not
 # in either tuple.
-_POSE_OPTIONS = ("detector", "pose_model", "conf", "segmentation", "from_run", "refine_hands", "accept_licences",
+_POSE_OPTIONS = ("detector", "pose_model", "conf", "seg_run", "from_run", "refine_hands", "accept_licences",
                  "decode", "candidates", "mask_gate_margin", "pose_precision")
 _MARKER_OPTIONS = ("object_ref", "frame_step", "min_marker_perimeter_rate", "parallel", "max_workers")
 _CODED_OPTIONS = ("marker_ids", "dictionary")
@@ -124,7 +124,7 @@ def _dot_settings(command):
 
 @detect_group.command("run")
 @click.option("--capture", required=True, help="Capture number, id or unique id prefix.")
-@click.option("--sync", required=True, help="Sync config ID (number, id or unique id prefix).")
+@click.option("--sync-config", "sync", required=True, help="Sync config ID (number, id or unique id prefix).")
 @click.option("--start", type=float, default=None,
               help="Start time in seconds (global). Defaults to --trial's own start.")
 @click.option("--end", type=float, default=None,
@@ -150,7 +150,7 @@ def _dot_settings(command):
 @click.option("--trial", default=None,
               help="Trial ID (prefix accepted) to record on the run. Also supplies --start/--end's "
                    "default when they are omitted.")
-@click.option("--segmentation", default=None,
+@click.option("--seg-run", default=None,
               help="Seg quality run ID (prefix accepted) to source person bboxes from instead of "
                    "running the YOLO detector (--type pose only). Masks give tighter crops and the "
                    "run is finalised automatically (segmentation labels are already stable "
@@ -161,12 +161,12 @@ def _dot_settings(command):
                    "running the YOLO detector (--type pose only): a new pose model on boxes already found. "
                    "The source run's track assignments are copied and the run finalised.")
 @click.option("--mask-gate-margin", "mask_gate_margin", type=click.FloatRange(min=0.0), default=40.0, show_default=True,
-              help="With --segmentation and SOMA-77: the pose model's heatmaps are multiplied with the person's mask grown "
+              help="With --seg-run and SOMA-77: the pose model's heatmaps are multiplied with the person's mask grown "
                    "by this many pixels, so a maximum on another person is not a candidate. 0 turns the gate off.")
 @click.option("--refine-hands/--no-refine-hands", default=None,
               help="Re-detect each tracked wrist's hand in a tight crop on the frame already decoded and add "
                    "refined finger keypoints, for every pose model that names a wrist and an elbow. "
-                   "Default: on for SOMA-77 runs and for COCO-133 runs with --segmentation, off otherwise.")
+                   "Default: on for SOMA-77 runs and for COCO-133 runs with --seg-run, off otherwise.")
 @click.option("--candidates", "candidates", is_flag=True, default=False,
               help="Also store up to six heatmap maxima per keypoint, linked into tracklets, so that a tracking run "
                    "can choose among them (SOMA-77 runs only; about four times the keypoint data of the run; see "
@@ -208,7 +208,7 @@ def cmd_run(
     conf: float,
     object_ref: str | None,
     trial: str | None,
-    segmentation: str | None,
+    seg_run: str | None,
     from_run: str | None,
     refine_hands: bool | None,
     candidates: bool,
@@ -232,25 +232,25 @@ def cmd_run(
 
     Person pose detection (default):
 
-        posetrak -s session.db detect run --capture <id> --sync <id> \\
+        posetrak -s session.db detect run --capture <id> --sync-config <id> \\
             --start 12 --end 105
 
     Coded markers of a capture object, plus reflective dots on two cameras:
 
         posetrak -s session.db detect run --type aruco --object sword \\
-            --capture <id> --sync <id> --start 34 --end 100 \\
+            --capture <id> --sync-config <id> --start 34 --end 100 \\
             --dots-camera gopro13_01 --dots-camera gopro13_02
 
     Reflective dots only, bound to no object (props and persons wearing dots):
 
-        posetrak -s session.db detect run --type dots --capture <id> --sync <id> \\
+        posetrak -s session.db detect run --type dots --capture <id> --sync-config <id> \\
             --start 34 --end 100 --dots-camera gopro13_01 --dot-background-mode blacklist
 
     Person pose sourced from an existing Cutie segmentation instead of YOLO, tied to a trial
     (--start/--end default to the trial's own range):
 
-        posetrak -s session.db detect run --trial <id> --segmentation <seg_run_id> \\
-            --capture <id> --sync <id>
+        posetrak -s session.db detect run --trial <id> --seg-run <seg_run_id> \\
+            --capture <id> --sync-config <id>
     """
     session_path: str | None = ctx.obj.get("session")
     if session_path is None:
@@ -292,15 +292,15 @@ def cmd_run(
     if run_type == "pose":
         reject(_MARKER_OPTIONS + _CODED_OPTIONS + _DOT_OPTIONS + ("dots_camera",),
                "only for --type aruco or dots.")
-        if segmentation is not None and from_run is not None:
-            fail("--segmentation and --from-run are alternative box sources; give one.")
-        if segmentation is not None:
-            reject(("detector", "conf"), "not used when --segmentation sources bboxes instead of YOLO.")
+        if seg_run is not None and from_run is not None:
+            fail("--seg-run and --from-run are alternative box sources; give one.")
+        if seg_run is not None:
+            reject(("detector", "conf"), "not used when --seg-run sources bboxes instead of YOLO.")
         if from_run is not None:
             reject(("detector", "conf"), "not used when --from-run reuses the boxes of a run.")
         _run_pose_detection(
             session, capture_id, sync_id, start, end, detector, pose_model, conf,
-            trial_id=trial_id, segmentation=segmentation, from_run=from_run, refine_hands=refine_hands,
+            trial_id=trial_id, seg_run=seg_run, from_run=from_run, refine_hands=refine_hands,
             accept_licences=accept_licences, decode=decode, candidates=candidates,
             mask_gate_margin=mask_gate_margin, pose_precision=pose_precision,
         )
@@ -384,7 +384,7 @@ def cmd_run(
 
 @detect_group.command("check")
 @click.option("--capture", help="Capture number, id or unique id prefix. Defaults to --compare-run's.")
-@click.option("--sync", help="Sync config ID (number, id or unique id prefix). Defaults to --compare-run's.")
+@click.option("--sync-config", "sync", help="Sync config ID (number, id or unique id prefix). Defaults to --compare-run's.")
 @click.option("--camera", "cameras", multiple=True, required=True, help="Camera label; repeat for several.")
 @click.option("--time", "times", multiple=True, required=True, type=float,
               help="Time in seconds (global) of the frame to check; repeat for several.")
@@ -443,7 +443,7 @@ def cmd_check(
             start = run["time_start_s"] if start is None else start
             end = run["time_end_s"] if end is None else end
         if capture is None or sync is None:
-            fail("--capture and --sync are required without --compare-run.")
+            fail("--capture and --sync-config are required without --compare-run.")
         capture_id = resolve_id_prefix(session, "captures", capture)
         sync_id = resolve_id_prefix(session, "sync_configs", sync)
         if trial is not None:
@@ -582,7 +582,7 @@ def _licence_prompt(assume_yes: bool):
 def _run_pose_detection(
     session, capture_id: str, sync_id: str, start: float, end: float,
     detector: str, pose_model: str, conf: float,
-    trial_id: str | None, segmentation: str | None, from_run: str | None, refine_hands: bool | None,
+    trial_id: str | None, seg_run: str | None, from_run: str | None, refine_hands: bool | None,
     accept_licences: bool, decode: str | None, candidates: bool = False, mask_gate_margin: float = 40.0,
     pose_precision: str = "fp16",
 ) -> None:
@@ -601,11 +601,11 @@ def _run_pose_detection(
 
     persons_ordered = source_run_id = None
     try:
-        if segmentation is not None:
+        if seg_run is not None:
             from posetrak.db.manage_person import person_detection_refusal, persons_ordered_for_seg_run
             from posetrak.detection.box_sources import MaskBoxSource
 
-            seg_run_id = resolve_id_prefix(session, "seg_quality_runs", segmentation)
+            seg_run_id = resolve_id_prefix(session, "seg_quality_runs", seg_run)
             if refusal := person_detection_refusal(session, seg_run_id):
                 raise ValueError(f"Segmentation {seg_run_id} cannot be used to detect persons: {refusal}.")
             persons_ordered = persons_ordered_for_seg_run(session, seg_run_id)
@@ -636,7 +636,7 @@ def _run_pose_detection(
     if refine_hands is None:
         # The default skeletons track no SOMA-77 finger keypoints, so SOMA-77 runs need the pass for any
         # finger pose (docs/roadmap/features/hand-detection-refinement/hand-refinement-without-segmentation-design.md).
-        refine_hands = segmentation is not None or "soma" in model
+        refine_hands = seg_run is not None or "soma" in model
     hand_pass = None
     if refine_hands:
         from posetrak.detection.hand_refinement import HandPass
@@ -703,7 +703,7 @@ def _run_pose_detection(
 
 @detect_group.command("import-2d")
 @click.option("--capture", required=True, help="Capture number, id or unique id prefix.")
-@click.option("--sync", required=True, help="Sync config ID (number, id or unique id prefix).")
+@click.option("--sync-config", "sync", required=True, help="Sync config ID (number, id or unique id prefix).")
 @click.option("--trial", default=None, help="Trial ID (prefix accepted) to record on the run.")
 @click.option("--object", "object_ref", default=None,
               help="Bind the run to this capture object (name or ID prefix), so that "
@@ -736,7 +736,7 @@ def cmd_import_2d(
 
     Example:
 
-        posetrak -s session.db detect import-2d --capture <id> --sync <id> \
+        posetrak -s session.db detect import-2d --capture <id> --sync-config <id> \
             --object ball --source blender \
             --camera gopro13_01 ball-gopro13_01.csv --camera gopro13_01 ball-gopro13_01-b.csv
     """

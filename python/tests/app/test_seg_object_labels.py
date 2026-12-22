@@ -67,8 +67,8 @@ def _cli(monkeypatch, tmp_path, config):
     monkeypatch.setattr("posetrak.cli.detect.resolve_pose_model", lambda model, **kw: (model, None))
     monkeypatch.setattr("posetrak.cli.detect.create_estimator", lambda model, **kw: _Estimator())
     return CliRunner().invoke(main, [
-        "--session", str(tmp_path / "session.db"), "detect", "run", "--capture", "capture", "--sync", config,
-        "--trial", "trial", "--segmentation", "seg", "--pose-model", "rtmpose-l-133kp", "--no-refine-hands"])
+        "--session", str(tmp_path / "session.db"), "detect", "run", "--capture", "capture", "--sync-config", config,
+        "--trial", "trial", "--seg-run", "seg", "--pose-model", "rtmpose-l-133kp", "--no-refine-hands"])
 
 
 def _click(widget, text):

@@ -449,7 +449,7 @@ def test_public_marker_cli_produces_and_finalises_policy_run(fixture):
             "aruco",
             "--capture",
             "capture",
-            "--sync",
+            "--sync-config",
             fixture.config_id,
             "--start",
             "0",

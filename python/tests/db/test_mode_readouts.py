@@ -129,7 +129,7 @@ def test_readout_commands(stored_fixture, tmp_path):  # noqa: F811
     registry.close()
     database = str(tmp_path / "session.db")
 
-    shown = _cli("show", "--database", database, "--config-id", config[:8], registry=tmp_path / "r.db")
+    shown = _cli("show", "--database", database, "--sync-config", config[:8], registry=tmp_path / "r.db")
     assert shown.exit_code == 0, shown.output
     assert "mode  " in shown.output and "no readout; analysis fits 7.00, 7.00, 7.00 ms -> keeps 7.00 ms" in shown.output
 
@@ -141,7 +141,7 @@ def test_readout_commands(stored_fixture, tmp_path):  # noqa: F811
     assert mode_readout(registry, "mode").readout_ms == 7.6
     registry.close()
 
-    kept = _cli("keep", "--database", database, "--config-id", config,
+    kept = _cli("keep", "--database", database, "--sync-config", config,
                 registry=tmp_path / "missing.db")
     assert kept.exit_code == 0, kept.output
     assert f"7.00 ms, kept from wand analysis {config[:8]} (stored in the session)" in kept.output
@@ -167,7 +167,7 @@ def test_the_cli_skips_a_camera_without_readout_loudly(stored_fixture, tmp_path,
     monkeypatch.setattr(wand_demonstrator, "analyze", analyze)
     result = CliRunner().invoke(main, [
         "sync", "analyze", "--database", str(tmp_path / "session.db"),
-        "--capture-id", "capture", "--target", str(target)])
+        "--capture", "capture", "--target", str(target)])
 
     assert "WARNING: no timing for this camera. Skipping" in result.output
     assert "camera mode mode2 has no readout" in result.output

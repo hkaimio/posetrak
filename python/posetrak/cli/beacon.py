@@ -27,13 +27,13 @@ def _bank_option(value):
 
 @beacon_group.command("calibrate")
 @click.option("--database", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
-@click.option("--capture-id", required=True, help="Capture number, id or unique id prefix.")
-@click.option("--start", type=float, required=True,
+@click.option("--capture", "capture_id", required=True, help="Capture number, id or unique id prefix.")
+@click.option("--video-start", "start", type=float, required=True,
               help="Start of the still moment, seconds from the start of each video.")
-@click.option("--end", type=float, required=True, help="Its end; 1-2 s is enough.")
+@click.option("--video-end", "end", type=float, required=True, help="Its end; 1-2 s is enough.")
 @click.option("--bank", "banks", multiple=True, required=True,
               help="BANK=TAG: the firmware's bank number and the ArUco tag it is bound to; once per bank.")
-@click.option("--tag-size", type=float, required=True, help="Side of the beacon tags, metres.")
+@click.option("--marker-size", "tag_size", type=float, required=True, help="Side of the beacon tags, metres.")
 @click.option("--reverse", "reversed_banks", type=int, multiple=True,
               help="A bank whose LED 0 is on its tag's right (seen face on); once per bank.")
 @click.option("--body", type=click.Path(exists=True, dir_okay=False, path_type=Path),
@@ -64,7 +64,7 @@ def beacon_calibrate(ctx, database, capture_id, start, end, banks, tag_size, rev
     from posetrak.db.wand_analysis import list_wand_videos
 
     if not 0 <= start < end:
-        raise click.BadParameter("give 0 <= --start < --end")
+        raise click.BadParameter("give 0 <= --video-start < --video-end")
     pairs = [_bank_option(b) for b in banks]
     banks = dict(pairs)
     if len(banks) != len(pairs) or len(set(banks.values())) != len(pairs):
@@ -123,7 +123,7 @@ def beacon_calibrate(ctx, database, capture_id, start, end, banks, tag_size, rev
                    "`posetrak calib list`, a unique prefix is enough); the session's, else the registry's.")
 @click.option("--bank", "banks", multiple=True, required=True,
               help="BANK=TAG: the firmware's bank number and the ArUco tag it is bound to; once per bank.")
-@click.option("--tag-size", type=float, required=True, help="Side of the beacon tags, metres.")
+@click.option("--marker-size", "tag_size", type=float, required=True, help="Side of the beacon tags, metres.")
 @click.option("--reverse", "reversed_banks", type=int, multiple=True,
               help="A bank whose LED 0 is on its tag's right (seen face on); once per bank.")
 @click.option("--anchor-markers", default="", metavar="ID[:SIZE],...",

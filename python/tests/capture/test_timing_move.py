@@ -263,7 +263,7 @@ def test_a_result_of_other_videos_is_not_imported_and_says_why(tmp_path, monkeyp
     assert result.exit_code == 0, result.output
     assert "not imported: the videos differ from the ones it was analysed from" in result.output
     assert f"cam0: {video.as_posix()} has SHA-256 {sha}" in result.output
-    assert "sync analyze --capture-id" in result.output
+    assert "sync analyze --capture" in result.output
     assert _rows(session_path, "SELECT COUNT(*) FROM capture_videos") == [(3,)]
     assert _rows(session_path, "SELECT COUNT(*) FROM sync_wand_analyses") == [(0,)]
 

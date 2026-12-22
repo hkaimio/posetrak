@@ -140,7 +140,7 @@ reads only that revision, however many saves are made while it runs, and
 records it:
 
 - **Pose detection from a segmentation** (`Run detection…` with the
-  segmentation as bbox source, or `detect run --segmentation`) records the
+  segmentation as bbox source, or `detect run --seg-run`) records the
   revision on the detection run.
 - **Tracking with a mask gate** (`track run --seg-run`) records the
   segmentation, the subject's mask label and the revision on the run. Giving

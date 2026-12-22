@@ -53,7 +53,7 @@ def pose_group() -> None:
 
 
 @pose_group.command("list")
-@click.option("--shot", default=None, metavar="UUID",
+@click.option("--capture", "shot", default=None, metavar="UUID",
               help="Only this capture (number, id or unique id prefix)")
 @click.pass_obj
 def pose_list(obj: dict, shot: str | None) -> None:

@@ -51,7 +51,7 @@ def database_options(function):
 
 @sync_group.command("analyze")
 @database_options
-@click.option("--capture-id", required=True, help="Capture number, id or unique id prefix.")
+@click.option("--capture", "capture_id", required=True, help="Capture number, id or unique id prefix.")
 @click.option("--output", type=click.Path(path_type=Path),
               help="New analysis directory. Default: <session>.wand-analyses/<time> beside the session.")
 @click.option("--bundle", type=click.Path(exists=True, file_okay=False, path_type=Path))
@@ -175,9 +175,9 @@ def _timing_line(timing):
 
 @sync_group.command("select")
 @database_options
-@click.option("--capture", "--capture-id", "capture_id", required=True, metavar="N|ID",
+@click.option("--capture", "capture_id", required=True, metavar="N|ID",
               help="The capture: its number in the session, its id or a unique prefix of the id.")
-@click.option("--config-id", help="Which stored timing, when the capture has several (id, name or id prefix).")
+@click.option("--sync-config", "config_id", help="Which stored timing, when the capture has several (id, name or id prefix).")
 @click.option("--bundle", type=click.Path(exists=True, file_okay=False, path_type=Path),
               help="The timing's analysis bundle (default: the folder recorded when it was stored).")
 @click.option("--accept-unknown-uncertainty", is_flag=True,
@@ -195,7 +195,7 @@ def select(
 ):
     """Check a stored timing again and make it the capture's selected timing.
 
-    A capture's only stored timing needs no --config-id; several are listed. A Ready
+    A capture's only stored timing needs no --sync-config; several are listed. A Ready
     result needs no acknowledgement. "Ready, see notes" needs both --accept options: it
     may time a camera only coarsely and leaves some frames without timing. "Needs a
     look" cannot be selected.
@@ -212,7 +212,7 @@ def select(
         elif len(stored) == 1:
             config_id = next(iter(stored))
         elif stored:
-            raise ValueError("The capture has several stored timings; choose one with --config-id:\n"
+            raise ValueError("The capture has several stored timings; choose one with --sync-config:\n"
                              + "\n".join(_timing_line(t) for t in stored.values()))
         else:
             raise ValueError("The capture has no stored timing; make one with: posetrak sync analyze")
@@ -246,8 +246,8 @@ def select(
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     required=True,
 )
-@click.option("--config-id", help="Report this stored timing in full.")
-@click.option("--capture", "--capture-id", "capture_id", metavar="N|ID",
+@click.option("--sync-config", "config_id", help="Report this stored timing in full.")
+@click.option("--capture", "capture_id", metavar="N|ID",
               help="List the stored timings of a capture (its number or id) and its ingestion analysis.")
 @click.option("--state-root", type=click.Path(path_type=Path),
               help="The capture daemon's wand_output_dir, when it is not beside the session.")
@@ -256,7 +256,7 @@ def select(
 def summary(ctx, database, config_id, capture_id, state_root):
     """Read stored timing coverage without decoding or writing to the database."""
     if (config_id is None) == (capture_id is None):
-        raise ValueError("Choose either --config-id or --capture-id")
+        raise ValueError("Choose either --sync-config or --capture")
     with service.connect(database, readonly=True) as conn:
         if capture_id is not None:
             from pipeline.capture.wand_ingestion import (
@@ -297,7 +297,7 @@ def summary(ctx, database, config_id, capture_id, state_root):
 @sync_group.command("refine")
 @database_options
 @click.option("--trial")
-@click.option("--capture-id", help="Capture number, id or unique id prefix.")
+@click.option("--capture", "capture_id", help="Capture number, id or unique id prefix.")
 @click.option("--start", type=float)
 @click.option("--end", type=float)
 @click.option("--parent", required=True)
@@ -319,13 +319,13 @@ def refine(database, trial, capture_id, start, end, parent, request,
         parent_id = resolve_id_prefix(conn, "sync_configs", parent)
         if trial is not None:
             if any(v is not None for v in (capture_id, start, end)):
-                raise ValueError("Use either --trial or --capture-id with --start and --end")
+                raise ValueError("Use either --trial or --capture with --start and --end")
             trial = resolve_id_prefix(conn, "trials", trial)
             capture_id, start, end = conn.execute(
                 "SELECT capture_id,time_start_s,time_end_s FROM trials WHERE id=?", (trial,)
             ).fetchone()
         elif capture_id is None or start is None or end is None:
-            raise ValueError("Refinement requires --trial or --capture-id with --start and --end")
+            raise ValueError("Refinement requires --trial or --capture with --start and --end")
         else:
             capture_id = resolve_id_prefix(conn, "captures", capture_id)
         result = run_refinement(
@@ -392,7 +392,7 @@ def _mode_names(conn):
 
 @readout_group.command("show")
 @click.option("--database", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
-@click.option("--config-id", help="Also show the readouts this wand analysis fitted, per mode.")
+@click.option("--sync-config", "config_id", help="Also show the readouts this wand analysis fitted, per mode.")
 @guarded
 def readout_show(database, config_id):
     """List the session's camera modes with their readouts."""
@@ -436,7 +436,7 @@ def readout_set(ctx, database, mode_id, readout_ms):
 
 @readout_group.command("keep")
 @database_options
-@click.option("--config-id", required=True, help="A wand analysis of a moving, lit wand.")
+@click.option("--sync-config", "config_id", required=True, help="A wand analysis of a moving, lit wand.")
 @click.pass_context
 @guarded
 def readout_keep(ctx, database, config_id):

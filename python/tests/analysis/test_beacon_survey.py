@@ -185,8 +185,8 @@ def test_survey_command_stores_the_target_where_analyze_finds_it(
 
     monkeypatch.setattr(beacon_survey, "read_still", read_still)
     session = str(tmp_path / "session.db")
-    args = ["beacon", "calibrate", "--database", session, "--capture-id", "capt",
-            "--start", "10", "--end", "11.5", "--bank", "1=70", "--tag-size", "0.14",
+    args = ["beacon", "calibrate", "--database", session, "--capture", "capt",
+            "--video-start", "10", "--video-end", "11.5", "--bank", "1=70", "--marker-size", "0.14",
             "--id", "beacon-70"]
 
     result = CliRunner().invoke(main, args)
@@ -210,7 +210,7 @@ def test_survey_command_stores_the_target_where_analyze_finds_it(
 
     monkeypatch.setattr(wand_demonstrator, "analyze", analyze)
     result = CliRunner().invoke(main, ["sync", "analyze", "--database", session,
-                                       "--capture-id", "capture"])
+                                       "--capture", "capture"])
     assert "stored target beacon-70: 1 of its 1 tags (70) seen" in result.output
     assert requests[0]["target"]["id"] == "beacon-70"
     # The flag reaches only a decoder with the static-target mode.

@@ -53,7 +53,7 @@ On the command line, `posetrak extrinsics list` shows the calibrations and
 `posetrak extrinsics use ID --capture ID` gives a capture one; it asks for
 `--cameras-not-moved`, `--replace` and `--allow-provisional` where they apply.
 The commands that import or calculate a calibration for a capture (`import
---shot`, `box-video --write`, `anchor-rig --capture`, `reanchor --capture`)
+--capture`, `box-video --store`, `anchor-rig --capture`, `reanchor --capture`)
 take the same options. Without a needed one they store the calibration, leave
 the capture unchanged and print the command that assigns it.
 
@@ -334,7 +334,7 @@ it), the others need nothing. Pick a frame of that camera's video from the time
 of the calibration and one from after the touch, and run
 `posetrak extrinsics turned-camera --capture ID --camera LABEL
 --reference-frame N --frame M`. It reads the turn from the static things in the
-two frames and prints it; `--write` stores a calibration with that camera
+two frames and prints it; `--store` stores a calibration with that camera
 turned and makes the capture use it. It refuses when no single rotation
 explains the two frames, which is what a moved camera gives.
 
@@ -430,11 +430,11 @@ From the command line:
 ```
 posetrak --session session.db extrinsics box-video \
     --capture <capture-id> --marker-body <box-id> --reference-camera gopro13_02 \
-    --time-start 6 --time-end 33
+    --start 6 --end 33
 ```
 
 This is a dry run: the table is printed and the exit status is non-zero on
-failure. Add `--write` to store the result as a new calibration and link it
+failure. Add `--store` to store the result as a new calibration and link it
 to the capture; if the capture already has one, add `--replace` too. Other options: `--world-z-offset METRES`,
 `--exclude-window-ts S,S,...` (times from a previous run's window list),
 `--min-window-corners N`, `--max-median-error PX`, `--rig-dict` (ArUco

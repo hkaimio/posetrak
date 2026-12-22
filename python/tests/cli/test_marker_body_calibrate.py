@@ -34,7 +34,7 @@ markers:
       - [0.025, -0.025, 0.0]
       - [-0.025, -0.025, 0.0]
 """
-_ARGS = ["--time-start", "10", "--time-end", "20", "--marker-size", "0.05", "--marker-ids", "2, 3",
+_ARGS = ["--start", "10", "--end", "20", "--marker-size", "0.05", "--marker-ids", "2, 3",
          "--reference-id", "2"]
 
 

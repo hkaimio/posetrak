@@ -8,7 +8,9 @@ from __future__ import annotations
 import cv2
 import numpy as np
 import pytest
+from click.testing import CliRunner
 
+from posetrak.cli.main import main
 from posetrak.db import seg_revisions as sr
 from posetrak.detection.box_sources import MaskBoxSource
 from posetrak.detection.pipeline import CameraJob, DetectionLoop
@@ -77,6 +79,10 @@ def test_only_frames_whose_box_moved_beyond_the_tolerance_are_listed(session, se
     edit(session, {1: png(10, 10, 50, 29), 2: png(10, 10, 52, 29), 3: None})
     got = stale_frames(session, run_id)
     assert [(s.shot_video_id, s.video_frame, s.labels) for s in got] == [(VID, 2, (1,)), (VID, 3, (1,))]
+    path = session.execute("PRAGMA database_list").fetchone()[2]
+    listed = CliRunner().invoke(main, ["--session", path, "detect", "stale", run_id[:8]])
+    assert listed.exit_code == 0 and "2 stale frames." in listed.output, listed.output
+    assert f"{VID}\t2\tlabels 1" in listed.output and f"{VID}\t3\tlabels 1" in listed.output
     # A looser tolerance drops the small move; a tighter one adds frame 1.
     assert [s.video_frame for s in stale_frames(session, run_id, tolerance=2.0)] == [3]
     assert [s.video_frame for s in stale_frames(session, run_id, tolerance=0.1)] == [1, 2, 3]

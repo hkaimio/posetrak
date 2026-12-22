@@ -550,7 +550,13 @@ def test_the_wand_video_command_stores_an_unapplied_candidate(analyze, tmp_path)
     assert stored.exit_code == 0, stored.output
     candidate = analyze.session.execute("SELECT extrinsic_calibration_id FROM wand_extrinsic_candidates").fetchone()[0]
     assert f"Unapplied candidate: {candidate}" in stored.output and "Ground camera cam-0: height=1.550m" in stored.output
-    assert analyze.session.execute("SELECT extrinsic_calibration_id FROM captures").fetchone()[0] is None
+    used = "SELECT extrinsic_calibration_id FROM captures"
+    assert analyze.session.execute(used).fetchone()[0] is None
+
+    applied = CliRunner().invoke(main, ["--session", str(tmp_path / "session.db"), "extrinsics", "apply", candidate[:8],
+                                        "--allow-provisional"])
+    assert applied.exit_code == 0, applied.output
+    assert analyze.session.execute(used).fetchone()[0] == candidate
 
 
 def test_the_floor_offset_command_makes_a_new_revision_of_the_body(tmp_path):

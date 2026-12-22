@@ -250,13 +250,38 @@ def write_items(path: Path, document: Mapping[str, Any]) -> None:
     os.replace(partial, path)
 
 
+def _is_database(path: Path) -> bool:
+    with contextlib.suppress(OSError), Path(path).open("rb") as stream:
+        return stream.read(16) == b"SQLite format 3\0"
+    return False
+
+
+def _database_items(path: Path) -> Snapshot:
+    """The camera rows of the database at *path*, opened read only, by table.
+
+    A session's copy of a camera mode is stored without its default lens; the column is then left out,
+    so that it does not count as another value than the registry's.
+    """
+    try:
+        with contextlib.closing(sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            return {table: [{c: v for c, v in row.items()
+                             if c != "default_intrinsics_calibration_id" or v is not None}
+                            for row in _rows(conn, table)]
+                    for table, _ in SNAPSHOT_TABLES if table in have}
+    except sqlite3.Error as exc:
+        raise RegistryItemsError(f"{path}: unreadable ({exc})") from exc
+
+
 def read_items(path: Path) -> Snapshot:
-    """The rows of an export file, or the camera rows of a capture folder's ``capture.json``, by table.
+    """The rows of an export file, or the camera rows of a ``capture.json`` or a session database, by table.
 
     Raises:
         RegistryItemsError: If the file is unreadable, of neither schema, a row lacks its key, or a marker
             body's id is not the hash of its content.
     """
+    if _is_database(path):
+        return _database_items(path)
     try:
         document = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:

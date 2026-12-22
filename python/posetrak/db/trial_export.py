@@ -325,8 +325,7 @@ def import_trials(
     """Import rows from *src* (a previously exported session DB) into *dst_session*.
 
     If *dst_registry* is also provided, the camera/skeleton/config registry
-    tables are mirrored there as well.  This is the ``camera import-session``
-    equivalent at the session level.
+    tables are mirrored there as well.
 
     When *dry_run* is ``True``, rows are counted but not written; the result
     reports how many rows would be copied.

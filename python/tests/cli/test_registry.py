@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 from pathlib import Path
@@ -230,7 +231,7 @@ class TestCameraModeList:
 
 
 # ---------------------------------------------------------------------------
-# Helpers for import-session tests
+# A session DB with camera rows
 # ---------------------------------------------------------------------------
 
 
@@ -286,146 +287,55 @@ def _make_session_with_cameras(
 
 
 # ---------------------------------------------------------------------------
-# camera import-session
+# registry import SESSION.db
 # ---------------------------------------------------------------------------
 
 
-class TestCameraImportSession:
-    def _invoke(
-        self,
-        cli_runner: CliRunner,
-        registry_db_path: Path,
-        session_db_path: Path,
-        extra_args: list[str] | None = None,
-    ):
-        args = [
-            "--registry", str(registry_db_path),
-            "--session", str(session_db_path),
-            "camera", "import-session",
-        ] + (extra_args or [])
-        return cli_runner.invoke(main, args, catch_exceptions=False)
-
-    def test_import_basic(
-        self, cli_runner: CliRunner, registry_db_path: Path, tmp_path: Path
-    ) -> None:
-        session_path, model_id, instance_id, mode_id, calib_ids = (
-            _make_session_with_cameras(tmp_path)
-        )
-        result = self._invoke(cli_runner, registry_db_path, session_path)
+class TestRegistryImportSession:
+    @staticmethod
+    def _import(registry: Path, session: Path, *options: str) -> str:
+        result = CliRunner().invoke(main, ["--registry", str(registry), "registry", "import", str(session), *options])
         assert result.exit_code == 0, result.output
-        assert "1 imported" in result.output  # at minimum one table got a row
+        return result.output
 
-        reg = sqlite3.connect(str(registry_db_path))
-        reg.row_factory = sqlite3.Row
-        assert reg.execute(
-            "SELECT id FROM camera_models WHERE id=?", (model_id,)
-        ).fetchone() is not None
-        assert reg.execute(
-            "SELECT id FROM camera_instances WHERE id=?", (instance_id,)
-        ).fetchone() is not None
-        assert reg.execute(
-            "SELECT id FROM camera_modes WHERE id=?", (mode_id,)
-        ).fetchone() is not None
-        assert reg.execute(
-            "SELECT id FROM intrinsics_calibrations WHERE id=?", (calib_ids[0],)
-        ).fetchone() is not None
-        reg.close()
+    @staticmethod
+    def _ids(registry: Path, table: str) -> set[str]:
+        with contextlib.closing(sqlite3.connect(registry)) as conn:
+            return {r[0] for r in conn.execute(f"SELECT id FROM {table}")}  # noqa: S608
 
-    def test_import_idempotent(
-        self, cli_runner: CliRunner, registry_db_path: Path, tmp_path: Path
-    ) -> None:
-        session_path, *_ = _make_session_with_cameras(tmp_path)
-        # First import
-        r1 = self._invoke(cli_runner, registry_db_path, session_path)
-        assert r1.exit_code == 0, r1.output
-        # Second import — all rows already present
-        r2 = self._invoke(cli_runner, registry_db_path, session_path)
-        assert r2.exit_code == 0, r2.output
-        assert "Nothing to import" in r2.output or "0 imported" in r2.output
+    def test_adds_the_missing_rows_once(self, registry_db_path: Path, tmp_path: Path) -> None:
+        session, model, instance, mode, calibs = _make_session_with_cameras(tmp_path, n_modes=3, n_calibrations=3)
+        output = self._import(registry_db_path, session)
+        assert f"added camera_instances {instance}" in output and len(output.splitlines()) == 8
+        assert self._ids(registry_db_path, "camera_models") == {model}
+        assert mode in self._ids(registry_db_path, "camera_modes")
+        assert self._ids(registry_db_path, "intrinsics_calibrations") == set(calibs)
+        assert self._import(registry_db_path, session) == "Nothing to add.\n"
 
-    def test_import_partial_model_already_exists(
-        self, cli_runner: CliRunner, registry_db_path: Path, tmp_path: Path
-    ) -> None:
-        """If model is in registry but mode and calibration are missing, they get imported."""
-        session_path, model_id, instance_id, mode_id, calib_ids = (
-            _make_session_with_cameras(tmp_path, n_calibrations=2)
-        )
-        # Pre-insert the model and instance into registry, but not the mode/calibration.
-        reg = sqlite3.connect(str(registry_db_path))
-        reg.execute(
-            "INSERT INTO camera_models (id, manufacturer, model_name) VALUES (?,?,?)",
-            (model_id, "AcmeCorp", "Cam X"),
-        )
-        reg.execute(
-            "INSERT INTO camera_instances (id, camera_model_id, label) VALUES (?,?,?)",
-            (instance_id, model_id, "cam-front"),
-        )
-        reg.commit()
-        reg.close()
+    def test_a_known_model_still_gets_its_missing_modes(self, registry_db_path: Path, tmp_path: Path) -> None:
+        session, model, instance, mode, calibs = _make_session_with_cameras(tmp_path, n_calibrations=2)
+        with contextlib.closing(sqlite3.connect(registry_db_path)) as conn, conn:
+            conn.execute("INSERT INTO camera_models (id, manufacturer, model_name) VALUES (?, 'AcmeCorp', 'Cam X')",
+                         (model,))
+            conn.execute("INSERT INTO camera_instances (id, camera_model_id, label) VALUES (?, ?, 'cam-front')",
+                         (instance, model))
+        self._import(registry_db_path, session)
+        assert self._ids(registry_db_path, "camera_modes") == {mode}
+        assert self._ids(registry_db_path, "intrinsics_calibrations") == set(calibs)
 
-        result = self._invoke(cli_runner, registry_db_path, session_path)
-        assert result.exit_code == 0, result.output
+    def test_a_registry_default_lens_is_not_reported_as_a_difference(
+            self, registry_db_path: Path, tmp_path: Path) -> None:
+        session, _, _, mode, calibs = _make_session_with_cameras(tmp_path)
+        self._import(registry_db_path, session)
+        with contextlib.closing(sqlite3.connect(registry_db_path)) as conn, conn:
+            conn.execute("UPDATE camera_modes SET default_intrinsics_calibration_id = ? WHERE id = ?",
+                         (calibs[0], mode))
+        assert self._import(registry_db_path, session) == "Nothing to add.\n"
 
-        reg = sqlite3.connect(str(registry_db_path))
-        reg.row_factory = sqlite3.Row
-        # Mode must now be present
-        assert reg.execute(
-            "SELECT id FROM camera_modes WHERE id=?", (mode_id,)
-        ).fetchone() is not None
-        # Both calibrations must be present
-        for cid in calib_ids:
-            assert reg.execute(
-                "SELECT id FROM intrinsics_calibrations WHERE id=?", (cid,)
-            ).fetchone() is not None
-        reg.close()
-
-        # Counts: 0 models, 0 instances, 1 mode, 2 calibrations imported
-        assert "0 imported" in result.output   # models/instances skipped
-        assert "1 imported" in result.output   # mode
-        assert "2 imported" in result.output   # calibrations
-
-    def test_import_dry_run(
-        self, cli_runner: CliRunner, registry_db_path: Path, tmp_path: Path
-    ) -> None:
-        session_path, model_id, *_ = _make_session_with_cameras(tmp_path)
-        result = self._invoke(cli_runner, registry_db_path, session_path, ["--dry-run"])
-        assert result.exit_code == 0, result.output
-        assert "Dry run" in result.output
-        assert "would import" in result.output
-
-        # Nothing should have been written
-        reg = sqlite3.connect(str(registry_db_path))
-        row = reg.execute(
-            "SELECT id FROM camera_models WHERE id=?", (model_id,)
-        ).fetchone()
-        reg.close()
-        assert row is None
-
-    def test_import_no_session(
-        self, cli_runner: CliRunner, registry_db_path: Path
-    ) -> None:
-        result = cli_runner.invoke(
-            main, ["--registry", str(registry_db_path), "camera", "import-session"]
-        )
-        assert result.exit_code != 0
-
-    def test_import_multiple_modes_and_calibs(
-        self, cli_runner: CliRunner, registry_db_path: Path, tmp_path: Path
-    ) -> None:
-        session_path, _, _, _, calib_ids = _make_session_with_cameras(
-            tmp_path, n_modes=3, n_calibrations=3
-        )
-        result = self._invoke(cli_runner, registry_db_path, session_path)
-        assert result.exit_code == 0, result.output
-
-        reg = sqlite3.connect(str(registry_db_path))
-        n_modes = reg.execute("SELECT COUNT(*) FROM camera_modes").fetchone()[0]
-        n_calibs = reg.execute(
-            "SELECT COUNT(*) FROM intrinsics_calibrations"
-        ).fetchone()[0]
-        reg.close()
-        assert n_modes == 3
-        assert n_calibs == 3
+    def test_dry_run_writes_nothing(self, registry_db_path: Path, tmp_path: Path) -> None:
+        session, model, *_ = _make_session_with_cameras(tmp_path)
+        assert f"would add camera_models {model}" in self._import(registry_db_path, session, "--dry-run")
+        assert self._ids(registry_db_path, "camera_models") == set()
 
 
 # ---------------------------------------------------------------------------
@@ -581,8 +491,8 @@ class TestCalibShow:
     def test_it_reads_the_registry_when_no_session_is_given(self, registry_db_path: Path, tmp_path: Path) -> None:
         source, _, _, _, (calib_id,) = _make_session_with_cameras(tmp_path)
         _calibration_row(source, calib_id)
-        CliRunner().invoke(main, ["--registry", str(registry_db_path), "--session", str(source),
-                                  "camera", "import-session"], catch_exceptions=False)
+        CliRunner().invoke(main, ["--registry", str(registry_db_path), "registry", "import", str(source)],
+                           catch_exceptions=False)
 
         result = _show(registry_db_path, calib_id[:8], use_registry=True)
 
@@ -609,7 +519,7 @@ def test_calib_default_sets_and_shows_the_default_lens_of_a_mode(cli_runner: Cli
     registry_path = tmp_path / "registry.db"
     create_registry(registry_path).close()
     base = ["-s", str(db_path), "--registry", str(registry_path)]
-    assert cli_runner.invoke(main, [*base, "camera", "import-session"]).exit_code == 0
+    assert cli_runner.invoke(main, [*base, "registry", "import", str(db_path)]).exit_code == 0
 
     def defaults() -> dict[str, str]:
         out = cli_runner.invoke(main, [*base, "--json", "calib", "default"])

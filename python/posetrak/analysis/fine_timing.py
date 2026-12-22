@@ -15,6 +15,7 @@ and its state says why.
 from __future__ import annotations
 
 from collections.abc import Mapping
+import contextlib
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from fractions import Fraction
@@ -25,10 +26,12 @@ import math
 import multiprocessing as mp
 import os
 from pathlib import Path
+import threading
 
 import numpy as np
 
 from posetrak.db.camera_timings import read_cameras
+from posetrak.db.db import open_session
 from posetrak.db.sync_repository import POLICY, SyncConfigRepository, base_timing, finest_timing, resolve_config_id
 from posetrak.db.run_names import next_sync_config_name
 from posetrak.db.time_maps import import_time_map_result
@@ -561,3 +564,67 @@ def refine_range(session, capture_id, start_s, end_s, *, config_id=None, workers
     return RangeTiming(key, base, start_s, end_s, tuple(
         _state(c, *results.get(c.video_id, (None, None)), start_s, end_s, errors.get(c.video_id)) for c in cameras),
         frames_read)
+
+
+def start_alongside(session_path, capture_id, start_s, end_s, config_id, *, say=lambda text: None, **options):
+    """Time a range finely in a thread, while other work that does not wait for the result goes on.
+
+    Args:
+        session_path: The session file; the thread opens a connection of its own.
+        capture_id: ``captures.id``.
+        start_s: Start of the range on the timing's clock, seconds.
+        end_s: Its end.
+        config_id: The timing.
+        say: Receives lines of text for the user, from the thread.
+        options: As in :func:`refine_range`.
+
+    Returns:
+        The started thread. It ends with the program; what it read until then is kept.
+    """
+    def work():
+        try:
+            with contextlib.closing(open_session(Path(session_path))) as session:
+                timing_for_work(session, capture_id, start_s, end_s, config_id, say=say, workers=1, **options)
+        except InterruptedError:
+            pass
+        except Exception as error:  # the session cannot be opened
+            say(f"Fine timing failed: {error}")
+
+    thread = threading.Thread(target=work, name="fine timing", daemon=True)
+    thread.start()
+    return thread
+
+
+def timing_for_work(session, capture_id, start_s, end_s, config_id, *, say=lambda text: None, **options):
+    """The version of a timing that work on a range should use, after timing the range finely.
+
+    Fine timing never stands in the way of the work: whatever goes wrong is said, and the timing is used as it is.
+
+    Args:
+        session: The session.
+        capture_id: ``captures.id``.
+        start_s: Start of the range on the timing's clock, seconds.
+        end_s: Its end.
+        config_id: The timing the work would use otherwise; None for a capture without one.
+        say: Receives lines of text for the user.
+        options: As in :func:`refine_range`.
+
+    Returns:
+        ``sync_configs.id``: the version with all fine stretches, or *config_id* if it has none.
+
+    Raises:
+        InterruptedError: If cancelled.
+    """
+    if config_id is None:
+        return None
+    try:
+        timing = refine_range(session, capture_id, start_s, end_s, config_id=config_id, **options)
+    except InterruptedError:
+        raise
+    except NotRefinable:
+        return config_id
+    except Exception as error:
+        say(f"Fine timing failed, the timing is used as it is: {error or type(error).__name__}")
+        return finest_timing(session, config_id)
+    say(timing.words)
+    return timing.sync_config_id

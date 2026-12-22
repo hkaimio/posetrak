@@ -88,6 +88,13 @@ stored camera timing, so only the range is read.
   are uneven (readings spread more than 1 ms), or when the slow code and the fast LEDs do not agree. Nothing fails for
   that: `range_timing` tells the state of each camera without reading anything.
 
+**Which work starts it.** `markers propose`, `markers calibrate`, `track run` and `track run-persons` time their range
+finely first (`timing_for_work`) and then use the newest version. With `--quick-timing` they measure nothing and use
+what has been measured so far; an explicit `--sync-config` is used exactly as it is. Dot detection stores frame
+numbers and does not depend on the result, so it starts fine timing beside itself (`start_alongside`) and does not wait
+for it. Work on a detection run reads the run's timing with all fine stretches measured since. If fine timing fails,
+the work says so and goes on.
+
 If a camera gets another clock later, its stored readings are compared with that clock without decoding.
 
 Request and source JSON use the existing capture-wide native adapter contracts, described in

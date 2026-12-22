@@ -173,7 +173,7 @@ def _run_workers(tasks, workers, cancelled, progress, target=_worker):
     def start():
         task = next(pending, None)
         if task is not None:
-            process = context.Process(target=target, args=(task,event,messages))
+            process = context.Process(target=target, args=(task,event,messages), daemon=True)  # ends with the program
             # Spawned interpreters import NumPy before entering the worker. Bound
             # BLAS/OpenMP pools in their inherited environment, then restore ours.
             names = ('OPENBLAS_NUM_THREADS','OMP_NUM_THREADS','MKL_NUM_THREADS')

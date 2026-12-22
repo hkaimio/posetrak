@@ -26,6 +26,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from app.setup.job_runner import BackgroundJob
+from posetrak.analysis.fine_timing import start_alongside
 from posetrak.db.db import open_session
 from posetrak.detection import step_log
 from posetrak.detection.dot_run import DotChecker, build_dot_pipeline, resolve_camera
@@ -139,6 +140,8 @@ class DotRunJob(BackgroundJob):
         try:
             pipeline = build_dot_pipeline(session, capture_id, sync_id, start, end, cameras, options,
                                           trial_id=trial_id, stop_event=self._stop)
+            # The detected dots do not depend on it; what works on them afterwards finds the range timed finely.
+            start_alongside(session_path, capture_id, start, end, sync_id, cancelled=self._stop.is_set)
             # A run on legacy timing names a camera by its label in on_progress; one on a time map reports the
             # cameras it takes at a time through on_camera_progress, by camera id, and counts them together in on_progress.
             names = {r[0]: r[1] for r in session.execute("SELECT id, label FROM camera_instances")}

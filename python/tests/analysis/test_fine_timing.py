@@ -142,6 +142,19 @@ def test_versions_are_one_timing_and_an_old_one_stays_as_it_was(session, capture
     np.testing.assert_array_equal(old, times(session, base, "left"))
 
 
+def test_work_on_a_detection_run_uses_the_fine_stretches_measured_since(session, capture):
+    from posetrak.calibration.session_cameras import load_run_timing
+
+    session.execute("INSERT INTO detection_runs (id, shot_id, sync_config_id, time_start_s, time_end_s, detector_model,"
+                    " pose_model, created_at) VALUES ('run', 'capture', ?, 17, 29, 'd', 'p', 'now')", (capture[1],))
+    before = load_run_timing(session, "run")[0]
+    newest = fine.timing_for_work(session, "capture", 17, 21, capture[1])
+    after, frame = load_run_timing(session, "run")[0], int((20 - START_S["left"]) * FPS)
+    assert newest != capture[1]
+    moved_by = after.frame_to_global_time(frame, "left-video") - before.frame_to_global_time(frame, "left-video")
+    assert moved_by == pytest.approx(truth("left")[frame] - times(session, capture[1], "left")[frame], abs=1e-4)
+
+
 def test_a_block_read_against_another_clock_is_compared_with_the_new_one(session):
     fine.refine_range(session, "capture", 40, 44)
     key = session.execute("SELECT id FROM camera_timings WHERE video_id='left-video'").fetchone()[0]

@@ -32,6 +32,7 @@ from pathlib import Path
 import click
 
 from posetrak.cli._output import fail, print_record, print_table
+from posetrak.cli._timing import fine_timing, quick_timing_option
 from posetrak.db.db import open_session, resolve_id_prefix
 from posetrak.markers.carry import MAX_PX, RESULTS, plan_carry, store_carry, summarise
 from posetrak.markers.evaluate import report
@@ -64,6 +65,12 @@ def _open(ctx, *wanted: tuple[str, str | None]):
         fail(str(error))
 
 
+def _fine_timing(conn: sqlite3.Connection, dot_run: str, start: float, end: float, quick: bool) -> None:
+    """Time a range of a detection run finely; what reads the run's timing afterwards uses it."""
+    fine_timing(conn, *conn.execute("SELECT shot_id, ?, ?, sync_config_id FROM detection_runs WHERE id = ?",
+                                    (start, end, dot_run)).fetchone(), quick)
+
+
 def _review(ctx, trial: str, *dot_runs: str):
     return _open(ctx, ("trials", trial), *(("detection_runs", r) for r in dot_runs))
 
@@ -93,9 +100,10 @@ _dot_run = click.option("--detection-run", "dot_run", required=True, help="Dot d
               help="Furthest a proposal tagged high may be from its slot, px: one, or one per subject;"
                    " default: 30 for a person, 10 for a rigid object.")
 @click.option("--extend", is_flag=True, help="Add the rows to the newest proposal set of the run instead of starting one.")
+@quick_timing_option
 @click.pass_context
 def cmd_propose(ctx, subject, set_, dot_run, pose_run, start, end, seg_run, seg_revision, mask_label, skip_camera,
-                max_cost, sure_limit, extend):
+                max_cost, sure_limit, extend, quick_timing):
     """Assign the dot tracklets of a time range to the slots of placement sets and store them.
 
     With several subjects it is one pass: a tracklet gets at most one slot among the slots of all of
@@ -111,6 +119,7 @@ def cmd_propose(ctx, subject, set_, dot_run, pose_run, start, end, seg_run, seg_
     set_ids = [newest_set(conn, s) for s in found[:named]] if subject else found[:named]
     if None in set_ids:
         fail(f"subject {subject[set_ids.index(None)]} has no placement set: import one first.")
+    _fine_timing(conn, dot_run, start, end, quick_timing)
     try:
         proposal_set, rows = propose_from_sets(
             conn, set_ids, dot_run, found[named:], start, end, seg_run=seg_run, seg_revision=seg_revision,
@@ -389,8 +398,10 @@ def cmd_score(ctx, truth, subject, runs, proposals, details):
 @click.option("--parent", help="Placement set to start from: its locked rows are kept.")
 @click.option("--include-locked", is_flag=True, help="Let the fit move locked slots too.")
 @click.option("--name", help="Name of the new set.")
+@quick_timing_option
 @click.pass_context
-def cmd_calibrate(ctx, subject, dot_run, pose_run, seg_run, mask_label, start, end, module, parent, include_locked, name):
+def cmd_calibrate(ctx, subject, dot_run, pose_run, seg_run, mask_label, start, end, module, parent, include_locked, name,
+                  quick_timing):
     """Calibrate a subject's marker placements and store them as a new set."""
     conn, subject, dot_run, pose_run, seg_run, parent = _open(
         ctx, ("capture_subjects", subject), ("detection_runs", dot_run), ("tracking_runs", pose_run),
@@ -398,6 +409,7 @@ def cmd_calibrate(ctx, subject, dot_run, pose_run, seg_run, mask_label, start, e
     try:
         modules = [load_marker_module((catalog_dir() / f"{m}.marker-module.yaml").read_text(encoding="utf-8"))
                    for m in module]
+        _fine_timing(conn, dot_run, start, end, quick_timing)
         set_id, rows = calibrate_set(conn, subject, dot_run, pose_run, start, end, modules, seg_run=seg_run,
                                      mask_label=mask_label, parent_set=parent, include_locked=include_locked, name=name)
     except (ValueError, KeyError, OSError, sqlite3.Error) as error:

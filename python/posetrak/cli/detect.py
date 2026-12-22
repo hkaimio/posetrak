@@ -365,6 +365,12 @@ def cmd_run(
     def on_prepare(cam_label: str, text: str) -> None:
         click.echo(f"  {cam_label}  {text}", err=True)
 
+    fine = None
+    if dot_cameras:
+        from posetrak.analysis.fine_timing import start_alongside
+
+        fine = start_alongside(session_path, capture_id, start, end, sync_id,
+                               say=lambda text: click.echo(f"\n{text}", err=True))
     if parallel:
         result = pipeline.run_parallel(max_workers=max_workers, on_camera_done=on_camera_done,
                                        on_prepare=on_prepare)
@@ -375,6 +381,8 @@ def cmd_run(
     click.echo(result.detection_run_id)
     if result.status != "complete":
         fail(f"Detection run {result.detection_run_id} ended with status '{result.status}'.")
+    if fine is not None:
+        fine.join()
 
 
 # ---------------------------------------------------------------------------

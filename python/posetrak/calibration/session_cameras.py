@@ -144,7 +144,8 @@ def load_intrinsics(conn: sqlite3.Connection, calibration_id: str) -> Intrinsics
 
 
 def load_run_timing(conn: sqlite3.Connection, detection_run_id: str):
-    """The timing a detection run was made on, whatever the capture's newest configuration is.
+    """The timing a detection run was made on, whatever the capture's newest configuration is, with all fine
+    stretches measured since.
 
     Returns
     -------
@@ -164,7 +165,9 @@ def load_run_timing(conn: sqlite3.Connection, detection_run_id: str):
     ).fetchone()
     if row is None:
         raise ValueError(f"no detection_runs row with id {detection_run_id!r}")
-    return load_timing(conn, row[0], row[1])
+    from posetrak.db.sync_repository import finest_timing
+
+    return load_timing(conn, row[0], finest_timing(conn, row[1]))
 
 
 # Timings loaded inside a :func:`reused_timings` block, by (connection, capture, configuration)

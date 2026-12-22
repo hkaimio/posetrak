@@ -604,7 +604,7 @@ def _copy(source: Path, target: Path, sha256: str, progress: Callable[[int, int]
 
 def add_video(ctx: DBContext, conn: sqlite3.Connection, plan: Addition, *,
               progress: Callable[[int, int], None] = lambda done, total: None,
-              cancelled: Callable[[], bool] = lambda: False) -> str:
+              cancelled: Callable[[], bool] = lambda: False) -> tuple[str, str]:
     """Copy a checked file into the capture folder, unless it is used where it is, and add it to the capture.
 
     The original is only read, and no other file is replaced. When anything fails the copy is removed and the
@@ -619,7 +619,7 @@ def add_video(ctx: DBContext, conn: sqlite3.Connection, plan: Addition, *,
         cancelled: Asked many times a second; the copy ends when it says True.
 
     Returns:
-        ``capture_videos.id``.
+        ``capture_videos.id``, and what a person should know although the video was added; empty when all went well.
 
     Raises:
         OSError: If the file cannot be copied, for example because the disk is full.
@@ -660,8 +660,11 @@ def add_video(ctx: DBContext, conn: sqlite3.Connection, plan: Addition, *,
             path.unlink(missing_ok=True)
         raise
     if target is not None:  # last: a listed file that is not there counts as missing
-        _list_in_manifest(plan, target)
-    return video_id
+        try:
+            _list_in_manifest(plan, target)
+        except OSError as exc:  # the video is stored by now, so this is no failure of adding it
+            return video_id, f"the video was added, but the copy list of {plan.folder} could not be written: {exc}"
+    return video_id, ""
 
 
 def _list_in_manifest(plan: Addition, target: Path) -> None:

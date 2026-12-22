@@ -219,20 +219,20 @@ def capture_add_video(obj: dict, capture: str, camera: str | None, file: Path | 
                 problems.append(str(exc))
         if problems:
             raise click.ClickException("Nothing was written:\n" + "\n".join(problems))
-        added = []
+        added, notes = [], []
         try:
             for plan in plans:
                 if plan.target and not plan.target.exists():
                     click.echo(f"Copying to {plan.target}", err=True)
-                add_video(ctx, at.conn, plan)
+                notes.append(add_video(ctx, at.conn, plan)[1])
                 added.append(plan)
         except (ValueError, OSError, sqlite3.Error) as exc:
             done = ", ".join(p.planned.camera_label for p in added)
             raise click.ClickException(f"{plan.planned.path} was not added: {exc}"
                                        + (f". Added before it: {done}" if done else "")) from exc
     _print_planned([p.planned for p in plans], obj["json_mode"])
-    for plan in plans:
-        for note in filter(None, (plan.verify_notes, plan.note)):
+    for plan, unlisted in zip(plans, notes, strict=True):
+        for note in filter(None, (plan.verify_notes, plan.note, unlisted)):
             click.echo(f"NOTE: {plan.planned.camera_label}: {note}", err=True)
     click.echo(f"capture_id: {at.capture_id}")
     click.echo("Time the new video with: posetrak --session DB sync analyze --capture "

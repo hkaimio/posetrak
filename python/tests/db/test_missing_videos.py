@@ -373,6 +373,17 @@ def test_a_failed_copy_leaves_nothing_behind(cap, monkeypatch, failure):
     assert cap.files() == before and len(cap.videos()) == 1 and cap.lost.is_file()
 
 
+def test_a_copy_list_that_cannot_be_written_does_not_undo_the_video(cap, monkeypatch):
+    def refuse(*args):
+        raise PermissionError(errno.EACCES, "write-protected")
+
+    monkeypatch.setattr(mv.offload_manifest, "record", refuse)
+    code, output = cap.add("cam_b", cap.lost)
+    assert code == 0 and "was not added" not in output, output
+    assert "NOTE: cam_b: the video was added, but the copy list of" in output and "write-protected" in output
+    assert cap.states()["cam_b"] == "video" and Path(cap.videos()[1][1]).is_file()
+
+
 def test_too_little_space_is_said_before_copying(cap, monkeypatch):
     monkeypatch.setattr(mv.shutil, "disk_usage", lambda _: type("U", (), {"free": 10})())
     code, output = cap.add("cam_b", cap.lost)

@@ -205,6 +205,12 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
         view = job.view()["captures"]["capture"]["view"]
         assert view["can_retry"] and view["attention"] and view["reason"]
         assert view["word"] == ("Waiting for videos" if case == "few" else "Not timed")
+        assert (view["advice"] or "none").split(":")[0].split(" for ")[0] == {
+            "few": "none", "target": "Choose the beacon on the computer", "lens": "Choose a lens calibration",
+            "static": "Store the readout of the camera mode of camera0, camera1, camera2 on the computer (posetrak "
+                      "sync readout set), then press Retry.",
+            "decoder": "Install the timing decoder (sync-device) on the computer, then press Retry.",
+        }.get(case, "Press Retry. If that does not help, posetrak sync show on the computer says why.")
         if case in ("few", "missing", "mode", "lens"):
             assert view["reason"].startswith("0 of 3 cameras can be timed")
             assert all(c["reason"] for c in view["cameras"])
@@ -791,6 +797,7 @@ def test_a_failed_camera_waits_for_a_retry_and_is_named(cameras):
         view = _view(job)
         assert view["count"] == "2 of 3 cameras" and view["can_retry"] and view["attention"]
         assert view["cameras"][2]["state"] == "left out" and "no LEDs found" in view["cameras"][2]["reason"]
+        assert view["advice"] == "Press Retry to time camera2 again."
         job.enqueue("capture", state.requested)  # by itself it is not tried a third time
         await job.wait()
         assert len(state.calls) == 4 and "no LEDs found" in _view(job)["cameras"][2]["reason"]
@@ -873,6 +880,8 @@ def test_the_state_is_shown_in_these_words(record, paused, line):
     assert hook.view_line(view) == line
     assert view["can_retry"] == (record["state"] == "not_analyzed")
     assert [c["reason"] for c in view["cameras"]] == [None] * 3 + ["copying failed"] * 2
+    waits = record["state"] in ("queued", "running") or record.get("waiting")
+    assert view["advice"] == (None if waits else "Copy the video of cam3, cam4 to the computer to time it too.")
 
 
 def test_nothing_starts_while_a_take_is_recording_and_a_late_camera_is_taken_along(rig):

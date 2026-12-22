@@ -110,6 +110,99 @@ def level_lines(levels, camera_names) -> list[str]:
         for c, level in sorted(levels.items(), key=lambda item: camera_names.get(item[0], item[0])))]
 
 
+_WHOLE = "read the whole video on the computer (posetrak sync analyze --whole)"
+_NEXT = "keep the beacon in view of all cameras in the next take"
+#: What a person can do about a timing, by reason code; the first code that applies counts. None: nothing.
+#: ``{cameras}`` are the cameras it applies to, ``{whole}`` is to read whole what was only read quickly.
+_ADVICE = {
+    "no_target": "Choose the beacon on the computer: set wand_request in the capture daemon's configuration to "
+                 "the file of its survey, and restart the daemon.",
+    "no_decoder": "Install the timing decoder (sync-device) on the computer, then press Retry.",
+    "no_lens": "Choose a lens calibration for {cameras} on the computer (posetrak calib default), then press Retry.",
+    "no_readout": "Store the readout of the camera mode of {cameras} on the computer (posetrak sync readout set), "
+                  "then press Retry.",
+    "other_mode": "Set {cameras} to the planned camera mode before the next take.",
+    "leds_not_at_survey": "The beacon's LEDs are not where its survey puts them: survey the beacon again, then time "
+                          "this capture with the new survey.",
+    "code_not_read": "The beacon is seen, but its code cannot be read: check that it runs the timing pattern, is in "
+                     "focus and not too far away, and survey it again if its LED strip may have moved.",
+    "no_camera_saw_it": "No camera saw the beacon's code: check that the beacon is on and in view of the cameras, "
+                        "then record another take.",
+    "incompatible_emission_epoch_or_reference": "Check that all videos are of this take: the cameras do not follow "
+                                                "the same run of the beacon.",
+    "beacon_not_still": "Keep the beacon and {cameras} still for the whole take, and record it again.",
+    "failed": "Press Retry to time {cameras} again.",
+    "beacon_not_seen_long_enough": "{cameras} saw the beacon too briefly: {whole}, and keep the beacon in "
+                                   "view at the start and the end of the next take.",
+    "contradiction": "The clock of {cameras} does not fit all of its video: {whole}.",
+    "ambiguous_time_domain": "Leave {cameras} out: the time stamps in its file overlap.",
+    "disagreement": "The clocks of the cameras cannot be checked against each other: {whole}.",
+    "left_out": "Check that the video of {cameras} is of this take: it does not agree with the others.",
+    "no_video": "Copy the video of {cameras} to the computer to time it too.",
+    "coarse_timing": "{cameras} has only a rough timing, about 5 to 10 ms; for a finer one, {whole}.",
+    "none_timing": "{cameras} did not read the beacon: {whole}.",
+    "insufficient_calibration": "{cameras} saw the beacon too briefly: {whole}.",
+    "fewer_than_two_timed_cameras": "Record a take in which at least two cameras see the beacon.",
+    "not_compared": "The two cameras could not be checked against each other: keep the beacon in view of both at the "
+                    "same time in the next take.",
+    "retry": "Press Retry. If that does not help, posetrak sync show on the computer says why.",
+}
+#: Reason codes that share the advice of another one.
+_SAME_ADVICE = {
+    "unresolved_epoch_contradiction": "contradiction",
+    "unresolved_clock_or_coarse_only": "none_timing",
+    "coarse_held_out_contradiction": "contradiction",
+    "independent_epoch_contradiction": "contradiction",
+    "unstable_recalibration": "contradiction",
+    "insufficient_clean_fitting_support": "contradiction",
+    "missing_independent_coarse_train_or_holdout": "contradiction",
+    "missing": "contradiction",
+    "at_least_two_requested_cameras_required": "fewer_than_two_timed_cameras",
+    "no_coarse_held_out_lock": "contradiction",
+    "no_observed_support": "contradiction",
+    "no_common_observed_span": "disagreement",
+    "held_out_comparison_graph_disconnected": "disagreement",
+    "held_out_refit_comparison_graph_disconnected": "disagreement",
+}
+
+
+def _code(reason):
+    """(camera id or None, code) of a reason such as ``CAMERA:domain0:code``."""
+    parts = reason.split(":")
+    if len(parts) == 1:
+        return None, parts[0]
+    return parts[0], parts[2] if parts[1].startswith("domain") and len(parts) > 2 else parts[1]
+
+
+def advice(reasons, camera_names, *, timed=True, quick=()):
+    """What a person can do about a timing, in one sentence.
+
+    Args:
+        reasons: Reason codes of the qualification, and codes of :data:`_ADVICE`, plain or as ``CAMERA:code``.
+        camera_names: Camera id to label.
+        timed: Whether any camera has a timing. Without one, cameras that did not see the beacon are not the
+            exception, so the beacon is looked at first.
+        quick: Ids of the cameras of which only a few stretches were read.
+
+    Returns:
+        The sentence of the most important reason, or None when there is nothing to do.
+    """
+    found = {}
+    for camera, code in map(_code, reasons):
+        code = _SAME_ADVICE.get(code, code)
+        if not timed and code in ("beacon_not_seen_long_enough", "none_timing", "insufficient_calibration"):
+            code = "no_camera_saw_it"
+        cameras = found.setdefault(code, [])
+        if camera and camera not in cameras:
+            cameras.append(camera)
+    code = next((c for c in _ADVICE if c in found), None)
+    if code is None:
+        return None
+    names = ", ".join(camera_names.get(c, "a camera") for c in found[code]) or "the cameras"
+    again = set(quick) & set(found[code] or quick)
+    return _ADVICE[code].replace("{cameras}", names).replace("{whole}", _WHOLE if again else _NEXT)
+
+
 def explain(reasons, camera_names) -> list[str]:
     """One sentence per reason code; *camera_names* maps camera ids to labels."""
     lines = []

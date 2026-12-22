@@ -5,6 +5,9 @@
 Operational state is a sidecar, not a timing map or selection authority. Only
 this daemon's parent publishes to the session; analysis children use scratch DBs.
 A stored result that is ready becomes the selected timing of a capture that has none.
+
+The cameras whose videos arrived are analysed, from two up; every other camera of the capture is
+listed with its reason.
 """
 
 import asyncio
@@ -30,6 +33,7 @@ from posetrak.db.wand_analysis import (
     wand_qualification,
 )
 from posetrak.sync.from_analysis import fingerprint
+from posetrak.sync.wand_qualification import MIN_TIMED_CAMERAS
 
 MAX_ATTEMPTS = 2
 CANCEL_GRACE_S = 2.0
@@ -63,27 +67,124 @@ def read_state(database, capture_id, root=None):
 
 
 class NotAnalyzed(ValueError):
-    pass
+    """The capture cannot be analysed as it is.
+
+    Args:
+        reason: Why, in words, with the command or action that fixes it.
+        cameras: The capture's cameras as :func:`_expected_cameras` lists them; None if not known.
+        waiting: Whether it only takes more videos to arrive.
+    """
+
+    def __init__(self, reason, cameras=None, waiting=False):
+        super().__init__(reason)
+        self.cameras = cameras
+        self.waiting = waiting
 
 
-def _missing_lens_text(conn, capture_id):
-    """Why a capture whose videos lack a lens calibration is not analysed, and the commands that fix it."""
-    number = conn.execute("SELECT capture_number FROM captures WHERE id=?", (capture_id,)).fetchone()[0]
-    cameras = [r[0] for r in conn.execute(
-        "SELECT COALESCE(NULLIF(i.label,''),i.id) FROM capture_videos v "
-        "JOIN camera_instances i ON i.id=v.camera_instance_id "
-        "WHERE v.shot_id=? AND v.intrinsics_calibration_id IS NULL ORDER BY 1", (capture_id,))]
-    if not cameras:
-        return "Mode or intrinsics are missing from the session"
-    return (f"No lens calibration for {', '.join(cameras)}: their camera mode has no default lens. For this "
-            f"capture: posetrak --session DB capture set-intrinsics {number} CAMERA CALIBRATION, then retry; "
-            "for coming ones: posetrak calib default CALIBRATION")
+def input_identity(prepared):
+    """The fingerprint of what an analysis depends on; the cameras left out are not part of it."""
+    return fingerprint({k: v for k, v in prepared.items() if k != "cameras"})
 
 
-def prepare(database, capture_id, requested, target_path, settling_s=0.25):
-    """Read only; bind complete registered sources and reject unstable files."""
+def _video_problem(row, video, wanted_mode, static, number):
+    """Why a camera's registered video cannot be analysed, with the fix; None when it can.
+
+    Args:
+        row: The ``capture_videos`` row.
+        video: Its ``WandVideo``.
+        wanted_mode: ``camera_modes.id`` the camera was armed with; None if not known.
+        static: Whether the target is static, which needs the mode's readout.
+        number: The capture's number, for the commands named.
+    """
+    if row["verify_status"] != "ok":
+        return (f"its capture mode is not confirmed ({row['verify_status'] or 'not checked'})"
+                + (f": {row['verify_notes']}" if row["verify_notes"] else ""))
+    if wanted_mode and row["camera_mode_id"] != wanted_mode:
+        return "it was recorded in another mode than it was armed with"
+    if not row["sha256"] or not row["collected_at"] or not row["source_path"]:
+        return "its copy has no hash or no record of where it came from"
+    if row["intrinsics_calibration_id"] is None:
+        return ("no lens calibration, because its camera mode has no default lens. For this capture: posetrak "
+                f"--session DB capture set-intrinsics {number} CAMERA CALIBRATION, then retry; for coming "
+                "ones: posetrak calib default CALIBRATION")
+    return "; ".join(demo.source_problems(video, static)) or None
+
+
+def _expected_cameras(conn, capture_id, requested, missing, labels, static):
+    """Every camera of the capture, and why it is not analysed.
+
+    Args:
+        conn: The session database, with ``sqlite3.Row`` rows.
+        capture_id: ``captures.id``.
+        requested: Camera instance id -> ``camera_modes.id`` of the cameras that recorded the capture.
+        missing: Camera instance id -> why its video did not arrive.
+        labels: Camera instance id -> label, for cameras the session does not have.
+        static: Whether the target is static.
+
+    Returns:
+        ``(cameras, usable)``: per camera ``camera_id``, ``camera`` (its label), ``video`` (whether
+        one is registered) and ``reason`` (None: it is analysed), by label; and the ``(row,
+        WandVideo)`` of the cameras to analyse.
+    """
+    rows = {}
+    ordered = conn.execute(
+        "SELECT * FROM capture_videos WHERE shot_id=? ORDER BY camera_instance_id,id", (capture_id,))
+    for row, video in zip(ordered.fetchall(), list_wand_videos(conn, capture_id)):
+        rows.setdefault(row["camera_instance_id"], []).append((row, video))
+    names = dict(labels) | {r[0]: r[1] for r in conn.execute("SELECT id,label FROM camera_instances") if r[1]}
+    number = conn.execute("SELECT capture_number FROM captures WHERE id=?", (capture_id,)).fetchone()
+    cameras, usable = [], []
+    for cam in sorted(set(requested) | set(rows)):
+        found = rows.get(cam, [])
+        if not found:
+            reason = missing.get(cam) or "its video is not on this computer"
+        elif len(found) > 1:
+            reason = f"it has {len(found)} video files; a take in several files is not supported"
+        else:
+            reason = _video_problem(*found[0], requested.get(cam), static, number[0] if number else "CAPTURE")
+        if reason is None:
+            usable.append(found[0])
+        cameras.append(dict(camera_id=cam, camera=names.get(cam, cam), video=bool(found), reason=reason))
+    return sorted(cameras, key=lambda c: c["camera"]), usable
+
+
+def _left_out_text(cameras):
+    """The cameras left out with their reasons, those with the same reason together."""
+    by_reason = {}
+    for c in cameras:
+        if c["reason"]:
+            by_reason.setdefault(c["reason"], []).append(c["camera"])
+    return "; ".join(f"{', '.join(names)}: {reason}" for reason, names in by_reason.items())
+
+
+def prepare(database, capture_id, requested, target_path, settling_s=0.25, *, missing=None, labels=None,
+            only=None):
+    """Bind the registered videos of the cameras that can be analysed, reading only.
+
+    Args:
+        database: The session database.
+        capture_id: ``captures.id``.
+        requested: Camera instance id -> ``camera_modes.id`` it was armed with, of every camera that
+            recorded the capture.
+        target_path: The measured target request.
+        settling_s: How long the files must stay unchanged.
+        missing: Camera instance id -> why its video did not arrive.
+        labels: Camera instance id -> label, for cameras the session does not have.
+        only: Camera instance ids to bind, for checking an analysis again after another camera's
+            video may have arrived; None for every camera that can be analysed.
+
+    Returns:
+        The request, sources, bindings, file states, target hash and registration of the analysed
+        videos, and ``cameras``, every camera of the capture (:func:`_expected_cameras`).
+
+    Raises:
+        NotAnalyzed: If the target or the videos of two cameras are not there to analyse.
+        StaleInputs: If a file is still changing, or a camera of *only* cannot be analysed any more.
+    """
     if target_path is None or not Path(target_path).is_file():
-        raise NotAnalyzed("Measured target request is missing (daemon.wand_request)")
+        raise NotAnalyzed(
+            "no beacon or wand target. Set wand_request in the [daemon] section of the capture daemon's "
+            "configuration to its measured target request, and restart the daemon")
     template = demo.read_json(target_path)
     target = template.get("target", {})
     if (
@@ -92,62 +193,40 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25):
         or not target.get("banks")
     ):
         raise NotAnalyzed("Measured target geometry/provenance is missing")
-    if len(requested) < 3:
-        raise NotAnalyzed("At least three requested cameras required")
     with closing(
         sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True)
     ) as conn:
         conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT * FROM capture_videos WHERE shot_id=? ORDER BY camera_instance_id,id",
-            (capture_id,),
-        ).fetchall()
-        if len(rows) != len(requested) or {
-            r["camera_instance_id"] for r in rows
-        } != set(requested):
+        cameras, usable = _expected_cameras(
+            conn, capture_id, requested, missing or {}, labels or {}, demo.is_static(target)
+        )
+        if only is not None:
+            usable = [(r, v) for r, v in usable if r["camera_instance_id"] in only]
+            if {r["camera_instance_id"] for r, _ in usable} != set(only):
+                raise demo.StaleInputs(
+                    "Finalized inputs changed during analysis: "
+                    + _left_out_text([c for c in cameras if c["camera_id"] in only])
+                )
+        elif len(usable) < MIN_TIMED_CAMERAS:
+            arrived = sum(c["video"] for c in cameras)
             raise NotAnalyzed(
-                "Complete one-chapter-per-requested-camera sources required"
-            )
-        models = {
-            r[0]
-            for r in conn.execute(
-                "SELECT DISTINCT c.camera_model_id FROM capture_videos v JOIN camera_instances c ON c.id=v.camera_instance_id WHERE v.shot_id=?",
-                (capture_id,),
-            )
-        }
-        if len(models) != 1 or len({r["camera_mode_id"] for r in rows}) != 1:
-            raise NotAnalyzed(
-                "Heterogeneous cameras/modes are not released for ingestion wand analysis"
+                f"{len(usable)} of {len(cameras)} cameras can be timed, and it takes {MIN_TIMED_CAMERAS}. "
+                + _left_out_text(cameras),
+                cameras,
+                waiting=arrived < min(MIN_TIMED_CAMERAS, len(cameras)),
             )
         stats = {}
-        videos = list_wand_videos(conn, capture_id)
-        for r, video in zip(rows, videos):
-            cam = r["camera_instance_id"]
-            if r["camera_mode_id"] != requested[cam] or r["verify_status"] != "ok":
-                raise demo.StaleInputs("Unverified or changed capture mode: " + cam)
-            if not r["sha256"] or not r["collected_at"] or not r["source_path"]:
-                raise NotAnalyzed(
-                    "Sources are not finalized with collection provenance and hash"
-                )
-            path = Path(r["file_path"])
-            if not path.is_absolute():
-                raise NotAnalyzed("Finalized media path must be absolute")
-            if not path.is_file():
-                raise demo.StaleInputs("Missing finalized source: " + str(path))
-            s = path.stat()
-            stats[str(path)] = [s.st_size, s.st_mtime_ns, s.st_ino]
-            if video.camera_model is None:
-                raise NotAnalyzed(_missing_lens_text(conn, capture_id))
-            if demo.is_static(target) and video.readout is None:
-                raise NotAnalyzed(demo.no_readout_text(video))
+        for r, _ in usable:
+            s = Path(r["file_path"]).stat()
+            stats[str(Path(r["file_path"]))] = [s.st_size, s.st_mtime_ns, s.st_ino]
         request, sources = demo.capture_inputs(
-            capture_id, videos, target, template.get("options", {})
+            capture_id, [v for _, v in usable], target, template.get("options", {})
         )
         try:
             bindings = _bindings(conn, capture_id, sources)
         except (ValueError, OSError) as error:
             raise demo.StaleInputs(str(error)) from error
-        registration = [dict(r) for r in rows]
+        registration = [dict(r) for r, _ in usable]
     time.sleep(settling_s)
     for name, prior in stats.items():
         s = Path(name).stat()
@@ -160,6 +239,7 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25):
         stats=stats,
         target_sha256=_hash(Path(target_path)),
         registration=registration,
+        cameras=cameras,
     )
 
 
@@ -330,28 +410,43 @@ class WandIngestion:
                             capture,
                             state="queued",
                             reason="Interrupted daemon; bounded restart",
+                            rerun=False,
                         )
                         self._queue.put_nowait(capture)
                 except (OSError, ValueError, KeyError):
                     continue
         self._task = asyncio.create_task(self._run())
 
-    def enqueue(self, capture, requested, *, finalized=True):
+    def enqueue(self, capture, requested, *, missing=None, labels=None):
+        """Analyse the cameras of a capture whose videos have arrived.
+
+        A capture that is being analysed is analysed again afterwards, with the cameras that have
+        arrived since; one that is waiting for its turn takes them along.
+
+        Args:
+            capture: ``captures.id``.
+            requested: Camera instance id -> ``camera_modes.id``, of every camera that recorded it.
+            missing: Camera instance id -> why its video did not arrive. Earlier reasons are kept.
+            labels: Camera instance id -> label.
+        """
         try:
             old = self.records.get(capture, {})
+            cameras = dict(
+                requested={**old.get("requested", {}), **requested},
+                missing={**old.get("missing", {}), **(missing or {})},
+                labels={**old.get("labels", {}), **(labels or {})},
+            )
             if old.get("state") in ("queued", "running"):
+                self._record(capture, **cameras, rerun=old["state"] == "running")
                 return
             self._record(
                 capture,
-                requested=dict(requested),
-                state="queued" if finalized else "not_analyzed",
-                reason=None
-                if finalized
-                else "Not all requested cameras finalized successfully",
+                **cameras,
+                state="queued",
+                reason=None,
                 attempts=0 if old.get("state") == "stored" else old.get("attempts", 0),
             )
-            if finalized:
-                self._queue.put_nowait(capture)
+            self._queue.put_nowait(capture)
         except Exception:
             # Optional diagnostics must never change the offload outcome.
             self.records[capture] = dict(
@@ -365,6 +460,7 @@ class WandIngestion:
             raise ValueError("No recorded wand ingestion for capture")
         event = self._cancel.get(capture)
         if event:
+            self.records[capture]["rerun"] = False
             event.set()
         else:
             self._record(
@@ -471,6 +567,10 @@ class WandIngestion:
                 if self._closing or self.records[capture]["state"] != "queued":
                     continue
                 await self._one(capture)
+                if self.records[capture].get("rerun") and not self._closing:
+                    # A camera arrived meanwhile; an unchanged set of videos is recognised and reused.
+                    self._record(capture, rerun=False, state="queued", reason=None)
+                    self._queue.put_nowait(capture)
             except Exception as error:
                 try:
                     self._record(capture, state="not_analyzed", reason=str(error))
@@ -498,8 +598,9 @@ class WandIngestion:
             self.records[capture]["requested"],
             self.target,
             self.settling_s,
+            only={v["camera_id"] for v in prepared["sources"].values()},
         )
-        if fingerprint(current) != fingerprint(prepared):
+        if input_identity(current) != input_identity(prepared):
             raise demo.StaleInputs("Finalized inputs changed during analysis")
         if cancel.is_set() or self._closing:
             raise InterruptedError("Cancelled")
@@ -514,6 +615,7 @@ class WandIngestion:
                             "SELECT * FROM capture_videos WHERE shot_id=? ORDER BY camera_instance_id,id",
                             (capture,),
                         )
+                        if r["id"] in prepared["sources"]
                     ]
                     if (
                         current != prepared["registration"]
@@ -579,7 +681,7 @@ class WandIngestion:
                     ):
                         load_wand_analysis(conn, key)
                         return dict(
-                            input_sha256=fingerprint(prepared), bundle=str(path)
+                            input_sha256=input_identity(prepared), bundle=str(path)
                         )
                 except (ValueError, OSError):
                     continue
@@ -598,11 +700,13 @@ class WandIngestion:
                 record["requested"],
                 self.target,
                 self.settling_s,
+                missing=record.get("missing"),
+                labels=record.get("labels"),
             )
-            identity = fingerprint(prepared)
+            identity = input_identity(prepared)
             if identity != record.get("input_sha256"):
                 record["attempts"] = 0
-            self._record(capture, input_sha256=identity)
+            self._record(capture, input_sha256=identity, cameras=prepared["cameras"], waiting=False)
             prior = record.get("last_success")
             if not prior or prior["input_sha256"] != identity:
                 prior = await asyncio.to_thread(
@@ -680,7 +784,10 @@ class WandIngestion:
             )
         except demo.StaleInputs as error:
             self._record(capture, state="stale", reason=str(error))
-        except (NotAnalyzed, InterruptedError, OSError, ValueError) as error:
+        except NotAnalyzed as error:
+            self._record(capture, state="not_analyzed", reason=str(error), waiting=error.waiting,
+                         cameras=error.cameras or record.get("cameras"))
+        except (InterruptedError, OSError, ValueError) as error:
             self._record(capture, state="not_analyzed", reason=str(error))
         finally:
             self._cancel.pop(capture, None)

@@ -70,7 +70,19 @@ class PlannedVideo:
     sha256: str
 
 
-def read_manifest(folder: Path, extra: list[tuple[str, Path]] = ()) -> tuple[list[FolderVideo], list[Path]]:
+@dataclass(frozen=True)
+class MissingVideo:
+    """A file the manifest lists that is not in the folder: its copy failed, or it was left behind."""
+
+    camera: str                  # manifest camera label
+    instance_id: str | None      # the manifest's camera_instances.id
+    file: str                    # path relative to the camera's directory
+    path: Path                   # where the file belongs
+
+
+def read_manifest(
+    folder: Path, extra: list[tuple[str, Path]] = ()
+) -> tuple[list[FolderVideo], list[Path], list[MissingVideo]]:
     """Read a capture folder's manifest and sidecars.
 
     Args:
@@ -78,12 +90,12 @@ def read_manifest(folder: Path, extra: list[tuple[str, Path]] = ()) -> tuple[lis
         extra: (camera label or id, path) of files the manifest does not list.
 
     Returns:
-        The videos, and the video files under *folder* that neither the manifest
-        nor *extra* names.
+        The videos, the video files under *folder* that neither the manifest nor
+        *extra* names, and the files the manifest names that are not there.
 
     Raises:
-        FolderProblem: If the manifest is missing or malformed, or a file it
-            names does not exist.
+        FolderProblem: If the manifest is missing or malformed, or a file of
+            *extra* does not exist.
     """
     folder = Path(folder)
     try:
@@ -91,12 +103,12 @@ def read_manifest(folder: Path, extra: list[tuple[str, Path]] = ()) -> tuple[lis
         cameras = manifest["cameras"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise FolderProblem(f"{folder / MANIFEST}: not a readable capture manifest ({exc})") from exc
-    videos, problems = [], []
+    videos, missing, problems = [], [], []
     for label, entry in cameras.items():
         for name in entry.get("files", []):
             path = folder / label / name
             if not path.is_file():
-                problems.append(f"{label}: {path} is in the manifest but not in the folder")
+                missing.append(MissingVideo(label, entry.get("camera_instance_id"), name, path))
                 continue
             videos.append(FolderVideo(label, path, entry.get("camera_instance_id"),
                                       entry.get("mode_id"), _sidecar(path)))
@@ -111,7 +123,7 @@ def read_manifest(folder: Path, extra: list[tuple[str, Path]] = ()) -> tuple[lis
     named = {v.path.resolve() for v in videos}
     unlisted = sorted(p for p in folder.rglob("*")
                       if p.suffix.lower() in VIDEO_SUFFIXES and p.resolve() not in named)
-    return videos, unlisted
+    return videos, unlisted, missing
 
 
 def _sidecar(path: Path) -> dict | None:

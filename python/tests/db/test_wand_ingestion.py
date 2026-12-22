@@ -140,9 +140,7 @@ def test_a_partial_result_is_stored_unselected_and_idempotent(rig, tmp_path):
         "missing",
         "growing",
         "mode",
-        "heterogeneous",
         "few",
-        "partial",
         "static",
         "lens",
     ],
@@ -159,30 +157,21 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
         monkeypatch.setattr(hook.demo, "_decoder_required", absent)
     if case == "lens":
         with sqlite3.connect(db) as conn:
-            conn.execute("UPDATE capture_videos SET intrinsics_calibration_id=NULL WHERE id='v1'")
-    if case == "few":
-        requested = dict(list(requested.items())[:2])
+            conn.execute("UPDATE capture_videos SET intrinsics_calibration_id=NULL WHERE id!='v0'")
+    if case == "few":  # the other two are on their way
+        with sqlite3.connect(db) as conn:
+            conn.execute("DELETE FROM capture_videos WHERE id!='v0'")
     if case == "static":  # a static target, and the mode has no readout
         document = json.loads(target.read_text())
         document["target"]["static"] = True
         target.write_text(json.dumps(document))
-    if case in ("missing", "mode", "heterogeneous"):
+    if case in ("missing", "mode"):
         with sqlite3.connect(db) as conn:
             if case == "missing":
-                Path(
-                    conn.execute(
-                        "SELECT file_path FROM capture_videos LIMIT 1"
-                    ).fetchone()[0]
-                ).unlink()
+                for path, in conn.execute("SELECT file_path FROM capture_videos WHERE id!='v0'"):
+                    Path(path).unlink()
             if case == "mode":
-                conn.execute("UPDATE capture_videos SET verify_status='mode_mismatch'")
-            if case == "heterogeneous":
-                conn.execute(
-                    "INSERT INTO camera_models(id,manufacturer,model_name) VALUES ('other','different','camera')"
-                )
-                conn.execute(
-                    "UPDATE camera_instances SET camera_model_id='other' WHERE id='camera2'"
-                )
+                conn.execute("UPDATE capture_videos SET verify_status='mode_mismatch' WHERE id!='v0'")
     if case == "growing":
 
         def grow(seconds):
@@ -207,17 +196,20 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
             db, EventBus(), target=target, runner=worker, settling_s=0
         )
         job.start()
-        job.enqueue("capture", requested, finalized=case != "partial")
+        job.enqueue("capture", requested)
         await job.wait()
         assert job.records["capture"]["state"] in ("not_analyzed", "stale")
         assert not calls
-        if case == "heterogeneous":
-            assert "Heterogeneous" in job.records["capture"]["reason"]
+        record = job.records["capture"]
+        assert record.get("waiting", False) == (case == "few")
+        if case in ("few", "missing", "mode", "lens"):
+            assert record["reason"].startswith("1 of 3 cameras can be timed")
+            assert [bool(c["reason"]) for c in record["cameras"]] == [False, True, True]
         if case == "static":
             assert "has no readout" in job.records["capture"]["reason"]
         if case == "lens":
             reason = job.records["capture"]["reason"]
-            assert "No lens calibration for camera1:" in reason
+            assert "camera1, camera2: no lens calibration" in reason
             assert "capture set-intrinsics 1 CAMERA CALIBRATION" in reason
             assert "calib default CALIBRATION" in reason
         await job.close()
@@ -299,7 +291,7 @@ def test_interrupted_attempt_is_not_published_on_restart(rig):
     async def go():
         # An interrupted attempt has diagnostics but no trusted parent admission.
         prepared = hook.prepare(db, "capture", requested, target, 0)
-        identity = fingerprint(prepared)
+        identity = hook.input_identity(prepared)
         job = hook.WandIngestion(db, EventBus(), target=target, settling_s=0)
         job._record(
             "capture",
@@ -340,8 +332,8 @@ def test_simultaneous_captures_are_serial_and_loop_stays_responsive(rig, monkeyp
 
     # Three finalized groups exercise the scheduler; intentionally failing workers
     # avoid inventing additional timing maps solely for this concurrency test.
-    def prepared(database, capture, *args):
-        return original(database, "capture", *args)
+    def prepared(database, capture, *args, **kwargs):
+        return original(database, "capture", *args, **kwargs)
 
     monkeypatch.setattr(hook, "prepare", prepared)
 
@@ -675,3 +667,70 @@ def test_the_analysis_writes_no_path_longer_than_its_budget(rig, tmp_path, monke
     assert len(longest) <= hook.WORK_PATH_BUDGET, (len(longest), longest)
     # A session path of 100 characters leaves room below Windows' limit of 259.
     assert 100 + len(".wand-ingestion/") + hook.WORK_PATH_BUDGET < 260
+
+
+@pytest.mark.parametrize("present,total", [(2, 2), (2, 5), (3, 5), (4, 5)])
+def test_the_cameras_that_arrived_are_bound_and_the_others_named(rig, present, total):
+    """Also with a different model and mode for every camera."""
+    db, target, requested, _ = rig
+    with sqlite3.connect(db) as conn:
+        conn.row_factory = sqlite3.Row
+
+        def copy(table, source, **changes):
+            row = dict(conn.execute(f"SELECT * FROM {table} WHERE id=?", (source,)).fetchone(), **changes)
+            conn.execute(f"INSERT INTO {table} ({','.join(row)}) VALUES ({','.join('?' * len(row))})",
+                         list(row.values()))
+
+        video = dict(conn.execute("SELECT * FROM capture_videos WHERE id='v0'").fetchone())
+        lens = video["intrinsics_calibration_id"]
+        conn.execute("DELETE FROM capture_videos")
+        wanted = {}
+        for i in range(total):
+            model = conn.execute("SELECT camera_model_id FROM camera_instances WHERE id='camera0'").fetchone()[0]
+            copy("camera_models", model, id=f"model{i}", model_name=f"Model {i}")
+            copy("camera_modes", video["camera_mode_id"], id=f"mode{i}", camera_model_id=f"model{i}")
+            copy("intrinsics_calibrations", lens, id=f"lens{i}", camera_mode_id=f"mode{i}")
+            copy("camera_instances", "camera0", id=f"cam{i}", camera_model_id=f"model{i}", serial_number=f"s{i}",
+                 label=f"cam{i}")
+            wanted[f"cam{i}"] = f"mode{i}"
+            if i < present:
+                path = Path(video["file_path"]).with_name(f"new{i}.mp4")
+                path.write_bytes(Path(video["file_path"]).read_bytes())
+                row = dict(video, id=f"n{i}", camera_instance_id=f"cam{i}", camera_mode_id=f"mode{i}",
+                           intrinsics_calibration_id=f"lens{i}", file_path=str(path))
+                conn.execute(f"INSERT INTO capture_videos ({','.join(row)}) VALUES ({','.join('?' * len(row))})",
+                             list(row.values()))
+    prepared = hook.prepare(db, "capture", wanted, target, 0, missing={f"cam{total - 1}": "copying failed: no card"})
+    assert {s["camera_id"]: s["mode_id"] for s in prepared["sources"].values()} == {
+        f"cam{i}": f"mode{i}" for i in range(present)}
+    reasons = {c["camera"]: c["reason"] for c in prepared["cameras"]}
+    assert len(reasons) == total and [r is None for r in reasons.values()] == [i < present for i in range(total)]
+    if present < total:
+        assert reasons[f"cam{total - 1}"] == "copying failed: no card"
+
+
+def test_a_camera_that_arrives_during_the_analysis_is_taken_along_afterwards(rig):
+    db, target, requested, bundle = rig
+
+    async def go():
+        calls = []
+
+        async def worker(c, p, f, cancel, progress):
+            calls.append(len(p["sources"]))
+            if len(calls) == 1:
+                with sqlite3.connect(db) as conn:
+                    conn.execute("UPDATE capture_videos SET shot_id='capture'")
+                job.enqueue(c, requested)
+            raise RuntimeError("no LEDs")
+
+        with sqlite3.connect(db) as conn:
+            conn.execute("PRAGMA foreign_keys=OFF")
+            conn.execute("UPDATE capture_videos SET shot_id='elsewhere' WHERE id='v2'")
+        job = hook.WandIngestion(db, EventBus(), target=target, runner=worker, settling_s=0)
+        job.start()
+        job.enqueue("capture", requested)
+        await job.wait()
+        assert calls[0] == 2 and calls[-1] == 3
+        await job.close()
+
+    run(go())

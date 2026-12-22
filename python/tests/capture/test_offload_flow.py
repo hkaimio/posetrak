@@ -523,8 +523,8 @@ def test_deleting_is_refused_without_a_directory_to_copy_to(make) -> None:
 
 def test_finalized_hook_runs_after_registration_and_is_nonfatal(make):
     rig=make();calls=[]
-    def callback(capture,requested,*,finalized):
-        calls.append((capture,requested,finalized))
+    def callback(capture,requested,*,missing,labels):
+        calls.append((capture,requested,missing))
         assert rig.session.execute("SELECT count(*) FROM capture_videos WHERE shot_id=?",(capture,)).fetchone()[0]==2
         raise RuntimeError("optional analysis unavailable")
     rig.ctl._offloader._on_finalized=callback
@@ -533,13 +533,14 @@ def test_finalized_hook_runs_after_registration_and_is_nonfatal(make):
         assert all(p["state"]=="done" for p in rig.ctl.snapshot()["offload"]["cameras"].values())
         await rig.ctl.close()
     run(go())
-    assert len(calls)==1 and calls[0][2] is True
+    assert len(calls)==1 and len(calls[0][1])==2 and calls[0][2]=={}
 
 
 def test_finishing_a_copy_reports_the_whole_capture_to_the_finalized_hook(make) -> None:
     rig = make()
     calls = []
-    rig.ctl._offloader._on_finalized = lambda capture, requested, *, finalized: calls.append((set(requested), finalized))
+    rig.ctl._offloader._on_finalized = lambda capture, requested, *, missing, labels: calls.append(
+        (set(requested), {labels[c]: why for c, why in missing.items()}))
     rig.drivers[0].fail_download = "the card was ejected"
 
     async def go():
@@ -551,7 +552,7 @@ def test_finishing_a_copy_reports_the_whole_capture_to_the_finalized_hook(make) 
 
     run(go())
     cameras = {r["camera_instance_id"] for r in rig.videos_in_session()}
-    assert calls == [(cameras, False), (cameras, True)]
+    assert calls == [(cameras, {"cam0": "copying failed: cam0: the card was ejected"}), (cameras, {})]
 
 
 def test_a_camera_whose_videos_cannot_be_copied_raises_no_alert(make) -> None:

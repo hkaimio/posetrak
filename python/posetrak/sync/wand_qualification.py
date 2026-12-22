@@ -15,7 +15,8 @@ SCHEMA = "posetrak.wand-qualification.v2"
 # Timing level of a camera: fine (wand phase, within 1 ms where observed), coarse (wand code locks
 # only, within the stated tolerance of its intervals) or none (no time in the map).
 LEVELS = ("fine", "coarse", "none")
-MIN_TIMED_CAMERAS = 3
+# Two cameras can be compared with each other; which one is wrong when they disagree takes a third.
+MIN_TIMED_CAMERAS = 2
 # A domain whose rejected frames are both rare overall and never bunched is reported like a clean one
 # ("sparse_rejection"). The share keeps a handful of stray frames from labelling a camera, while staying
 # well under the 5 % the held-out p95 test already tolerates; the per-second count separates stray frames
@@ -74,7 +75,7 @@ def qualify_wand_candidate(
     the existing one-millisecond bound on each side, not a new relaxed fit gate.
 
     Each camera gets a level (``LEVELS``). A camera with no time in the map is
-    reported, not fatal: the capture is selectable when at least three cameras
+    reported, not fatal: the capture is selectable when at least two cameras
     have a time, the fine cameras form one comparison graph and share an
     observed span, and no clock in the map is contradicted. A clock the checks
     contradict blocks selection, since the map would hand its times to consumers.
@@ -124,7 +125,7 @@ def qualify_wand_candidate(
     excluded_intervals = []
     requested = sorted({v["camera_id"] for v in request["videos"]})
     if len(requested) < MIN_TIMED_CAMERAS:
-        issues.append("at_least_three_requested_cameras_required")
+        issues.append("at_least_two_requested_cameras_required")
     if len(requested) != len(request["videos"]):
         raise ValueError(
             "Observed qualification requires exactly one chapter-specific video per camera"
@@ -391,7 +392,7 @@ def qualify_wand_candidate(
     # is checked by its own held-out code locks instead.
     fine_cameras = [c for c in requested if levels.get(c) == "fine"]
     if sum(levels.get(c, "none") != "none" for c in requested) < MIN_TIMED_CAMERAS:
-        issues.append("fewer_than_three_timed_cameras")
+        issues.append("fewer_than_two_timed_cameras")
     pairs, connected = _comparison_graph(fine_cameras, samples)
     refit_pairs = None
     refit_connected = None

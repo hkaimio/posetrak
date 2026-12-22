@@ -102,7 +102,9 @@ class CaptureOffloader:
     registrar:
         Replaces :func:`pipeline.capture.register.register_video`, for simulated cameras.
     on_finalized:
-        ``(capture id, camera instance id -> mode id, finalized=)`` after a copy has ended.
+        ``(capture id, camera instance id -> mode id, missing=, labels=)`` after a copy has ended:
+        every camera that recorded the capture, why the video of some did not arrive (camera
+        instance id -> reason), and the cameras' labels by instance id.
     on_copied:
         Called with the capture id after every copy, whatever its outcome, once its videos are
         registered.
@@ -305,24 +307,33 @@ class CaptureOffloader:
             self._publish()
 
     def _finalized(self, capture_id: str, root: Path, targets: list[OffloadTarget]) -> None:
-        """Tell the listener that a copy of *capture_id* has ended, and whether all of it is there.
+        """Tell the listener that a copy of *capture_id* has ended, and which cameras' videos did not arrive.
 
         A copy that finishes an earlier one covers only some cameras, so the cameras of the
-        capture come from its manifest as well as from *targets*.
+        capture come from its start events and its manifest as well as from *targets*.
         """
-        requested = {e.camera_instance_id: e.mode_id for e in manifest.load(root).values()}
+        entries = manifest.load(root)
+        requested = {
+            r[0]: r[1] for r in self._session.execute(
+                "SELECT camera_instance_id, camera_mode_id FROM capture_events "
+                "WHERE capture_id = ? AND start_cmd_ts IS NOT NULL", (capture_id,))
+        }
+        requested.update({e.camera_instance_id: e.mode_id for e in entries.values()})
         requested.update({t.camera_instance_id: t.mode_id for t in targets})
-        self.refresh_incomplete()
-        finalized = (
-            bool(targets)
-            and all(c.capture_id != capture_id for c in self._incomplete)
-            and all(
-                p.state == "done" and p.videos and all(v["status"] == "ok" for v in p.videos)
-                for p in self._progress.values()
-            )
-        )
+        labels = {e.camera_instance_id: label for label, e in entries.items()}
+        labels.update({t.camera_instance_id: t.label for t in targets})
+        missing = {}
+        for t in targets:
+            p = self._progress[t.label]
+            refused = [v for v in p.videos if v["status"] == "not_registered"]
+            if p.error:
+                missing[t.camera_instance_id] = p.error if p.state == "skipped" else f"copying failed: {p.error}"
+            elif refused:
+                missing[t.camera_instance_id] = f"copied, not added: {refused[0]['notes']}"
+            elif not p.videos:
+                missing[t.camera_instance_id] = "the camera has no new video"
         try:
-            self._on_finalized(capture_id, requested, finalized=finalized)
+            self._on_finalized(capture_id, requested, missing=missing, labels=labels)
         except Exception:
             logger.exception("Optional wand ingestion enqueue failed")
 

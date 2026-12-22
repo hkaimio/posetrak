@@ -221,3 +221,37 @@ def test_a_camera_whose_model_the_registry_already_has_comes_with_it(rig: Rig, t
     assert ws.execute("SELECT COUNT(*) FROM camera_models").fetchone() == (1,)
     assert ws.execute("PRAGMA foreign_key_check").fetchall() == []
     ws.close()
+
+
+def test_a_folder_with_a_video_missing_imports_the_rest_and_takes_the_video_later(rig: Rig, tmp_path) -> None:
+    folder = _laptop_capture(rig)
+    video = next((folder / "cam1").rglob("*.MP4"))
+    away = tmp_path / "left-behind.MP4"
+    video.rename(away)
+    session_path, registry_path = _workstation(tmp_path)
+
+    result = _import(session_path, registry_path, folder)
+    assert result.exit_code == 0, result.output
+    assert f"WARNING: cam1: {video} is missing and is left out" in result.output
+    assert "videos of 1 of 2 cameras; missing: cam1" in result.output
+    ws = sqlite3.connect(session_path)
+    assert ws.execute("SELECT COUNT(*) FROM capture_videos").fetchone() == (1,)
+
+    away.rename(video)
+    result = _import(session_path, registry_path, folder)
+    assert result.exit_code == 0, result.output
+    assert "1 videos" in result.output and "missing" not in result.output
+    assert ws.execute("SELECT COUNT(*) FROM capture_videos").fetchone() == (2,)
+    ws.close()
+
+
+def test_a_camera_that_recorded_without_a_copied_video_is_named(rig: Rig, tmp_path) -> None:
+    folder = _laptop_capture(rig)
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    del manifest["cameras"]["cam1"]
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    session_path, registry_path = _workstation(tmp_path)
+    result = _import(session_path, registry_path, folder)
+    assert result.exit_code == 0, result.output
+    assert "cam1 recorded the capture, but no video of it was copied; add one with --add-video cam1=PATH" in result.output
+    assert "videos of 1 of 2 cameras; missing: cam1" in result.output

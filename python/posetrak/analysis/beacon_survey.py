@@ -669,6 +669,14 @@ DIRECTION_STEP_DEG = 5.0  # ... at least this far apart
 MIN_SPREAD_DEG = 15.0  # widest angle between two of a bank's viewing directions
 OUTLIER_PITCH = 0.5  # a sighting further than this share of the pitch is not the LED
 MIN_INLIER_SHARE = 0.5  # an LED whose sightings agree less often than this refuses its bank
+# Views further off the normal of a bank's tag do not place or judge its LEDs. From the side the row
+# looks turned against its tag: the worst LED is off by about 0.1 pitch in views up to 55 deg, 0.25 at
+# 60 to 65 and 0.4 at 70 to 75, because the image pitch shrinks and because the error in pixels grows
+# two to three times. A few such views would decide the 95th percentile of a beacon that is fine where
+# cameras stand. The angle is the tag's, as a row of LEDs has no normal of its own: a tag turned by x
+# deg against the strip's face lets in views up to 60 + x deg off that face on one side and 60 - x on
+# the other, and a large x shows as a larger LED error on the first.
+MAX_LED_VIEW_DEG = 60.0
 LED_REACH = 4.0  # LEDs are searched, and must lie, within this many tag sides of their tag
 
 
@@ -1175,7 +1183,8 @@ def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, rev
     The camera pose of every frame and the pose of every tag (and anchor) are fitted together
     to the tag corners (``solve_camera_track``), in the frame of the tag of the lowest bank
     number; the tag size fixes the scale. Each LED is then triangulated over the frames that
-    found its bank, the camera poses held fixed.
+    found its bank from at most ``MAX_LED_VIEW_DEG`` off its tag's normal, the camera poses
+    held fixed. Steeper views still pose the camera, and the report counts them (``frames_steep``).
 
     A bank is refused when its tag is not linked to the reference tag by frames that see
     both (directly or through anchors), when its LEDs agree in fewer than
@@ -1228,7 +1237,7 @@ def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, rev
     results = []
     for bank_id, tag in sorted(banks.items()):
         views = [(f, leds[bank_id]) for f, leds in enumerate(walk.leds) if bank_id in leds and f in poses]
-        result = dict(bank=bank_id, tag=tag, frames_found=len(views), frames_used=0,
+        result = dict(bank=bank_id, tag=tag, frames_found=len(views), frames_steep=0, frames_used=0,
                       spread_deg=0.0, directions=0, rms_px=math.nan, max_residual_pitch=math.nan,
                       inlier_share=math.nan, pitch_mm=[math.nan] * 3, length_mm=math.nan,
                       straightness_mm=math.nan, led_error_pitch=None, over_limit=False, refusal=None, points=None)
@@ -1237,8 +1246,14 @@ def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, rev
             result["refusal"] = (f"marker {tag} is not linked to marker {reference} by frames that see "
                                  "both; add anchor markers that link them")
             continue
+        R_tag, t_tag = track.marker_poses[str(tag)]  # the tag's axes (x right, y up, z out) and centre
+        rays = np.array([-poses[f][0].T @ poses[f][1] - t_tag for f, _ in views]).reshape(-1, 3)
+        facing = rays @ R_tag[:, 2] >= math.cos(math.radians(MAX_LED_VIEW_DEG)) * np.linalg.norm(rays, axis=1)
+        views = [view for view, ok in zip(views, facing) if ok]
+        result["frames_steep"] = int((~facing).sum())
         if len(views) < MIN_WALK_FRAMES:
-            result["refusal"] = f"LEDs found in {len(views)} frame(s), {MIN_WALK_FRAMES} needed"
+            steep = f" at most {MAX_LED_VIEW_DEG:g} deg off the marker's face" if result["frames_steep"] else ""
+            result["refusal"] = f"LEDs found in {len(views)} frame(s){steep}, {MIN_WALK_FRAMES} needed"
             continue
         frame_poses = [poses[f] for f, _ in views]
         centres = np.array([c[::-1] if bank_id in reversed_banks else c for _, c in views])
@@ -1247,7 +1262,6 @@ def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, rev
         camera_centres = np.array([-R.T @ t for R, t in frame_poses])
         spread, directions = _directions(points.mean(0), camera_centres[used])
         agreeing = inliers & used
-        t_tag = track.marker_poses[str(tag)][1]  # the tag centre
         gaps = np.linalg.norm(np.diff(points, axis=0), axis=1) * 1000
         centred = points - points.mean(0)
         axis = np.linalg.svd(centred)[2][0]
@@ -1315,6 +1329,8 @@ def render_walkaround_report(report):
                  f"{k} {v['rms']:.2f} ({v['frames']} frames)" for k, v in report["marker_rms_px"].items())]
     for b in report["banks"]:
         head = f"bank {b['bank']} (marker {b['tag']}): LEDs found in {b['frames_found']} frames"
+        if b["frames_steep"]:
+            head += f", {b['frames_steep']} left out (more than {MAX_LED_VIEW_DEG:g} deg off the marker's face)"
         if b["frames_used"]:
             head += (f", {b['frames_used']} used; spread {b['spread_deg']:.0f} deg over "
                      f"{b['directions']} directions; LED rms {b['rms_px']:.2f} px; worst "

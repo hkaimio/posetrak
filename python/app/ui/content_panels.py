@@ -15,6 +15,7 @@ from app.ui.calibration_panel import CalibrationPanel, Method
 from app.ui.timeline_nav import slid_into_extent
 from app.ui.capture_steps import Action, CaptureSteps, page_state, set_primary
 from app.ui.delete_dialog import confirm_and_delete
+from app.ui.folder_writer import FolderRow, FolderWriter
 from app.ui.timeline_nav import fmt_time
 from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.capture_status import TimingKind, capture_status, positions_status
@@ -1120,9 +1121,10 @@ class CapturePanel(QWidget):
     def __init__(self, conn: sqlite3.Connection, capture_id: str,
                  session_path: Path, parent=None, *,
                  registry_conn: sqlite3.Connection | None = None,
-                 settings: QSettings | None = None) -> None:
+                 settings: QSettings | None = None, folders: FolderWriter | None = None) -> None:
         super().__init__(parent)
         self._settings = settings
+        self._folders = folders  # writes the capture folder; None: its state is not shown
         self._conn = conn
         self._capture_id = capture_id
         self._session_path = session_path
@@ -1196,6 +1198,8 @@ class CapturePanel(QWidget):
         self._calibrations.used.connect(self._on_calibration_used)
         self._calibrations.method_requested.connect(self._open_method)
         root.addWidget(self._calibrations)
+        if self._folders is not None:
+            root.addWidget(FolderRow(self._folders, self._capture_id, self))
 
         if videos:
             from app.setup.video_hash import VideoHashRow, video_hasher

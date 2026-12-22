@@ -232,6 +232,11 @@ when neither the trial nor the capture has a default of its own.
   work on both computers. What changed on both stays as it is here and is listed; `--use-folder ID`
   takes the folder's version. A missing or damaged video no longer stops the import of such a
   folder. See [Capture folder format](capture-folder-format.md#capturedb).
+- **The capture folder is kept up to date by itself**, so it can be copied to another computer at any
+  time: the capture program writes it after a take, the application a minute after the last change and
+  before closing. A capture that takes more than about 10 seconds to write is written only on closing
+  and with **Write now**. The capture page and the phone show whether the folder is up to date.
+  A folder with work from another computer is not overwritten; import it first.
 
 ## The application
 

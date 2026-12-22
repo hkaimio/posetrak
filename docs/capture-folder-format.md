@@ -257,7 +257,8 @@ chosen for a camera, a camera skipped, and a folder or card searched; the matche
 ticked, and nothing is added before the person presses Add. A card or drive that is connected while the window
 is open is offered for searching. A file on a card is always copied. A file that seems to be of another take or
 camera is added only after a question. "Add video…" of the manual timing window does the same for any camera of
-the session or the registry.
+the session or the registry. **File > Open capture folder…** runs `capture import` for the chosen folder, or for
+every capture folder directly in it, and lists the differences so that the folder's version can be taken.
 
 ## Timing results
 

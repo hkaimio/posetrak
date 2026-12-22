@@ -258,6 +258,12 @@ class MainWindow(QMainWindow):
         save_act.triggered.connect(self._on_save)
         file_menu.addAction(save_act)
 
+        self._open_folder_act = QAction("Open &capture folder…", self)
+        self._open_folder_act.setToolTip("Bring a capture recorded on another computer into this session")
+        self._open_folder_act.setEnabled(False)
+        self._open_folder_act.triggered.connect(self._on_open_capture_folder)
+        file_menu.addAction(self._open_folder_act)
+
         file_menu.addSeparator()
 
         self._recent_menu = QMenu("Open &recent", self)
@@ -462,6 +468,7 @@ class MainWindow(QMainWindow):
         self._tree.load(conn)
         self._reload_act.setEnabled(True)
         self._new_capture_act.setEnabled(True)
+        self._open_folder_act.setEnabled(self._session_id is not None)
         self._manage_skeletons_act.setEnabled(True)
         self._session_details_act.setEnabled(self._session_id is not None)
         self._empty_label.setText(
@@ -584,6 +591,21 @@ class MainWindow(QMainWindow):
         self._show_capture(capture_id)
         if find_timing:
             self._content.widget(1).find_timing()
+
+    def _on_open_capture_folder(self) -> None:
+        from app.ui.open_capture_folder import OpenCaptureFolderDialog
+
+        name = QFileDialog.getExistingDirectory(self, "Capture folder, or a folder with several")
+        if not name:
+            return
+        registry = Path(_registry_file(self._registry_conn)) if self._registry_conn is not None else None
+        dialog = OpenCaptureFolderDialog(Path(name), self._session_path, self._session_id, registry, self)
+        dialog.exec()
+        if dialog.capture_ids:
+            self._close_content()  # what it shows may be older than the import
+            self._tree.reload()
+            self._tree.setCurrentItem(None)
+            self._tree.restore_selection(dialog.capture_ids[0])  # opens its page
 
     def _show_trial(self, trial_id: str) -> None:
         from app.ui.content_panels import TrialPanel

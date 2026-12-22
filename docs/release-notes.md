@@ -377,6 +377,8 @@ kept beside the new ones: change scripts that use them.
   skip-camera` says that none will come. In the application the capture page has a line and a window for the
   same, and *Add video…* of the manual timing window asks which camera the file is of. See
   [Missing videos](capture-folder-format.md#missing-videos).
+- **Open capture folder…** in the File menu brings a capture folder, or every one in a chosen folder, into the
+  open session, as `capture import` does.
 - `sync` and `beacon` commands no longer ask for a copy of the session: they write to the one given.
 - `trial show` works again; it failed for every trial. `extrinsics set-floor-offset` now keeps the
   new marker body in the session as well as in the registry.

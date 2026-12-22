@@ -7,13 +7,14 @@
 
 import { html, render, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "./vendor/htm-preact-standalone.js";
 import {
-  bookmarkOffset, cameraLine, capturePlan, chosenSetup, doneTopics, folderSummary, formatDuration, formatStorage, initialState,
-  lastBookmark, offloadSummary, permissions, pressBody, reduce, timingSummary, topicLabel, uuid4, videosSummary,
+  bookmarkOffset, bookmarkRows, cameraLine, capturePlan, chosenSetup, doneTopics, folderSummary, formatDuration, formatStorage,
+  initialState, offloadSummary, permissions, pressBody, readyLine, reduce, timingSummary, topicLabel, uuid4, videosSummary,
 } from "./store.js";
 
 const LEASE_REFRESH_MS = 10_000;
 const RECONNECT_MS = [500, 1000, 2000, 4000];
 const PRESS_RETRY_MS = 2000;
+const STOP_ASK_MS = 10_000; // an unanswered stop question closes and the recording goes on
 
 // -- identity ----------------------------------------------------------------
 
@@ -352,10 +353,9 @@ function TimingState({ view, onRetry }) {
         ${view.count && ` · ${view.count}`}${view.percent != null && ` · ${view.percent} %`}
         ${view.step && html`<div class="muted">${view.step}</div>`}
         ${view.percent != null && html`<div class="progress"><div style=${`width:${view.percent}%`}></div></div>`}
-        ${view.reason && html`<div class="fault-text">${view.reason}</div>`}
+        ${view.advice && html`<div class="advice">${view.advice}</div>`}
       </summary>
-      ${view.notes.map((n) => html`<div class="muted">${n}</div>`)}
-      ${view.cameras.map((c) => html`<div key=${c.camera}><strong>${c.camera}</strong> ${c.state}${c.reason && html` <span class="muted">${c.reason}</span>`}</div>`)}
+      ${view.cameras.map((c) => html`<div key=${c.camera}><strong>${c.camera}</strong> ${c.state}</div>`)}
     </details>
     ${view.can_retry && html`<button class="small" onClick=${() => onRetry(view.capture_id)}>Retry</button>`}`;
 }
@@ -406,27 +406,45 @@ function bookmarkName(state, b) {
   return topic && b.note ? `${topic} – ${b.note}` : topic || b.note || "Bookmark";
 }
 
-const bookmarkLabel = (state, b) =>
-  b.queued ? `${bookmarkName(state, b)} · waiting for the connection` : `${bookmarkName(state, b)} · ${bookmarkWhen(b, state.capture)}`;
-
 function CameraLine({ cameras }) {
   const { ok, text } = cameraLine(cameras);
   return html`<div class=${`camera-line ${ok ? "muted" : "bad"}`}>${text}</div>`;
 }
 
-// The recording screen's bookmark controls: one large button, the last bookmark with Note and Undo.
-// They sit above STOP, below the buttons of the capture's plan.
+// The recording screen's bookmark controls: one large button and the take's bookmarks, newest first,
+// in a box of fixed height so that STOP below it stays in place.
 function BookmarkBar({ state, canPress, onPress, onUndo, onNote }) {
-  const last = lastBookmark(state);
+  const rows = bookmarkRows(state);
   return html`
     <button class="bookmark" disabled=${!canPress} onClick=${onPress}>BOOKMARK</button>
-    ${last &&
-    html`
-      <div class="last-bookmark">
-        <span>${bookmarkLabel(state, last)}</span>
-        ${!last.queued && html`<button class="small" disabled=${!canPress} onClick=${() => onNote(last)}>Note</button>`}
-        <button class="small" disabled=${!canPress} onClick=${() => onUndo(last)}>Undo</button>
-      </div>`}`;
+    <div class="live-bookmarks">
+      ${!rows.length && html`<div class="muted">No bookmarks in this take yet</div>`}
+      ${rows.map(
+        (b, i) => html`
+          <div key=${b.id} class="bookmark-row">
+            <span class="when">${b.queued ? "waiting for the connection" : bookmarkWhen(b, state.capture)}</span>
+            <span class="what">${bookmarkName(state, b)}</span>
+            ${!b.queued && html`<button class="small" disabled=${!canPress} onClick=${() => onNote(b)}>Note</button>`}
+            ${i === 0 && html`<button class="small" disabled=${!canPress} onClick=${() => onUndo(b)}>Undo</button>`}
+          </div>`,
+      )}
+    </div>`;
+}
+
+// STOP is the last thing on the page and sticks to the bottom of the screen. It asks first. The question opens above the button's place, and "Keep recording" takes that place:
+// a second tap on the same spot goes on recording, and BOOKMARK stays uncovered.
+function StopControl({ asked, disabled, busy, onAsk, onKeep, onStop }) {
+  return html`
+    <div class="stop-control">
+      <button class="stop" disabled=${disabled} onClick=${onAsk}>STOP</button>
+      ${asked &&
+      html`
+        <div class="stop-ask" role="alertdialog" aria-label="Stop the recording?">
+          <strong>Stop the recording?</strong>
+          <button class="stop" disabled=${busy} onClick=${onStop}>Yes, stop</button>
+          <button class="keep" onClick=${onKeep}>KEEP RECORDING</button>
+        </div>`}
+    </div>`;
 }
 
 // While recording: one button per topic of the capture's plan. A press is a bookmark with the topic; a
@@ -546,7 +564,6 @@ function App() {
   const { state, dispatch, error, setError, refresh } = useDaemon();
   const perms = permissions(state, clientId);
   const [busy, setBusy] = useState(false);
-  const [confirming, setConfirming] = useState(false);
   const [setup, setSetup] = useState(null);
   const [overrides, setOverrides] = useState({});
   const [noteFor, setNoteFor] = useState(null);
@@ -590,13 +607,21 @@ function App() {
     });
   const start = () =>
     run(async () => {
-      setConfirming(false);
       const r = await call("POST", "/capture/start", { label: info.label, notes: info.notes });
       dispatch({ type: "report", report: { ...r, title: r.ok ? "Started" : "Start incomplete" } });
     });
+  const stopAsked = state.stopAsked && perms.canStop;
+  useEffect(() => {
+    if (!stopAsked) return undefined;
+    const timer = setTimeout(() => dispatch({ type: "keep_recording" }), STOP_ASK_MS);
+    return () => clearTimeout(timer);
+  }, [stopAsked, dispatch]);
   const stop = () =>
     run(async () => {
-      const r = await call("POST", "/capture/stop");
+      dispatch({ type: "keep_recording" }); // the question is answered
+      const r = await call("POST", "/capture/stop").catch((e) => {
+        throw e.status === undefined ? new Error("No answer from the computer: the cameras may still be recording.") : e;
+      });
       dispatch({ type: "report", report: { ...r, title: r.ok ? "Stopped" : "Stop incomplete" } });
     });
   const onAction = (what, label, value) =>
@@ -642,6 +667,7 @@ function App() {
 
   const cameras = useMemo(() => Object.values(state.cameras).sort((a, b) => a.label.localeCompare(b.label)), [state.cameras]);
   const recording = state.phase === "recording";
+  const ready = readyLine(state.cameras);
 
   return html`
     <header class="top">
@@ -657,14 +683,14 @@ function App() {
     ${elapsed != null && html`<div class="timer">${formatDuration(elapsed)}</div>`}
     ${recording && html`<${CameraLine} cameras=${state.cameras} />`}
 
+    ${perms.canStart && ready.warnings.map((w) => html`<div key=${w} class="camera-line bad">${w}</div>`)}
+
     <div class="controls">
       ${recording && html`<${PlanButtons} state=${state} canPress=${perms.mine} onPress=${pressBookmark} />`}
       ${recording && html`<${BookmarkBar} state=${state} canPress=${perms.mine} onPress=${() => pressBookmark(null)} onUndo=${undoBookmark} onNote=${setNoteFor} />`}
       ${perms.canStart
-        ? html`<button class="go" disabled=${busy} onClick=${() => setConfirming(true)}>START ${perms.enabledCount} cameras</button>`
-        : recording
-          ? html`<button class="stop" disabled=${busy || !perms.canStop} onClick=${stop}>STOP</button>`
-          : html`<button class="primary" disabled=${busy || !perms.canArm} onClick=${arm}>${state.phase === "stopped" ? "Arm for next take" : "Arm cameras"}</button>`}
+        ? html`<button class="go" disabled=${busy} onClick=${start}>START ${ready.armed} camera${ready.armed === 1 ? "" : "s"}</button>`
+        : !recording && html`<button class="primary" disabled=${busy || !perms.canArm} onClick=${arm}>${state.phase === "stopped" ? "Arm for next take" : "Arm cameras"}</button>`}
       ${perms.canStart && html`<button disabled=${busy} onClick=${arm}>Re-check cameras</button>`}
     </div>
 
@@ -706,16 +732,11 @@ function App() {
     </div>
     ${!cameras.length && html`<p class="muted">No cameras configured.</p>`}
 
-    ${noteFor && html`<${NoteSheet} bookmark=${noteFor} onSave=${saveNote} onClose=${() => setNoteFor(null)} />`}
-    ${confirming &&
-    html`
-      <div class="sheet" onClick=${() => setConfirming(false)}>
-        <div onClick=${(e) => e.stopPropagation()}>
-          <strong>Start recording on ${perms.enabledCount} cameras?</strong>
-          <button class="go" onClick=${start}>Start</button>
-          <button onClick=${() => setConfirming(false)}>Cancel</button>
-        </div>
-      </div>`}`;
+    ${recording &&
+    html`<${StopControl} asked=${stopAsked} disabled=${busy || !perms.canStop} busy=${busy}
+      onAsk=${() => dispatch({ type: "ask_stop" })} onKeep=${() => dispatch({ type: "keep_recording" })} onStop=${stop} />`}
+
+    ${noteFor && html`<${NoteSheet} bookmark=${noteFor} onSave=${saveNote} onClose=${() => setNoteFor(null)} />`}`;
 }
 
 render(html`<${App} />`, document.getElementById("app"));

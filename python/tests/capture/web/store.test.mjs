@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  bookmarkOffset, cameraLine, capturePlan, chosenSetup, doneTopics, folderSummary, formatDuration, formatStorage, initialState,
-  lastBookmark, offloadSummary, permissions, pressBody, reduce, timingSummary, topicLabel, uuid4, videosSummary,
+  bookmarkOffset, bookmarkRows, cameraLine, capturePlan, chosenSetup, doneTopics, folderSummary, formatDuration, formatStorage, initialState,
+  offloadSummary, permissions, pressBody, readyLine, reduce, timingSummary, topicLabel, uuid4, videosSummary,
 } from "../../../pipeline/capture/web/store.js";
 
 const cam = (label, extra = {}) => ({ label, state: "ready", enabled: true, ...extra });
@@ -174,9 +174,10 @@ test("bookmarks follow the recording capture and stay listed between takes", () 
 
 test("a queued press is sent with its age from the monotonic clock and shown as last", () => {
   let s = reduce(initialState(), snapshot({ phase: "recording", capture_id: "c1", bookmarks: [mark("a", 2), mark("b", 3, { deleted: 1 })] }));
-  assert.equal(lastBookmark(s).id, "a"); // an undone bookmark is not the last one
+  assert.equal(bookmarkRows(s)[0].id, "a"); // an undone bookmark is not the last one
   s = reduce(s, { type: "press", press: { id: "p1", at: 1000.4 } });
-  assert.deepEqual(lastBookmark(s), { id: "p1", at: 1000.4, queued: true });
+  assert.deepEqual(bookmarkRows(s)[0], { id: "p1", at: 1000.4, queued: true });
+  assert.deepEqual(bookmarkRows(s).map((b) => b.id), ["p1", "a"]);
   assert.deepEqual(pressBody(s.queue[0], 3500), { id: "p1", pressed_ago_ms: 2500 });
   assert.equal(pressBody(s.queue[0], 900).pressed_ago_ms, 0);
   s = reduce(s, { type: "unqueue", id: "p1" });
@@ -236,7 +237,7 @@ test("a topic is done once pressed in this capture and not undone; queued presse
   s = reduce(s, { type: "press", press: { id: "q", at: 0, topic_id: "free" } });
   assert.deepEqual([...doneTopics(s)].sort(), ["free", "katate"]);
   assert.equal(topicLabel(s, s.bookmarks.list[0]), "Katate-dori");
-  assert.equal(topicLabel(s, lastBookmark(s)), "Free");
+  assert.equal(topicLabel(s, bookmarkRows(s)[0]), "Free");
   assert.equal(topicLabel(s, s.bookmarks.list.at(-1)), null);
   // The next capture starts without a plan: no topic is done and none is shown.
   s = reduce(s, event(15, "phase", { phase: "recording", capture_id: "c2" }));
@@ -308,4 +309,61 @@ test("cameras without a video are named between copies", () => {
   assert.equal(videosSummary({ videos, busy: true }), null);
   assert.equal(videosSummary({ videos: { ...videos, cameras: cameras.slice(0, 1) } }), null);
   assert.equal(videosSummary({}), null);
+});
+
+const mine = { holder: "me", label: "Phone A", expires_in_s: 30 };
+const asking = () => reduce(reduce(initialState(), snapshot({ phase: "recording", capture_id: "c1", lease: mine, bookmarks: [] })), { type: "ask_stop" });
+
+test("the stop question opens, and is dismissed or times out with the same message", () => {
+  assert.equal(asking().stopAsked, true);
+  assert.equal(reduce(asking(), { type: "keep_recording" }).stopAsked, false);
+  const idle = reduce(reduce(initialState(), snapshot()), { type: "ask_stop" });
+  assert.equal(idle.stopAsked, false); // there is nothing to stop
+});
+
+test("bookmarks are made and listed while the stop question is open", () => {
+  let s = reduce(asking(), { type: "press", press: { id: "p", at: 1 } });
+  s = reduce(s, event(11, "bookmark", mark("a", 1)));
+  s = reduce(s, event(12, "camera", cam("a", { state: "recording" })));
+  s = reduce(s, event(13, "lease", mine)); // the lease is renewed
+  assert.equal(s.stopAsked, true);
+  assert.deepEqual(bookmarkRows(s).map((b) => b.id), ["p", "a"]);
+});
+
+test("the stop question closes when another phone takes control or stops the recording", () => {
+  assert.equal(reduce(asking(), event(11, "lease", { holder: "other", label: "Phone B", expires_in_s: 30 })).stopAsked, false);
+  assert.equal(reduce(asking(), event(11, "phase", { phase: "stopping", capture_id: "c1" })).stopAsked, false);
+});
+
+test("a lost connection leaves the stop question open until the state is known again", () => {
+  const lost = reduce(asking(), { type: "connection", connected: false });
+  assert.equal(lost.stopAsked, true);
+  assert.equal(reduce(lost, snapshot({ seq: 20, phase: "recording", capture_id: "c1", lease: mine })).stopAsked, true);
+  assert.equal(reduce(lost, snapshot({ seq: 20, phase: "stopped", capture_id: "c1", lease: mine })).stopAsked, false);
+});
+
+test("many bookmarks are all listed, newest first, without the undone ones", () => {
+  const marks = Array.from({ length: 40 }, (_, i) => mark(`m${i}`, 0, { pressed_utc: `2026-12-20T10:00:${String(i).padStart(2, "0")}.000+00:00`, deleted: i === 5 ? 1 : 0 }));
+  const s = reduce(initialState(), snapshot({ phase: "recording", capture_id: "c1", bookmarks: marks }));
+  const ids = bookmarkRows(s).map((b) => b.id);
+  assert.equal(ids.length, 39);
+  assert.deepEqual([ids[0], ids.at(-1), ids.includes("m5")], ["m39", "m0", false]);
+});
+
+test("advice is kept as the daemon sends it: a sentence, null or absent", () => {
+  let s = reduce(initialState(), snapshot({ wand_analysis: { captures: { a: { view: timed("a", 1, "Needs a look", { advice: "Survey the beacon again." }) } } } }));
+  assert.equal(timingSummary(s).last.advice, "Survey the beacon again.");
+  s = reduce(s, event(11, "wand_analysis", { capture_id: "a", view: timed("a", 1, "Ready", { advice: null }) }));
+  assert.equal(timingSummary(s).last.advice, null);
+  s = reduce(s, event(12, "wand_analysis", { capture_id: "a", view: timed("a", 1, "Ready") }));
+  assert.equal(timingSummary(s).last.advice, undefined);
+});
+
+test("before START, cameras that will not record or run short are named", () => {
+  const armed = (label, extra = {}) => cam(label, { state: "armed", ...extra });
+  assert.deepEqual(readyLine({ a: armed("a"), b: armed("b"), c: cam("c", { enabled: false }) }), { armed: 2, warnings: [] });
+  assert.deepEqual(readyLine({ a: cam("a", { state: "idle" }), b: armed("b", { battery_pct: 10 }) }), {
+    armed: 1,
+    warnings: ["1 camera will not record: a idle", "b battery 10 %"],
+  });
 });

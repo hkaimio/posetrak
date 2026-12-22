@@ -38,6 +38,8 @@ export const initialState = () => ({
   // Plans that can be chosen for a capture ({ id, name, kind, topics }), and the one the next capture gets.
   plans: [],
   nextPlanId: null,
+  // Whether the question before stopping the recording is open.
+  stopAsked: false,
   // Outcome of the last start/stop command, per camera, for the confirmation wall.
   report: null,
   // Set when events were lost and a snapshot is needed.
@@ -79,7 +81,16 @@ export function applySnapshot(state, snap) {
   };
 }
 
+// The stop question closes by itself when the recording is over or control has moved to another device.
 export function reduce(state, msg) {
+  const next = fold(state, msg);
+  const over = next.phase !== "recording" || next.lease.holder !== state.lease.holder;
+  return next.stopAsked && over ? { ...next, stopAsked: false } : next;
+}
+
+function fold(state, msg) {
+  if (msg.type === "ask_stop") return { ...state, stopAsked: true };
+  if (msg.type === "keep_recording") return { ...state, stopAsked: false };
   if (msg.type === "snapshot") return applySnapshot(state, msg);
   if (msg.type === "connection") return { ...state, connected: msg.connected };
   if (msg.type === "report") return { ...state, report: msg.report };
@@ -251,11 +262,11 @@ export function doneTopics(state) {
   return new Set([...marked, ...state.queue.filter((p) => p.topic_id)].map((b) => b.topic_id));
 }
 
-// The bookmark shown under the BOOKMARK button: the newest press still waiting to be sent, else the
-// newest bookmark not undone.
-export function lastBookmark(state) {
-  if (state.queue.length) return { ...state.queue[state.queue.length - 1], queued: true };
-  return state.bookmarks.list.filter((b) => !b.deleted).at(-1) ?? null;
+// The bookmarks shown under the BOOKMARK button, newest first: the presses still waiting to be sent,
+// then the bookmarks not undone.
+export function bookmarkRows(state) {
+  const queued = state.queue.map((p) => ({ ...p, queued: true }));
+  return [...state.bookmarks.list.filter((b) => !b.deleted), ...queued].reverse();
 }
 
 // Seconds from the start of the capture to a bookmark; null when the start is not known.
@@ -264,17 +275,37 @@ export function bookmarkOffset(bookmark, capture) {
   return (Date.parse(bookmark.pressed_utc) - Date.parse(capture.started_utc)) / 1000;
 }
 
-// One quiet sentence about the cameras while recording, naming only the cameras with a problem.
-export function cameraLine(cameras) {
-  const active = Object.values(cameras).filter((c) => c.enabled).sort((a, b) => a.label.localeCompare(b.label));
-  const problems = active.flatMap((c) => {
+const enabledCameras = (cameras) => Object.values(cameras).filter((c) => c.enabled).sort((a, b) => a.label.localeCompare(b.label));
+
+// One entry per camera that is not in the expected state or runs short of something.
+const cameraProblems = (cameras, expected) =>
+  enabledCameras(cameras).flatMap((c) => {
     const p = [];
-    if (c.state !== "recording") p.push(c.state);
+    if (c.state !== expected) p.push(c.state);
     if (c.battery_pct != null && c.battery_pct < 15) p.push(`battery ${c.battery_pct} %`);
     if (c.storage_remaining_s != null && c.storage_remaining_s < 300) p.push(`storage ${formatStorage(c.storage_remaining_s)}`);
     if (c.overheating) p.push("hot");
     return p.length ? [`${c.label} ${p.join(", ")}`] : [];
   });
+
+// What the operator should know before START: how many cameras will record, and warnings about the
+// cameras that have changed since they were armed. START leaves out a camera that is not armed; those
+// are named apart from the cameras that will record but run short of something.
+export function readyLine(cameras) {
+  const enabled = enabledCameras(cameras);
+  const armed = enabled.filter((c) => c.state === "armed");
+  const out = enabled.filter((c) => c.state !== "armed");
+  const warnings = [];
+  if (out.length) warnings.push(`${out.length} camera${out.length === 1 ? "" : "s"} will not record: ${cameraProblems(out, "armed").join(" · ")}`);
+  const short = cameraProblems(armed, "armed");
+  if (short.length) warnings.push(short.join(" · "));
+  return { armed: armed.length, warnings };
+}
+
+// One quiet sentence about the cameras while recording, naming only the cameras with a problem.
+export function cameraLine(cameras) {
+  const active = enabledCameras(cameras);
+  const problems = cameraProblems(cameras, "recording");
   return problems.length
     ? { ok: false, text: problems.join(" · ") }
     : { ok: true, text: `${active.length} camera${active.length === 1 ? "" : "s"} recording` };

@@ -2028,13 +2028,13 @@ CREATE TABLE IF NOT EXISTS sync_wand_analyses (
 );
 
 -- The selected wand timing of a capture. Written by `posetrak sync select` and the timing dialog, and by the
--- capture daemon and `posetrak capture import` for a usable result when the capture has no row, or one that
+-- capture daemon, `posetrak sync analyze` and `posetrak capture import` for a usable result when the capture has no row, or one that
 -- was not chosen by a person and covers no camera that the result lacks.
 -- Existing automatic legacy selection/readers do not consult this opt-in pointer.
 CREATE TABLE IF NOT EXISTS capture_sync_selections (
     capture_id TEXT PRIMARY KEY REFERENCES captures(id) ON DELETE CASCADE, -- owning captures.id
     sync_config_id TEXT NOT NULL REFERENCES sync_wand_analyses(sync_config_id) ON DELETE CASCADE, -- chosen qualified analysis/configuration; group admission is rechecked before writing
-    selected_by TEXT NOT NULL DEFAULT 'manual' CHECK (selected_by IN ('manual', 'daemon', 'import')) -- who chose it: 'manual' a person (here, or on the capture computer), 'daemon' the capture daemon after its analysis, 'import' `posetrak capture import` by itself. Only a 'daemon' or 'import' choice may ever be replaced automatically; rows from before the column are 'manual'
+    selected_by TEXT NOT NULL DEFAULT 'manual' CHECK (selected_by IN ('manual', 'daemon', 'import')) -- who chose it: 'manual' a person (here, or on the capture computer), 'daemon' the capture daemon or `posetrak sync analyze` by itself after its analysis, 'import' `posetrak capture import` by itself. Only a 'daemon' or 'import' choice may ever be replaced automatically; rows from before the column are 'manual'
 );
 
 -- Immutable changes to the effective synchronization configuration of a trial.

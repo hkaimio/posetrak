@@ -11,16 +11,21 @@ for ArUco tags. A stored target whose tags are seen is chosen, the one with the 
 its tags seen and then the newest; otherwise the bundled T-wand target. A beacon wins
 over the T-wand even when the wand's tags are seen too, because a beacon is surveyed
 while the wand rests in view.
+
+The capture daemon keeps a copy of its own target (``wand_request``) in the same folder. It is the one used
+when no stored target's tags are seen, so that an analysis made by hand uses the beacon the daemon uses.
 """
 
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 
 import cv2
 
 TARGET_SCHEMA = "sync-device.wand-target.v1"
 SAMPLES_PER_VIDEO = 5
+DAEMON_TARGET = "capture-daemon.json"  # the daemon's own target in the folder of a session's targets
 
 
 def targets_dir(session_path):
@@ -71,6 +76,33 @@ def store_target(session_path, target):
     return path
 
 
+def keep_daemon_target(session_path, request_path):
+    """Keep the target the capture daemon uses beside the session, or forget it.
+
+    Args:
+        session_path: The session database.
+        request_path: The daemon's ``wand_request`` file, a JSON object with the ``target``; None when it has none.
+
+    Raises:
+        OSError: If a file cannot be read or written.
+        ValueError: If the request holds no target.
+    """
+    path = targets_dir(session_path) / DAEMON_TARGET
+    if request_path is None:
+        path.unlink(missing_ok=True)
+        return
+    request = json.loads(Path(request_path).read_text(encoding="utf-8"))
+    if not isinstance(request, dict) or not isinstance(request.get("target"), dict):
+        raise ValueError(f"{request_path} holds no target")
+    path.parent.mkdir(exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(request["target"], indent=1) + "\n", encoding="utf-8")
+    # As old as the request: of two targets with the same tags the newer one is used, and a survey made after
+    # the request was written is newer whenever the daemon starts.
+    os.utime(temporary, (os.stat(request_path).st_mtime,) * 2)
+    temporary.replace(path)
+
+
 def capture_tag_ids(paths, dictionaries, samples=SAMPLES_PER_VIDEO):
     """The ArUco tag ids seen in a few frames spread over each video.
 
@@ -118,7 +150,8 @@ class TargetChoice:
 
 
 def choose_target(session_path, seen_ids):
-    """The stored target with at least two of its tags seen (all if fewer), else the bundled T-wand target.
+    """The stored target with at least two of its tags seen (all if fewer), else the capture daemon's target, else
+    the bundled T-wand target.
 
     Args:
         session_path: The session database.
@@ -129,17 +162,24 @@ def choose_target(session_path, seen_ids):
     """
     from posetrak.data.wand import TARGET_PATH
 
-    best = None
+    best = daemon = None
     for path, target in stored_targets(session_path):
+        if path.name == DAEMON_TARGET:
+            daemon = path, target
         ids = {m.get("id") for m in target.get("markers", [])}
         hits = len(ids & set(seen_ids))
         if hits >= min(2, len(ids)) and hits and (best is None or hits > best[0]):
             best = (hits, path, target, ids)
     if best is not None:
         hits, path, target, ids = best
-        return TargetChoice(path, f"stored target {target.get('id')}: {hits} of its "
+        kind = "the capture daemon's" if path.name == DAEMON_TARGET else "stored"
+        return TargetChoice(path, f"{kind} target {target.get('id')}: {hits} of its "
                                   f"{len(ids)} markers ({', '.join(map(str, sorted(ids)))}) seen")
     shown = ", ".join(map(str, sorted(seen_ids))) or "none"
+    if daemon is not None:
+        path, target = daemon
+        return TargetChoice(path, f"the capture daemon's target {target.get('id')}: no other stored target's "
+                                  f"markers seen (markers seen: {shown})")
     return TargetChoice(Path(TARGET_PATH), f"bundled T-wand target: no stored beacon target's "
                                            f"markers seen (markers seen: {shown})")
 

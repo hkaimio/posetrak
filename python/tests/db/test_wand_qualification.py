@@ -115,3 +115,42 @@ def test_overlapping_domain_spans_are_ambiguous_not_common_support():
     assert _overlapping_spans([[2.0, 6.0], [4.0, 8.0]])
     assert _overlapping_spans([[2.0, 6.0], [6.0, 8.0]])
     assert not _overlapping_spans([[2.0, 6.0], [6.1, 8.0]])
+
+
+@pytest.mark.parametrize("found,capture,camera", [
+    (dict(displaced=True, shift=1), True, False),
+    (dict(displaced=False, shift=None), False, True),
+])
+def test_a_camera_that_sees_the_beacon_but_not_its_code_says_why(tmp_path, found, capture, camera):
+    from posetrak.sync.qualification_text import advice
+    from posetrak.sync.from_wand_analysis import compile_wand_candidate
+
+    c, q, r, args = make_bundle(tmp_path)
+    v = r["videos"][-1]
+    v["status"] = v["domains"][0]["status"] = "coarse_only"
+    v["domains"][0].update(clock=None, candidate_clock=None)
+    plain = qualify_wand_candidate(compile_wand_candidate(q, r, **args, capture_id="capture"), q, r, **args)
+    assert not {"leds_not_at_survey", "camera2:code_not_read"} & set(plain["reasons"])
+    v["led_check"] = {"3": dict(found, lights=14, at_places=3, between=9, pictures=20)}
+    c = compile_wand_candidate(q, r, **args, capture_id="capture")
+    record = qualify_wand_candidate(c, q, r, **args)
+    assert ("leds_not_at_survey" in record["reasons"]) is capture
+    assert ("camera2:code_not_read" in record["reasons"]) is camera
+    assert record["status"] == plain["status"] == "partial"
+    said = advice(record["reasons"], dict(camera2="gopro 3"))
+    assert ("survey the beacon again" in said) is capture and ("gopro 3 saw the beacon" in said) is camera
+
+
+def test_a_timing_says_that_its_target_was_accepted_over_the_normal_limit(tmp_path):
+    from posetrak.sync.qualification_text import ACCEPTED_SURVEY
+    from posetrak.sync.from_wand_analysis import compile_wand_candidate
+
+    c, q, r, args = make_bundle(tmp_path)
+    plain = qualify_wand_candidate(c, q, r, **args)
+    assert "target_note" not in plain
+    q["target"]["provenance"] = r["target"]["provenance"] = f"walk; {ACCEPTED_SURVEY} 0.25: bank 1 0.27; cameras a, b"
+    r["target_sha256"] = fingerprint(r["target"])
+    r["request_sha256"] = fingerprint(q)
+    record = qualify_wand_candidate(compile_wand_candidate(q, r, **args, capture_id="capture"), q, r, **args)
+    assert record["status"] == plain["status"] and record["reasons"] == plain["reasons"]
+    assert record["target_note"] == f"{ACCEPTED_SURVEY} 0.25: bank 1 0.27."

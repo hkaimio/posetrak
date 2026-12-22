@@ -15,9 +15,11 @@ import tempfile
 import threading
 import time
 
+import av
+
 from .decoder_configuration import DecoderConfiguration, opencv_thread_budget
 from .native_source import source_hash
-from .quick_wand import QuickFrames, analyze_quick_wand_video
+from .quick_wand import NotQuick, QuickFrames, analyze_quick_wand_video, led_check
 from .video_index import PassRecorder
 from .reusable_wand import NativeWandFrames, NativeWandMarkers, analyze_reusable_wand_video, _decoder_api, decoder_identity
 
@@ -139,6 +141,14 @@ def _worker(task, event, messages):
                 analysis = analyze_reusable_wand_video(video, target, guarded, markers,
                     options=task['options'], cancelled=cancelled, progress=progress,
                     first_pass_dir=task['first_pass_dir'], clear_of=task['clear_of'])
+            if target.get('static') and analysis.result['status'] != 'fine_decoded':
+                try:
+                    reader = frames if quick else QuickFrames(
+                        task['path'], video['video_id'], video['source_sha256'], decoder_config=config,
+                        cancelled=cancelled)
+                    analysis.result['led_check'] = led_check(reader, video, target, task['options'])
+                except (NotQuick, ValueError, av.FFmpegError) as error:  # it only explains the result
+                    progress(dict(stage='led_check', video_id=video['video_id'], message=str(error)))
         if cancelled():
             raise InterruptedError('Wand worker cancelled')
         if recorder is not None:

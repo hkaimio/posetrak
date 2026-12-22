@@ -14,6 +14,7 @@ import asyncio
 from contextlib import closing, contextmanager
 import hashlib
 import json
+import logging
 import multiprocessing as mp
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ import time
 import threading
 
 from posetrak.analysis import wand_demonstrator as demo
+from posetrak.analysis.wand_targets import keep_daemon_target
 from posetrak.db.camera_timings import camera_input, register
 from posetrak.db.file_lock import FileLock
 from posetrak.db.wand_analysis import (
@@ -35,7 +37,7 @@ from posetrak.db.wand_analysis import (
     wand_qualification,
 )
 from posetrak.sync.from_analysis import fingerprint
-from posetrak.sync.qualification_text import explain, timing_words
+from posetrak.sync.qualification_text import advice, explain, timing_words
 from posetrak.sync.wand_qualification import MIN_TIMED_CAMERAS
 
 #: Automatic attempts on one set of inputs; a retry by hand starts the count again.
@@ -54,6 +56,8 @@ CANCEL_GRACE_S = 2.0
 #: Characters the longest path of an analysis may add below the root folder. Windows refuses a path
 #: over 259 characters; with the default root a session path of 130 characters still fits.
 WORK_PATH_BUDGET = 110
+
+_log = logging.getLogger(__name__)
 
 
 def default_root(database):
@@ -92,12 +96,14 @@ class NotAnalyzed(ValueError):
         reason: Why, in words, with the command or action that fixes it.
         cameras: The capture's cameras as :func:`_expected_cameras` lists them; None if not known.
         waiting: Whether it only takes more videos to arrive.
+        code: Why, as a code that :func:`~posetrak.sync.qualification_text.advice` knows; None: the cameras' own.
     """
 
-    def __init__(self, reason, cameras=None, waiting=False):
+    def __init__(self, reason, cameras=None, waiting=False, code=None):
         super().__init__(reason)
         self.cameras = cameras
         self.waiting = waiting
+        self.code = code
 
 
 def input_identity(prepared):
@@ -106,7 +112,9 @@ def input_identity(prepared):
 
 
 def _video_problem(row, video, wanted_mode, static, number):
-    """Why a camera's registered video cannot be analysed, with the fix; None when it can.
+    """Why a camera's registered video cannot be analysed: ``(code, reason with the fix)``, or None when it can.
+
+    The code is one :func:`~posetrak.sync.qualification_text.advice` knows.
 
     Args:
         row: The ``capture_videos`` row.
@@ -116,17 +124,21 @@ def _video_problem(row, video, wanted_mode, static, number):
         number: The capture's number, for the commands named.
     """
     if row["verify_status"] != "ok":
-        return (f"its capture mode is not confirmed ({row['verify_status'] or 'not checked'})"
-                + (f": {row['verify_notes']}" if row["verify_notes"] else ""))
+        return "retry", (f"its capture mode is not confirmed ({row['verify_status'] or 'not checked'})"
+                         + (f": {row['verify_notes']}" if row["verify_notes"] else ""))
     if wanted_mode and row["camera_mode_id"] != wanted_mode:
-        return "it was recorded in another mode than it was armed with"
+        return "other_mode", "it was recorded in another mode than it was armed with"
     if not row["sha256"] or not row["collected_at"] or not row["source_path"]:
-        return "its copy has no hash or no record of where it came from"
+        return "retry", "its copy has no hash or no record of where it came from"
     if row["intrinsics_calibration_id"] is None:
-        return ("no lens calibration, because its camera mode has no default lens. For this capture: posetrak "
-                f"--session DB capture set-intrinsics {number} CAMERA CALIBRATION, then retry; for coming "
-                "ones: posetrak calib default CALIBRATION")
-    return "; ".join(demo.source_problems(video, static)) or None
+        return "no_lens", (
+            "no lens calibration, because its camera mode has no default lens. For this capture: posetrak "
+            f"--session DB capture set-intrinsics {number} CAMERA CALIBRATION, then retry; for coming "
+            "ones: posetrak calib default CALIBRATION")
+    problems = demo.source_problems(video, static)
+    if not problems:
+        return None
+    return "no_readout" if demo.no_readout_text(video) in problems else "retry", "; ".join(problems)
 
 
 def _expected_cameras(conn, capture_id, requested, missing, labels, static):
@@ -142,8 +154,8 @@ def _expected_cameras(conn, capture_id, requested, missing, labels, static):
 
     Returns:
         ``(cameras, usable)``: per camera ``camera_id``, ``camera`` (its label), ``video`` (whether
-        one is registered) and ``reason`` (None: it is analysed), by label; and the ``(row,
-        WandVideo)`` of the cameras to analyse.
+        one is registered), ``reason`` (None: it is analysed) and ``code`` (the reason as a code), by
+        label; and the ``(row, WandVideo)`` of the cameras to analyse.
     """
     rows = {}
     ordered = conn.execute(
@@ -154,16 +166,18 @@ def _expected_cameras(conn, capture_id, requested, missing, labels, static):
     number = conn.execute("SELECT capture_number FROM captures WHERE id=?", (capture_id,)).fetchone()
     cameras, usable = [], []
     for cam in sorted(set(requested) | set(rows)):
-        found = rows.get(cam, [])
+        found, code = rows.get(cam, []), "retry"
         if not found:
-            reason = missing.get(cam) or "its video is not on this computer"
+            code, reason = "no_video", missing.get(cam) or "its video is not on this computer"
         elif len(found) > 1:
             reason = f"it has {len(found)} video files; a take in several files is not supported"
         else:
-            reason = _video_problem(*found[0], requested.get(cam), static, number[0] if number else "CAPTURE")
+            code, reason = _video_problem(*found[0], requested.get(cam), static,
+                                          number[0] if number else "CAPTURE") or (None, None)
         if reason is None:
             usable.append(found[0])
-        cameras.append(dict(camera_id=cam, camera=names.get(cam, cam), video=bool(found), reason=reason))
+        cameras.append(dict(camera_id=cam, camera=names.get(cam, cam), video=bool(found), reason=reason,
+                            code=code))
     return sorted(cameras, key=lambda c: c["camera"]), usable
 
 
@@ -205,7 +219,7 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25, *, mi
     if target_path is None or not Path(target_path).is_file():
         raise NotAnalyzed(
             "no beacon or wand target. Set wand_request in the [daemon] section of the capture daemon's "
-            "configuration to its measured target request, and restart the daemon")
+            "configuration to its measured target request, and restart the daemon", code="no_target")
     template = demo.read_json(target_path)
     target = template.get("target", {})
     if (
@@ -213,7 +227,7 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25, *, mi
         or not target.get("markers")
         or not target.get("banks")
     ):
-        raise NotAnalyzed("Measured target geometry/provenance is missing")
+        raise NotAnalyzed("Measured target geometry/provenance is missing", code="no_target")
     with closing(
         sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True)
     ) as conn:
@@ -225,7 +239,7 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25, *, mi
             before = (failed or {}).get(camera["camera_id"])
             if before and any(r["camera_instance_id"] == camera["camera_id"] and r["sha256"] == before["sha256"]
                               for r, _ in usable):
-                camera["reason"] = before["reason"]
+                camera.update(reason=before["reason"], code="failed")
         usable = [(r, v) for r, v in usable
                   if not any(c["camera_id"] == r["camera_instance_id"] and c["reason"] for c in cameras)]
         if only is not None:
@@ -279,7 +293,8 @@ def timing_view(record, paused=False):
     Returns:
         ``word`` (the state), ``count`` ("quick · 3 of 5 cameras", what follows it, or None),
         ``percent`` and ``step`` of a running analysis, ``reason`` (why there is no timing, or None),
-        ``notes`` (what to know of a stored one), ``cameras`` (``camera``, ``state`` and ``reason`` of each), ``can_retry``,
+        ``advice`` (one sentence on what a person can do, None when there is nothing), ``notes`` (what to
+        know of a stored one), ``cameras`` (``camera``, ``state`` and ``reason`` of each), ``can_retry``,
         ``attention`` (someone should look at it), ``active`` (it goes on by itself), and
         ``capture_id`` and ``number``.
     """
@@ -287,7 +302,11 @@ def timing_view(record, paused=False):
     cameras = record.get("cameras") or []
     total = len(cameras) or len(record.get("requested") or {})
     active = state in ("queued", "running")
-    count = percent = step = reason = None
+    count = percent = step = reason = todo = None
+    names = {c["camera_id"]: c["camera"] for c in cameras}
+    # A record written before the cameras had codes tells only whether a video is there.
+    left_out = [f"{c['camera_id']}:" + (c.get("code") or ("retry" if c["video"] else "no_video"))
+                for c in cameras if c["reason"]]
     notes = []
     rows = [dict(camera=c["camera"], state="left out" if c["reason"] else "", reason=c["reason"]) for c in cameras]
     if active and paused:
@@ -302,8 +321,10 @@ def timing_view(record, paused=False):
         levels = {c: v.get("level") for c, v in (summary.get("cameras") or {}).items()}
         timed = sum(level in ("fine", "coarse") for level in levels.values())
         total = max(total, len(levels))
-        names = {c["camera_id"]: c["camera"] for c in cameras}
-        notes = explain((summary.get("qualification") or {}).get("reasons") or [], names)
+        reasons = (summary.get("qualification") or {}).get("reasons") or []
+        notes, todo = explain(reasons, names), advice(
+            [*reasons, *left_out], names, timed=timed > 0,
+            quick=[c for c, v in (summary.get("cameras") or {}).items() if v.get("quick")])
         for row, camera in zip(rows, cameras):
             if camera["reason"] is None:
                 level = levels.get(camera["camera_id"])
@@ -313,6 +334,8 @@ def timing_view(record, paused=False):
         else:
             quick = any(v.get("quick") for v in (summary.get("cameras") or {}).values())
             word, count = timing_words(record.get("outcome"), levels, quick, total).split(" · ", 1)
+        if summary.get("target_note"):
+            notes.append(summary["target_note"])
         selected = summary.get("selected_sync_config_id")
         if summary.get("selection_error"):
             notes.append("Not selected: " + summary["selection_error"])
@@ -322,9 +345,11 @@ def timing_view(record, paused=False):
                          f"--sync-config {record.get('config_id')}")
     else:
         word, reason = "Waiting for videos" if record.get("waiting") else "Not timed", record.get("reason")
+        if not record.get("waiting"):
+            todo = advice([record["code"]] if record.get("code") else left_out or ["retry"], names)
     return dict(
         capture_id=record["capture_id"], number=record.get("number"), word=word, count=count, percent=percent,
-        step=step, reason=reason, notes=notes, cameras=rows, active=active,
+        step=step, reason=reason, advice=todo, notes=notes, cameras=rows, active=active,
         can_retry=state in ("not_analyzed", "stale") or (state == "stored" and bool(record.get("failed_cameras"))),
         attention=not active and (state != "stored" or bool(record.get("failed_cameras")) or timed < MIN_TIMED_CAMERAS
                                   or record.get("outcome") == "needs-attention"),
@@ -554,6 +579,7 @@ class WandIngestion:
         if self._task is not None:
             return
         self._closing = False
+        self._share_target()
         if self.root.exists():
             for p in self.root.glob("*.json"):
                 try:
@@ -572,6 +598,13 @@ class WandIngestion:
                 except (OSError, ValueError, KeyError):
                     continue
         self._task = asyncio.create_task(self._run())
+
+    def _share_target(self):
+        """Keep the daemon's target beside the session, where an analysis made by hand finds it."""
+        try:
+            keep_daemon_target(self.database, self.target)
+        except (OSError, ValueError) as error:  # the captures' own state tells of a bad target
+            _log.warning("The timing target is not kept beside the session: %s", error)
 
     def enqueue(self, capture, requested, *, missing=None, labels=None):
         """Analyse the cameras of a capture whose videos have arrived.
@@ -859,8 +892,11 @@ class WandIngestion:
     def _finish(self, capture, prepared, result, started, **values):
         """Record a stored result, naming the cameras that are not in it."""
         left_out = result.get("left_out", {})
-        cameras = [dict(c, reason=c["reason"] or left_out.get(c["camera_id"])) for c in prepared["cameras"]]
-        self._note_failures(capture, prepared, {c: left_out[c] for c in result.get("failed", ())})
+        failed = result.get("failed", ())
+        cameras = [c if c["reason"] or c["camera_id"] not in left_out else dict(
+            c, reason=left_out[c["camera_id"]], code="failed" if c["camera_id"] in failed else "left_out")
+            for c in prepared["cameras"]]
+        self._note_failures(capture, prepared, {c: left_out[c] for c in failed})
         self._record(
             capture,
             state="stored",
@@ -904,6 +940,7 @@ class WandIngestion:
         started = time.monotonic()
         try:
             await self._while_recording(cancel)
+            await asyncio.to_thread(self._share_target)
             prepared = await asyncio.to_thread(
                 prepare,
                 self.database,
@@ -918,7 +955,7 @@ class WandIngestion:
             identity = input_identity(prepared)
             if identity != record.get("input_sha256"):
                 record.update(attempts=0, last_error=None)
-            self._record(capture, input_sha256=identity, cameras=prepared["cameras"], waiting=False)
+            self._record(capture, input_sha256=identity, cameras=prepared["cameras"], waiting=False, code=None)
             prior = record.get("last_success")
             if not prior or prior["input_sha256"] != identity:
                 prior = await asyncio.to_thread(
@@ -937,7 +974,7 @@ class WandIngestion:
             try:
                 await asyncio.to_thread(demo._decoder_required)
             except RuntimeError as error:
-                raise NotAnalyzed(str(error)) from error
+                raise NotAnalyzed(str(error), code="no_decoder") from error
             while record["attempts"] < MAX_ATTEMPTS:
                 await self._while_recording(cancel)
                 attempt = record["attempts"] + 1
@@ -970,7 +1007,7 @@ class WandIngestion:
                     return
                 except demo.CamerasFailed as error:
                     self._note_failures(capture, prepared, {c: f"its timing failed: {e}" for c, e in error.errors.items()})
-                    raise NotAnalyzed(f"the analysis failed: {error}", prepared["cameras"]) from error
+                    raise NotAnalyzed(f"the analysis failed: {error}", prepared["cameras"], code="failed") from error
                 except (demo.StaleInputs, InterruptedError):
                     if not self._closing:
                         await self._keep_finished(capture, prepared)
@@ -989,7 +1026,7 @@ class WandIngestion:
         except demo.StaleInputs as error:
             self._record(capture, state="stale", reason=str(error))
         except NotAnalyzed as error:
-            self._record(capture, state="not_analyzed", reason=str(error), waiting=error.waiting,
+            self._record(capture, state="not_analyzed", reason=str(error), waiting=error.waiting, code=error.code,
                          cameras=error.cameras or record.get("cameras"))
         except InterruptedError as error:
             if self._closing:

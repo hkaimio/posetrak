@@ -65,8 +65,14 @@ hardware sync signal. The same video also gives camera positions (see
   **Retry** on the phone page. With two cameras a disagreement does not show which of them is wrong; a
   third camera does.
 - **Configuration states:** ready, partial, needs attention, and what each one allows.
+- **What to do about a timing:** *What to do* in the output of `sync analyze` and `sync show` is one sentence
+  on the most important problem. *The beacon's LEDs are not where its survey puts them* means that the LED strip
+  or a marker has moved on the beacon since its survey: [survey it again](#setting-up-a-static-beacon), then
+  time the capture again. When a camera sees the beacon and nothing shows why its code cannot be read, the
+  sentence names what to check: that the beacon is on and runs the timing pattern, the focus, the distance, and the strip.
 - **Selecting a configuration:** a *Ready* timing is selected by itself, after the capture computer's
-  analysis and by `posetrak capture import`, whose output says so. A newer one with more cameras takes over a
+  analysis, by `posetrak sync analyze` when the capture has no selected timing, and by `posetrak capture import`;
+  the output says so. A newer one with more cameras takes over a
   timing that was selected by itself, never one you selected: then *A newer timing is available* is shown.
   *Ready, see notes* is selected by itself only when its one note is that its two cameras could not be
   compared or that a camera has no fine timing; *Needs a look* never is. To select one yourself: `posetrak -s DB sync select --capture 40`; for
@@ -92,7 +98,8 @@ stays in one place for the whole take, each row of 14 LEDs (a *bank*) with its o
 the cameras. Its target file says `"static": true`. A beacon that is not built to a drawing is
 surveyed in each session, from the capture itself (see [Setting up a static
 beacon](#setting-up-a-static-beacon)). The survey stores the target with the session, and an
-analysis started without a target uses it when the capture shows its markers. Any other target file can
+analysis started without a target uses it when the capture shows its markers. Otherwise it uses the target of the
+capture computer (`wand_request`), which the capture daemon keeps beside the session, and without one the T-wand. Any other target file can
 be chosen as the wand target (the dialog's **Wand target** field, or `--target` of
 `posetrak sync analyze`).
 
@@ -185,7 +192,7 @@ pixel), and triangulates them. It writes the target into `session.wand-targets/`
 (for `session.db`), with a report beside it. It prints the report: per bank the cameras that found
 its LEDs, the LED reprojection rms per camera, the worst error as a share of the LED spacing, the
 spacing (pitch), length and straightness of the row, and the marker sizes the solve fits when they are
-left free, which should match the size you gave. It refuses, and writes nothing, when a bank's LEDs
+left free, which should match the size you gave. It refuses, and writes only the report, when a bank's LEDs
 are found by fewer than two cameras or reproject further than a quarter of the LED spacing in some
 camera: the decoder follows each LED within 0.35 of a spacing of where the target puts it. Survey
 only the banks the cameras see, or record another still moment.
@@ -235,7 +242,7 @@ The report gives the frames sampled, used, blurred and without markers, the corn
 and per bank: the frames that found its LEDs and those in which they agree, the angle the views
 span and how many distinct directions they come from, the LED reprojection rms, the worst error
 as a share of the LED spacing, the share of frames the least consistent LED agrees in, and the
-spacing, length and straightness of the row. A bank is refused, and nothing is written, when:
+spacing, length and straightness of the row. A bank is refused, and only the report is written, when:
 
 - *marker … is not linked to marker …*: no frame sees it together with the first bank's marker or an
   anchor that leads there. Add anchors and walk again.
@@ -246,8 +253,19 @@ spacing, length and straightness of the row. A bank is refused, and nothing is w
 - *seen from … direction(s)*: the views do not spread over at least 15°; walk further round.
 - *LEDs lie … from marker …*: the row found is too far from its marker to be its bank; check `--bank`.
 - *an LED agrees in …* or *LED reprojection error …*: the frames disagree about the LEDs:
-  something moved during the video, a wrong marker size or intrinsics, or bright reflections next to
-  the row. Check the corner fit in the report, then record again.
+  something moved during the video, a loose end of the LED strip, a wrong marker size or intrinsics, blurred
+  frames, or bright reflections next to the row. Check the corner fit in the report, then record again.
+
+**A survey slightly over the limit.** The refusal for *LED reprojection error* lists the LEDs over the limit, LED 0
+first, each with its median error and its 95th percentile (the largest one in a still survey), in LED spacings. A
+low median with a high 95th percentile means that the LED is mostly found in one place and now and then
+elsewhere. The report file of a refused survey is kept, and the message names it. When no error is over 0.30 of
+the spacing, the same command with `--accept-led-error` accepts the survey; the normal limit of 0.25 stays. On
+rendered videos, a survey wrong by 0.30 at one end of the row gave the same time as a right one to within
+0.05 ms. From 0.35, cameras close to the beacon did not read its code at all. The price of a worse survey is
+therefore a camera without timing, not a wrong time. An error of the same size and direction on *all* LEDs loses the
+code earlier, from about 0.2. The target records the acceptance with its numbers, and `sync analyze`, `sync show`
+and the notes on the phone page repeat it for every timing made with it.
 
 **Analyze.** Store the camera readouts (above) and start the analysis without a target. The command
 line prints which target it chose and why. **Create wand sync** shows the same reason above the
@@ -257,7 +275,8 @@ target's description:
 - *Looking for the markers of the session's surveyed beacon targets in the capture…* while it searches
   five frames of each video; **Start analysis** waits for it.
 - *Target chosen from the markers seen in the capture: stored target ID: 2 of its 2 markers (70, 71)
-  seen.* or *… bundled T-wand target: no stored beacon target's markers seen (markers seen: …)*.
+  seen.* or *… bundled T-wand target: no stored beacon target's markers seen (markers seen: …)*. A session that a
+  capture daemon with a target records says *the capture daemon's target ID* instead of the T-wand.
 - A target you typed or browsed to before the search ended is kept, and the line says which target
   the markers suggest.
 
@@ -265,7 +284,7 @@ A stored beacon counts as seen when at least two of its markers are seen (all of
 one marker alone may be a fixed room marker with the same id, so give beacon markers ids that no room marker
 uses. A seen beacon wins over the T-wand even when the wand's markers are seen too,
 because the wand rests in view of a surveyed beacon. Among several, the one with the most of its
-markers seen wins, then the newest. The analysis copies the target into its own record, so a stored
+markers seen wins, then the newest; the capture daemon's target is as old as its `wand_request` file. The analysis copies the target into its own record, so a stored
 timing does not depend on the file. Survey again whenever the beacon has been moved or rebuilt; cameras may move freely.
 
 ## Names of runs and timings

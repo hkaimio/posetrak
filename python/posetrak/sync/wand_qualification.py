@@ -8,6 +8,7 @@ from .values import emission_epoch
 import numpy as np
 from .from_analysis import fingerprint
 from .from_wand_analysis import coarse_clock, compile_wand_candidate
+from .qualification_text import survey_note
 from .time_map import TimeMap
 from .wand_clock_validation import validate_clock_validation
 
@@ -49,7 +50,8 @@ def selects_itself(qualification):
     if qualification.get("status") != "partial":
         return qualification.get("status") == "ready"
     levels = qualification.get("camera_levels") or {}
-    return all(code == "not_compared" or levels.get(code.split(":")[0], "fine") != "fine"
+    # A strip that has moved is of a bank that no timed camera reads.
+    return all(code in ("not_compared", "leds_not_at_survey") or levels.get(code.split(":")[0], "fine") != "fine"
                for code in qualification["reasons"])
 
 
@@ -84,6 +86,23 @@ def rejection_load(rejected_ordinals, decoded, window):
         return 0.0, 0
     last = np.searchsorted(ords, ords + window, side="left")
     return len(ords) / max(decoded, 1), int((last - np.arange(len(ords))).max())
+
+
+def _displaced_banks(videos):
+    """The banks of a static target whose LEDs are beside their surveyed places.
+
+    Args:
+        videos: The videos of a decode result; ``led_check`` of one whose code could not be read says where each
+            bank's LEDs are (:func:`posetrak.analysis.quick_wand.led_check`).
+
+    Returns:
+        Bank ids as text: those that a camera sees beside their places and none reads or sees in place, as a
+        wrong lens or a wrong pose displaces them for one camera only.
+    """
+    checks = [(bank, c) for v in videos for bank, c in v.get("led_check", {}).items()]
+    in_place = {str(c["bank"]) for v in videos for d in v["domains"] if d["clock"] for c in d["clock"]["contributors"]}
+    in_place |= {bank for bank, c in checks if c["shift"] == 0 and not c["displaced"]}
+    return {bank for bank, c in checks if c["displaced"]} - in_place
 
 
 def _overlapping_spans(spans):
@@ -151,6 +170,9 @@ def qualify_wand_candidate(
     levels = {}
     local_rejections = []
     excluded_intervals = []
+    displaced = _displaced_banks(result["videos"])
+    if displaced:
+        notes.append("leds_not_at_survey")
     requested = sorted({v["camera_id"] for v in request["videos"]})
     if len(requested) < MIN_TIMED_CAMERAS:
         issues.append("at_least_two_requested_cameras_required")
@@ -416,6 +438,8 @@ def qualify_wand_candidate(
             notes.append(f"{cam}:{level}_timing")
             if "quick" in video:
                 notes.append(f"{cam}:only_quick")
+            if video.get("led_check") and not displaced & video["led_check"].keys():
+                notes.append(f"{cam}:code_not_read")
         elif not counts["observed"]:
             issues.append(f"{cam}:no_observed_support")
         for interval in wire["intervals"]:
@@ -466,6 +490,7 @@ def qualify_wand_candidate(
     if len(epochs) != 1 or len(references) != 1:
         issues.append("incompatible_emission_epoch_or_reference")
     status = "needs-attention" if issues else "partial" if local_rejections or notes else "ready"
+    note = survey_note(request["target"])
     record = dict(
         schema=SCHEMA,
         policy="interval-tested-prediction-v3",
@@ -475,6 +500,7 @@ def qualify_wand_candidate(
         validation_evidence_id=checked["id"] if checked else None,
         candidate_id=candidate["id"],
         candidate_sha256=fingerprint(candidate),
+        **({"target_note": note} if note else {}),  # present only then, as "quick" above
         capture_id=candidate["capture_id"],
         analysis_sha256=fingerprint(result),
         sources_sha256=fingerprint(sources),

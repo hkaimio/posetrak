@@ -25,6 +25,52 @@ def _bank_option(value):
     return bank, tag
 
 
+def _store_survey(database, target_id, target, report, output):
+    """Write a survey's report and, unless it is refused, its target.
+
+    Args:
+        database: The session database.
+        target_id: The target's identity, which names the files stored with the session.
+        target: The target document; None for a refused survey.
+        report: The survey report.
+        output: The target file to write; None to store it with the session.
+
+    Raises:
+        click.ClickException: If the survey is refused, naming its report, or the target file exists.
+        ValueError: If the session has a target of that identity.
+    """
+    from posetrak.analysis.beacon_survey import MAX_ACCEPTED_PITCH, MAX_RESIDUAL_PITCH
+    from posetrak.analysis.wand_targets import store_target, targets_dir
+
+    path = output or targets_dir(database) / f"{target_id}.json"
+    if path.exists():
+        raise click.ClickException(f"{path} exists")
+    path.parent.mkdir(exist_ok=True)
+    if target is not None and output is None:
+        store_target(database, target)
+    elif target is not None:
+        output.write_text(json.dumps(target, indent=1) + "\n", encoding="utf-8")
+    report_path = path.with_suffix(".survey-report.json")
+    report_path.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    if target is not None:
+        click.echo(f"Target {target_id} written to {path}")
+        return
+    refused = [b for b in report["banks"] if b["refusal"]]
+    hint = ""
+    if all(MAX_RESIDUAL_PITCH < b["max_residual_pitch"] <= MAX_ACCEPTED_PITCH
+           and b["refusal"].startswith("LED reprojection error") for b in refused):
+        hint = (f". It is within {MAX_ACCEPTED_PITCH:g}, so the same command with --accept-led-error accepts it: a "
+                "camera may then not read the beacon, but one that does is timed as well as ever")
+    raise click.ClickException("Survey refused (bank " + ", ".join(str(b["bank"]) for b in refused)
+                               + f"); no target written. Its report: {report_path}{hint}")
+
+
+_accept_option = click.option(
+    "--accept-led-error", is_flag=True,
+    help="Accept LEDs up to 0.30 of the LED pitch off, where 0.25 is the normal limit. The target and every timing "
+         "made with it say so.")
+
+
 @beacon_group.command("calibrate")
 @session_database
 @click.option("--capture", "capture_id", required=True, help="Capture number, id or unique id prefix.")
@@ -41,16 +87,18 @@ def _bank_option(value):
 @click.option("--id", "target_id", help="The target's identity (default: beacon-<markers>-<time>).")
 @click.option("--output", type=click.Path(dir_okay=False, path_type=Path),
               help="Target file (default: stored with the session, where sync analyze finds it).")
+@_accept_option
 @click.pass_context
 @guarded
 def beacon_calibrate(ctx, database, capture_id, start, end, banks, tag_size, reversed_banks, body,
-                  target_id, output):
+                  target_id, output, accept_led_error):
     """Survey a static beacon from a moment in which a known marker body rests in view.
 
     The cameras and the beacon markers are solved from the median ArUco corners of the
     moment, and each bank's LEDs triangulated from a max-minus-min image of it. Writes
     a static target file with a report; refuses when a bank is found by fewer than two
-    cameras or its LEDs disagree by more than a quarter of the LED pitch.
+    cameras or its LEDs disagree by more than a quarter of the LED pitch. A refused survey
+    leaves only its report.
     """
     import datetime
 
@@ -58,7 +106,6 @@ def beacon_calibrate(ctx, database, capture_id, start, end, banks, tag_size, rev
     import yaml
 
     from posetrak.analysis import beacon_survey as bs
-    from posetrak.analysis.wand_targets import store_target
     from posetrak.data.wand import BODY_PATH
     from posetrak.db.db import resolve_id_prefix
     from posetrak.db.wand_analysis import list_wand_videos
@@ -96,21 +143,12 @@ def beacon_calibrate(ctx, database, capture_id, start, end, banks, tag_size, rev
                   f"markers {tag_size:g} m; LEDs triangulated from max-minus-min centres")
     target, report = bs.survey(views, markers, banks, tag_size, dictionary=dictionary,
                                reversed_banks=set(reversed_banks), target_id=target_id,
-                               provenance=provenance)
+                               provenance=provenance, accept_led_error=accept_led_error)
     click.echo(json.dumps(report) if ctx.obj.get("json_mode") else bs.render_report(report))
-    if target is None:
-        raise click.ClickException("Survey refused; no target written")
-    target["provenance"] += "; bank cameras: " + "; ".join(
-        f"{b['bank']}: {', '.join(b['cameras'])}" for b in report["banks"])
-    if output is None:
-        output = store_target(database, target)
-    else:
-        if output.exists():
-            raise click.ClickException(f"{output} exists")
-        output.write_text(json.dumps(target, indent=1) + "\n", encoding="utf-8")
-    output.with_suffix(".survey-report.json").write_text(json.dumps(report, indent=1) + "\n",
-                                                         encoding="utf-8")
-    click.echo(f"Target {target_id} written to {output}")
+    if target is not None:
+        target["provenance"] += "; bank cameras: " + "; ".join(
+            f"{b['bank']}: {', '.join(b['cameras'])}" for b in report["banks"])
+    _store_survey(database, target_id, target, report, output)
 
 
 @beacon_group.command("calibrate-video")
@@ -139,22 +177,23 @@ def beacon_calibrate(ctx, database, capture_id, start, end, banks, tag_size, rev
 @click.option("--id", "target_id", help="The target's identity (default: beacon-<markers>-<time>).")
 @click.option("--output", type=click.Path(dir_okay=False, path_type=Path),
               help="Target file (default: stored with the session, where sync analyze finds it).")
+@_accept_option
 @click.pass_context
 @guarded
 def beacon_calibrate_video(ctx, database, video, intrinsics, banks, tag_size, reversed_banks, anchor_markers,
-                      dictionary, stride, first_frame, last_frame, max_blur_px, workers, target_id, output):
+                      dictionary, stride, first_frame, last_frame, max_blur_px, workers, target_id, output,
+                      accept_led_error):
     """Survey a static beacon from one camera walked around it with all LEDs lit.
 
     The camera pose of every sharp frame and the beacon markers' poses are fitted together to the
     marker corners, in the frame of the marker of the lowest bank number; each LED is triangulated
     over the frames that found its bank. Stores the same static target with the session as
     'beacon calibrate', with a report; refuses when a bank is seen in too few frames or directions, or its LEDs
-    disagree by more than a quarter of the LED pitch.
+    disagree by more than a quarter of the LED pitch. A refused survey leaves only its report.
     """
     import datetime
 
     from posetrak.analysis import beacon_survey as bs
-    from posetrak.analysis.wand_targets import store_target
     from posetrak.calibration.video_marker_body import parse_marker_sizes
     from posetrak.cli.marker_body import _find_intrinsics
 
@@ -186,16 +225,7 @@ def beacon_calibrate_video(ctx, database, video, intrinsics, banks, tag_size, re
                   f"{banks[min(banks)]}; LEDs triangulated over the camera track")
     target, report = bs.survey_walkaround(
         walk, calibration.state.K, banks, tag_size, dictionary=dictionary, anchors=anchors,
-        reversed_banks=set(reversed_banks), target_id=target_id, provenance=provenance, log=log)
+        reversed_banks=set(reversed_banks), target_id=target_id, provenance=provenance,
+        accept_led_error=accept_led_error, log=log)
     click.echo(json.dumps(report) if ctx.obj.get("json_mode") else bs.render_walkaround_report(report))
-    if target is None:
-        raise click.ClickException("Survey refused; no target written")
-    if output is None:
-        output = store_target(database, target)
-    else:
-        if output.exists():
-            raise click.ClickException(f"{output} exists")
-        output.write_text(json.dumps(target, indent=1) + "\n", encoding="utf-8")
-    output.with_suffix(".survey-report.json").write_text(json.dumps(report, indent=1) + "\n",
-                                                         encoding="utf-8")
-    click.echo(f"Target {target_id} written to {output}")
+    _store_survey(database, target_id, target, report, output)

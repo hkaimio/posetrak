@@ -16,6 +16,7 @@ from posetrak.calibration.session_cameras import Intrinsics
 from posetrak.calibration.video_marker_body import FrameObservation
 from posetrak.cli import marker_body
 from posetrak.cli.main import main
+from posetrak.sync.qualification_text import survey_note
 from tests.analysis.test_beacon_survey import TAG, UP, _face
 
 K = np.array([[1400.0, 0, 960], [0, 1400.0, 540], [0, 0, 1]])
@@ -141,6 +142,65 @@ def test_a_reversed_bank_and_sightings_of_something_else():
     assert np.abs(points[1] - _in_tag_frame(faces[0]["leds"], reference)).max() < 0.002
     assert np.abs(points[2] - _in_tag_frame(faces[1]["leds"][::-1], reference)).max() < 0.002
     assert report["banks"][0]["frames_used"] < report["banks"][0]["frames_found"] - 8
+
+
+def _loose_end(shift, share=0.1):
+    """A walk in which the last two LEDs of bank 1 are *shift* pitches along the row in a *share* of its frames."""
+    faces = _faces()
+    walk = _walk(np.arange(0, 360, 2.0), faces, _anchors())
+    seen = [leds for leds in walk.leds if 1 in leds]
+    for leds in seen[::round(1 / share)]:
+        leds[1] = leds[1].copy()
+        leds[1][12:] += shift * (leds[1][13] - leds[1][12])
+    return walk, faces
+
+
+def test_a_loose_strip_end_is_named_and_accepted_only_when_asked_and_not_too_large():
+    walk, faces = _loose_end(0.32)
+    target, report = _survey(walk, faces)
+    assert target is None and report["banks"][1]["refusal"] is None
+    bank = report["banks"][0]
+    text = render_walkaround_report(report)
+    assert "bank 1 (marker 70)" in text and "LED 12 (median 0.0" in text and "95th percentile 0.2" in text
+    assert "LED 11" not in bank["refusal"] and "Possible causes to check" in bank["refusal"]
+    assert len(bank["led_error_pitch"]) == 14 and not bank["over_limit"]
+
+    target, report = _survey(walk, faces, accept_led_error=True)
+    assert "ACCEPTED over the normal limit" in render_walkaround_report(report)
+    assert survey_note(target).endswith("over the normal limit of 0.25 of the LED spacing: bank 1 0.28.")
+    clean, _ = _survey(_walk(np.arange(0, 360, 2.0), faces, _anchors()), faces, accept_led_error=True)
+    assert survey_note(clean) is None and clean["provenance"] == "synthetic"
+
+    walk, faces = _loose_end(0.40)
+    target, report = _survey(walk, faces, accept_led_error=True)
+    assert target is None and "more than 0.3:" in report["banks"][0]["refusal"]
+
+
+def test_a_refused_survey_keeps_its_report_and_no_target(tmp_path, monkeypatch):
+    from posetrak.analysis import beacon_survey
+    from posetrak.analysis.wand_targets import stored_targets
+
+    walk, _ = _loose_end(0.32)
+    state = CamCalibState(video_id="intr", label="intr", K=K, K_orig=K, dist=np.zeros(5), fisheye=False)
+    monkeypatch.setattr(marker_body, "_find_intrinsics",
+                        lambda obj, session, calibration: Intrinsics(state, None, None, "intr"))
+    monkeypatch.setattr(beacon_survey, "read_walkaround", lambda *args, **kwargs: walk)
+    session, video = tmp_path / "session.db", tmp_path / "walk.mp4"
+    session.write_bytes(b"")
+    video.write_bytes(b"")
+    args = ["--session", str(session), "beacon", "calibrate-video", "--video", str(video), "--intrinsics", "intr",
+            "--bank", "1=70", "--bank", "2=71", "--marker-size", str(TAG),
+            "--anchor-markers", ",".join(f"{k}:{ANCHOR}" for k in range(90, 94)), "--id", "walk-70"]
+    refused = CliRunner().invoke(main, args)
+    kept = tmp_path / "session.wand-targets" / "walk-70.survey-report.json"
+    assert refused.exit_code == 1 and "Survey refused (bank 1)" in refused.output
+    assert str(kept) in refused.output and "--accept-led-error" in refused.output
+    assert json.loads(kept.read_text(encoding="utf-8"))["banks"][0]["refusal"]
+    assert not stored_targets(session) and list(kept.parent.iterdir()) == [kept]
+
+    accepted = CliRunner().invoke(main, [*args, "--accept-led-error"])
+    assert accepted.exit_code == 0, accepted.output
+    assert ["bank 1 0.28" in survey_note(t) for _, t in stored_targets(session)] == [True]
 
 
 def test_faces_that_no_frame_links_are_refused():

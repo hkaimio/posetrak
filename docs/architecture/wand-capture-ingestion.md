@@ -24,7 +24,8 @@ IDs are not reused. The daemon builds a new capture-specific video list from reg
 explicit session intrinsics, and uses `capture:<capture ID>` as the relative emission group. The target
 must match the assembled wand: marker linkage, all four ordered 14-LED banks, strip identity/direction
 and scale provenance must be reviewed. Re-characterize after any mechanical change; a target file
-existing does not prove that it matches the current assembly. Geometry and provenance must be supplied
+existing does not prove that it matches the current assembly. The daemon keeps a copy of the target beside the
+session, as `<session>.wand-targets/capture-daemon.json`, where `posetrak sync analyze` finds it. Geometry and provenance must be supplied
 by the operator; presence of a file is not independent physical certification of its measurements.
 
 The optional compatible `sync-device` decoder must be installed as described in
@@ -153,17 +154,34 @@ state update. Unchanged successful jobs reuse the same authenticated bundle and 
 without spending retry slots or decoding again. Older configurations and any existing selection are
 preserved.
 
+## A beacon that has moved since its survey
+
+A camera that sees a static beacon but cannot read its code gets a `led_check` in its result
+(`quick_wand.led_check`). Two things are looked at, both placed by the beacon's marker alone:
+
+- **Where the lights are.** The lights of 24 single pictures along the row are compared with the 14 surveyed places. At
+  least 12 separate lights, with fewer than 11 places lit or at least 3 lights between two places, show a strip
+  that has moved sideways, by a part of an LED, or at one end.
+- **Which LED shows the code.** A strip that moved by a whole LED has a light at nearly every place again. The last
+  two LEDs of a bank show the coarse code, one the inverse of the other. In 3 seconds of all frames, the pair of
+  neighbouring places that locks tells how many LEDs the row is off, up to 3.
+
+A dark, distant or blurred beacon, or another pattern, gives neither. The capture gets the reason
+`leds_not_at_survey` when a camera sees a bank displaced and no camera reads it or sees it in place: a wrong lens
+displaces it for one camera only. Without such evidence the camera gets `code_not_read`, whose advice names both
+the picture and the strip as possible causes.
+
 ## Automatic selection
 
-A `ready` result is selected by itself: by the daemon when it has stored the result, and by
-`posetrak capture import` for a result that came with the capture folder. So is a `partial` one whose only
+A `ready` result is selected by itself: by the daemon when it has stored the result, by
+`posetrak sync analyze` when the capture has no selected timing, and by `posetrak capture import` for a result that came with the capture folder. So is a `partial` one whose only
 notes are that its two cameras could not be compared, or that a camera has no fine timing
 (`wand_qualification.selects_itself`). Both go through `select_ready_timing`, which uses the same
 revalidation and writes the same record as `posetrak sync select`. Any other `partial` and every
 `needs-attention` result waits for a person. If the revalidation refuses, the result stays stored and
 unselected; the daemon records the reason as `selection_error`, the import prints it.
 
-`capture_sync_selections.selected_by` says who chose: `daemon`, `import`, or `manual` for a person. A person's
+`capture_sync_selections.selected_by` says who chose: `daemon` (also for `sync analyze`), `import`, or `manual` for a person. A person's
 choice made on the capture computer stays `manual` after the import (`selected_by` in `capture.json`), and a
 person who selects a timing that was chosen automatically makes it theirs. Only an automatic choice is
 replaced automatically, and only by a result that has all its cameras. After a person's choice the state says
@@ -188,7 +206,9 @@ and `stale`. A stored result can be `partial` or `needs-attention`; see [Automat
 The operational record includes attempts, progress, timing and the immutable configuration ID/summary.
 
 Each record comes with a `view`: the state in the words an operator reads. `timing_view` builds it for the
-phone page and `posetrak sync show`, so that both say the same.
+phone page and `posetrak sync show`, so that both say the same. Its `advice` is one sentence on what a person can
+do, or null when there is nothing to do. The sentences are in `posetrak/sync/qualification_text.py`; reason codes stay
+in the record and in the log.
 
 | Words | State |
 |---|---|

@@ -39,7 +39,7 @@ from posetrak.db.sync_repository import POLICY, UnsupportedSyncFormat
 from posetrak.sync.from_analysis import fingerprint
 from posetrak.analysis.quick_wand import decoder_reads_quick, quick_problem
 from posetrak.analysis.reusable_wand import decoder_reads_static
-from posetrak.sync.qualification_text import timing_words
+from posetrak.sync.qualification_text import advice, timing_words
 
 
 class StaleInputs(ValueError):
@@ -354,6 +354,7 @@ def summary(session, config_id, *, timings=None, reused=False):
         common_usable_spans=q["common_usable_spans"],
         relative_reference=q["relative_reference"],
         uncertainty=q["uncertainty"],
+        target_note=q.get("target_note"),  # what to know of the target's survey, None for a survey within the limits
         timings_s=timings or {},
         not_claimed=[
             "Independent physical synchronization accuracy",
@@ -366,6 +367,23 @@ def summary(session, config_id, *, timings=None, reused=False):
     )
 
 
+def summary_advice(session, value):
+    """What a person can do about a timing (:func:`~posetrak.sync.qualification_text.advice`).
+
+    Args:
+        session: The session database.
+        value: Its :func:`summary`, or what :func:`analyze` returned.
+
+    Returns:
+        One sentence, or None when there is nothing to do.
+    """
+    cameras = value["cameras"]
+    return advice([*value["qualification"]["reasons"], *(f"{c}:left_out" for c in value.get("left_out", {}))],
+                  dict(session.execute("SELECT id,label FROM camera_instances")),
+                  timed=any(v.get("level", "fine") in ("fine", "coarse") for v in cameras.values()),
+                  quick=[c for c, v in cameras.items() if v.get("quick")])
+
+
 def render_summary(value):
     lines = [
         f"Capture {value['capture_id']}: " + timing_words(
@@ -373,7 +391,11 @@ def render_summary(value):
             any(v.get("quick") for v in value["cameras"].values()),
             len(value["cameras"]) + len(value.get("left_out", {}))),
         f"Configuration: {value['sync_config_id']} (reused={value['reused']})",
-        f"Selected: {value['selected_sync_config_id']}",
+        f"Selected: {value['selected_sync_config_id']}"
+        + (" (this timing, selected by itself)" if value.get("selected_by_itself") else ""),
+        *([f"Not selected: {value['selection_error']}"] if value.get("selection_error") else []),
+        *([value["target_note"]] if value.get("target_note") else []),
+        *([f"What to do: {value['advice']}"] if value.get("advice") else []),
         "Reference: image-derived, independently unverified. Uncertainty: unknown.",
     ]
     lines.extend("Reason: " + r for r in value["qualification"]["reasons"])

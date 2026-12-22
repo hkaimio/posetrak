@@ -241,6 +241,21 @@ def test_scene_marker_list_empty_session(cli_runner: CliRunner, session_db_path:
     assert "No scene markers" in result.output
 
 
+def test_the_session_id_is_needed_only_with_several_sessions(
+    cli_runner: CliRunner, session_with_scene_markers,
+) -> None:
+    db_path, _ = session_with_scene_markers
+    args = ["--session", str(db_path), "extrinsics", "scene-marker", "list"]
+    only = cli_runner.invoke(main, args)
+    assert only.exit_code == 0 and "tag:7" in only.output
+    conn = open_session(db_path)
+    create_mocap_session(conn, location="other")
+    conn.commit()
+    conn.close()
+    several = cli_runner.invoke(main, args)
+    assert several.exit_code == 1 and "2 mocap sessions; pass --session-id" in several.output
+
+
 def test_scene_marker_list_shows_both(
     cli_runner: CliRunner, session_with_scene_markers,
 ) -> None:

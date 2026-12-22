@@ -1127,8 +1127,8 @@ def extrinsics_group() -> None:
 
 
 @extrinsics_group.command("import")
-@click.option("--session-id", "session", required=True, metavar="UUID",
-              help="mocap_sessions.id")
+@click.option("--session-id", "session", default=None, metavar="UUID",
+              help="mocap_sessions.id; only needed when the database has more than one")
 @click.option("--calib", required=True, metavar="TOML_PATH")
 @click.option("--camera-instance", multiple=True, metavar="SPEC",
               help="cam1=<uuid> pairs or single UUID")
@@ -1139,7 +1139,7 @@ def extrinsics_group() -> None:
 @click.pass_obj
 def extrinsics_import(
     obj: dict,
-    session: str,
+    session: str | None,
     calib: str,
     camera_instance: tuple[str, ...],
     method: str,
@@ -1156,8 +1156,8 @@ def extrinsics_import(
     try:
         # Resolved first, so that a mistyped capture stores nothing.
         shot_id = _resolve(conn, "captures", shot) if shot else None
+        session_id = _session_row_id(conn, session)
         try:
-            session_id = _resolve(conn, "mocap_sessions", session)
             result = import_extrinsics(
                 conn,
                 session_id,

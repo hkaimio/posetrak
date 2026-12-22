@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 import {
   bookmarkOffset, cameraLine, capturePlan, chosenSetup, doneTopics, folderSummary, formatDuration, formatStorage, initialState,
-  lastBookmark, offloadSummary, permissions, pressBody, reduce, timingSummary, topicLabel, uuid4,
+  lastBookmark, offloadSummary, permissions, pressBody, reduce, timingSummary, topicLabel, uuid4, videosSummary,
 } from "../../../pipeline/capture/web/store.js";
 
 const cam = (label, extra = {}) => ({ label, state: "ready", enabled: true, ...extra });
@@ -298,4 +298,14 @@ test("the folder of the capture on the page is shown between takes, with others 
   folders.c = { number: 3, state: "unkept", text: "Folder is kept up to date by another session file: D:/s.db", keeper: "D:/s.db" };
   s = reduce(initialState(), snapshot({ folders }));
   assert.deepEqual([folderSummary(s).current.capture_id, folderSummary(s).current.keeper], ["c", "D:/s.db"]);
+});
+
+test("cameras without a video are named between copies", () => {
+  const cameras = [{ camera: "a", state: "video" }, { camera: "b", state: "copy_failed" }, { camera: "c", state: "skipped" }];
+  const videos = { number: 4, summary: "1 of 3 cameras, 1 skipped", cameras };
+  assert.deepEqual(videosSummary({ videos }).without.map((c) => c.camera), ["b", "c"]);
+  assert.equal(videosSummary({ videos }).summary, "1 of 3 cameras, 1 skipped");
+  assert.equal(videosSummary({ videos, busy: true }), null);
+  assert.equal(videosSummary({ videos: { ...videos, cameras: cameras.slice(0, 1) } }), null);
+  assert.equal(videosSummary({}), null);
 });

@@ -127,7 +127,10 @@ SPECIAL = frozenset({"mocap_sessions", "capture_subjects", "seg_mask_revisions",
 LEFT_OUT = frozenset({"settings", "control_endpoints", "run_progress", "frame_cache_entries"})
 
 #: Values that belong to one computer or say when a row was written: not compared.
-_LOCAL = frozenset({"session_id", "capture_number", "file_path", "verify_status", "verify_notes", "updated_at"})
+_LOCAL = frozenset({"session_id", "capture_number", "file_path", "verify_status", "verify_notes", "updated_at",
+                    "collected_at", "source_path"})
+#: ``capture_videos.verify_notes`` of a file that an import found damaged.
+DAMAGED = "the file's content is not the recorded video's (SHA-256 differs)"
 _WORDS = {
     "captures": "capture", "capture_videos": "video", "capture_events": "camera event",
     "capture_bookmarks": "bookmark", "capture_persons": "person", "capture_objects": "prop",
@@ -195,6 +198,12 @@ class Merge:
 # --- writing -----------------------------------------------------------------------------------------------
 
 
+def folder_above(path: Path) -> Path | None:
+    """The nearest folder above a file that holds a ``manifest.json``, ``capture.json`` or ``capture.db``; or None."""
+    return next((folder for folder in Path(path).parents if any(
+        (folder / name).is_file() for name in ("manifest.json", "capture.json", FILE_NAME))), None)
+
+
 def capture_folder_of(session: sqlite3.Connection, capture_id: str) -> Path | None:
     """The capture folder a capture's videos are in.
 
@@ -208,9 +217,8 @@ def capture_folder_of(session: sqlite3.Connection, capture_id: str) -> Path | No
     """
     for path, in session.execute("SELECT file_path FROM capture_videos WHERE shot_id = ? ORDER BY id",
                                  (capture_id,)):
-        for folder in Path(path).parents:
-            if any((folder / name).is_file() for name in ("manifest.json", "capture.json", FILE_NAME)):
-                return folder
+        if folder := folder_above(Path(path)):
+            return folder
     return None
 
 
@@ -873,7 +881,7 @@ class _Import:
                 self.progress(f"checking {path}")
                 self.intact[row["id"]] = verified_sha256(path, row["sha256"]) == row["sha256"]
             if not self.intact[row["id"]]:
-                status, notes = "unreadable", "the file's content is not the recorded video's (SHA-256 differs)"
+                status, notes = "unreadable", DAMAGED
                 self.merge.missing_videos.append(f"{path} is damaged or incomplete: {notes}")
             else:
                 status, notes = row["verify_status"], row["verify_notes"]

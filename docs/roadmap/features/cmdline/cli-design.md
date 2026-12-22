@@ -181,10 +181,14 @@ posetrak capture import FOLDER [--number N] [--label STR] [--add-video CAMERA=PA
     [--mode CAMERA=MODE_ID]... [--to-registry] [--dry-run]
 
 # Cameras are linked to a capture via their videos, not separately.
-# --camera-mode is required; it records which capture mode was used for this video.
-posetrak capture add-video CAPTURE_ID VIDEO_PATH \
-    --camera ID --camera-mode ID \
-    [--first-frame N] [--last-frame N]
+# The camera mode, the lens and the frame range come from the file and the registry. The file is copied into
+# the capture folder unless --in-place; one of another take or camera is refused unless --force.
+# See docs/capture-folder-format.md, "Missing videos".
+posetrak capture add-video --capture N --camera LABEL --file PATH [--mode MODE_ID] [--in-place] [--force]
+posetrak capture add-video --capture N --video [CAMERA=]PATH... [--mode CAMERA=MODE_ID]... [--in-place] [--force]
+posetrak capture missing [--capture N]                       # without --capture: every capture that lacks a video
+posetrak capture find-videos --capture N FOLDER              # proposes files, adds nothing
+posetrak capture skip-camera --capture N --camera LABEL [--undo]
 
 # Tracked objects (rigid props) of a capture. --marker-body is taken from the session,
 # else copied in from the registry. A name is unique within a capture, because

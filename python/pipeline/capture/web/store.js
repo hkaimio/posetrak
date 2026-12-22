@@ -168,6 +168,13 @@ export function offloadSummary(offload) {
   return { done, total, fraction: total > 0 ? Math.min(1, done / total) : 0, failed, cameras: cams.length };
 }
 
+// The cameras of the last copied capture that have no video, with how many have one. Null while copying, when
+// each camera shows its progress, and when nothing is missing or skipped.
+export function videosSummary(offload) {
+  const without = (offload.videos?.cameras ?? []).filter((c) => c.state !== "video");
+  return offload.busy || !without.length ? null : { number: offload.videos.number, summary: offload.videos.summary, without };
+}
+
 // The timing to show between takes: the last capture's, and the earlier captures someone should look at.
 // Null while a take is being started, recorded or stopped, and when the daemon analyses no timing.
 export function timingSummary(state) {

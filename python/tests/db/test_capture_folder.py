@@ -239,7 +239,7 @@ def test_create_writes_nothing_when_anything_is_wrong(session, tmp_path, options
 
 
 def test_add_video_adds_a_file_once_to_a_capture(session, tmp_path):
-    one, two = _video(tmp_path / "1.mp4"), _video(tmp_path / "2.mp4")
+    one, two = _video(tmp_path / "1.mp4"), _video(tmp_path / "2.mp4", frames=6)
     assert _capture(session, "create", "--video", f"cam_a={one}")[0] == 0
     assert _capture(session, "create")[0] == 0  # without videos, as in the wizard
 

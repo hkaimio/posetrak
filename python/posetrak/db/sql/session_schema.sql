@@ -311,8 +311,8 @@ CREATE TABLE IF NOT EXISTS capture_videos (
     actual_fps                REAL NOT NULL, -- frames per second the video was recorded at (119.88 for a nominal 120)
     camera_mode_id            TEXT,          -- references registry: camera_modes(id); the mode the video was recorded in; NULL if not known
     intrinsics_calibration_id TEXT,          -- references registry: intrinsics_calibrations(id); calibration used for this video; NULL if none chosen
-    collected_at              TEXT,          -- ISO 8601 UTC time the file was copied from the camera; NULL for files added by hand
-    source_path               TEXT,          -- where the file was on the camera ('100GOPRO/GX010038.MP4'); NULL if it was not copied from a camera
+    collected_at              TEXT,          -- ISO 8601 UTC time the file was copied into the capture folder, from the camera or from where a person had it; NULL for a file used where it is
+    source_path               TEXT,          -- where the file was on the camera ('100GOPRO/GX010038.MP4'), or the full path it was copied from when that is not known; NULL if it was not copied
     sha256                    TEXT,          -- SHA-256 (lowercase hex) of the file: of the bytes received from the camera, or computed from the file on disk after it was added; NULL if not computed yet
     verify_status             TEXT,          -- what the check of the file against the capture found: 'ok', 'mode_mismatch', 'mode_assumed', 'mode_unknown' or 'unreadable'; NULL if not checked
     verify_notes              TEXT           -- explanation of verify_status for a person; NULL if none
@@ -1589,6 +1589,8 @@ END;
 -- Capture-control event log: one row per camera per capture, recording when the start and stop
 -- commands were sent, executed and confirmed. Written by the capture daemon
 -- (pipeline.capture); see docs/roadmap/features/camera-control/camera-control-design.md.
+-- A row also says that a video of the camera is expected, or that a person skipped it
+-- (posetrak.db.missing_videos, which adds a row without commands for a camera that has none).
 -- All timestamps are ISO-8601 UTC on the controller's clock, which is not the cameras' clock.
 CREATE TABLE IF NOT EXISTS capture_events (
     capture_id         TEXT NOT NULL REFERENCES captures(id), -- the capture the commands belonged to
@@ -1604,8 +1606,15 @@ CREATE TABLE IF NOT EXISTS capture_events (
     notes              TEXT,  -- free text, for example the reason of a failure; NULL if none
     camera_mode_id     TEXT,  -- registry camera_modes.id the camera was armed with; NULL if it was not armed with a registry mode
     settings_json      TEXT,  -- JSON object of the settings the camera ended up with (read back), or was asked to have for a camera whose settings are set by hand; NULL if none were applied
+    skipped_at         TEXT,  -- ISO 8601 UTC time a person said that no video of this camera will come, so that it does not count as missing; NULL if not skipped. Cleared when a video of the camera is added
     PRIMARY KEY (capture_id, camera_instance_id)
 );
+CREATE TRIGGER IF NOT EXISTS trg_capture_videos_unskip
+AFTER INSERT ON capture_videos
+BEGIN
+    UPDATE capture_events SET skipped_at = NULL
+    WHERE capture_id = NEW.shot_id AND camera_instance_id = NEW.camera_instance_id AND skipped_at IS NOT NULL;
+END;
 
 -- A bookmark: a point in a capture's time with an optional note, marked while recording (a press of
 -- the web client's BOOKMARK button) or later. A hint for review and calibration, never a required

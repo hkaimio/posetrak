@@ -366,10 +366,15 @@ kept beside the new ones: change scripts that use them.
   does; `capture object add` does the same for a prop.
 - **`capture create` and `capture add-video` do what *New capture* and *Add videos* do.** Give the
   files with `--video [CAMERA=]PATH`: the camera, the camera mode, the lens and the frame range are
-  read from the file and the registry, and a file that cannot be read is refused. The options
+  read from the file and the registry, and a file that cannot be read is refused. `add-video` copies the
+  file into the capture folder, if the capture has one; `--in-place` uses it where it is. The options
   `--camera-instance`, `--file`, `--first-frame`, `--last-frame` and `--fps` are gone, and
   `--extrinsics` is now the command `extrinsics use`. `capture create` also takes `--person` and
   `--object`.
+- **Missing videos.** `capture missing` lists the cameras of a capture without a video, `capture
+  find-videos` looks for them in a folder or on a card, `capture add-video --camera LABEL --file PATH` adds
+  one and refuses a file of another take or camera (`--force` adds it all the same), and `capture
+  skip-camera` says that none will come. See [Missing videos](capture-folder-format.md#missing-videos).
 - `sync` and `beacon` commands no longer ask for a copy of the session: they write to the one given.
 - `trial show` works again; it failed for every trial. `extrinsics set-floor-offset` now keeps the
   new marker body in the session as well as in the registry.

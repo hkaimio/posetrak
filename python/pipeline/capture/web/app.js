@@ -8,7 +8,7 @@
 import { html, render, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "./vendor/htm-preact-standalone.js";
 import {
   bookmarkOffset, cameraLine, capturePlan, chosenSetup, doneTopics, folderSummary, formatDuration, formatStorage, initialState,
-  lastBookmark, offloadSummary, permissions, pressBody, reduce, timingSummary, topicLabel, uuid4,
+  lastBookmark, offloadSummary, permissions, pressBody, reduce, timingSummary, topicLabel, uuid4, videosSummary,
 } from "./store.js";
 
 const LEASE_REFRESH_MS = 10_000;
@@ -293,8 +293,14 @@ function Offload({ offload, canControl, canCopyNow, canResume, onAuto, onDeleteA
   if (!offload.available) return null;
   const cams = Object.entries(offload.cameras).sort(([a], [b]) => a.localeCompare(b));
   const summary = offloadSummary(offload);
+  const videos = videosSummary(offload);
   return html`
     <h2>Videos</h2>
+    ${videos &&
+    html`<div class="incomplete">
+      <strong>Capture ${videos.number}: ${videos.summary}</strong>
+      ${videos.without.map((c) => html`<div key=${c.camera_id} class=${c.state === "skipped" ? "muted" : "fault-text"}>${c.camera}: ${c.word}${c.reason && c.state !== "skipped" ? ` – ${c.reason}` : ""}</div>`)}
+    </div>`}
     <label class="auto-offload">
       <input type="checkbox" checked=${offload.auto} disabled=${!canControl || offload.busy} onChange=${(e) => onAuto(e.target.checked)} />
       <span>Copy the videos to this computer after stopping</span>

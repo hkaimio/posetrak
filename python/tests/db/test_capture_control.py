@@ -174,6 +174,7 @@ def test_registry_migration_v14_to_v15_adds_control_endpoints(tmp_path: Path) ->
 def test_session_migration_v55_to_v56_adds_capture_tables(tmp_path: Path) -> None:
     path = tmp_path / "session.db"
     conn = create_session(path)
+    conn.execute("DROP TRIGGER trg_capture_videos_unskip")  # it uses a later column of the table
     conn.execute("DROP TABLE capture_events")
     conn.execute("DROP TABLE control_endpoints")
     conn.execute("PRAGMA user_version = 55")

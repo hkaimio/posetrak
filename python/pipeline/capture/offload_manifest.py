@@ -34,6 +34,8 @@ class ManifestEntry:
     camera_instance_id: str
     mode_id: str | None
     files: tuple[str, ...]
+    #: size in bytes the camera announced, by camera path; a file whose size it did not say is absent
+    sizes: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -81,13 +83,15 @@ def highest_number(destination: Path) -> int:
     return max((int(m[1]) for m in map(re.compile(r"capture-(\d+)").fullmatch, names) if m), default=0)
 
 
-def record(root: Path, label: str, camera_instance_id: str, mode_id: str | None, files: list[str]) -> None:
+def record(root: Path, label: str, camera_instance_id: str, mode_id: str | None, files: list[str],
+           sizes: dict[str, int] | None = None) -> None:
     """Add the files expected from a camera to the manifest of the capture directory *root*."""
     manifest = load(root)
-    manifest[label] = ManifestEntry(camera_instance_id, mode_id, tuple(files))
+    manifest[label] = ManifestEntry(camera_instance_id, mode_id, tuple(files), sizes or {})
     root.mkdir(parents=True, exist_ok=True)
     data = {
-        name: {"camera_instance_id": e.camera_instance_id, "mode_id": e.mode_id, "files": list(e.files)}
+        name: {"camera_instance_id": e.camera_instance_id, "mode_id": e.mode_id, "files": list(e.files),
+               "sizes": e.sizes}
         for name, e in sorted(manifest.items())
     }
     path = root / MANIFEST_NAME
@@ -101,14 +105,15 @@ def load(root: Path) -> dict[str, ManifestEntry]:
     try:
         data = json.loads((root / MANIFEST_NAME).read_text(encoding="utf-8"))["cameras"]
         return {
-            label: ManifestEntry(e["camera_instance_id"], e.get("mode_id"), tuple(e["files"])) for label, e in data.items()
+            label: ManifestEntry(e["camera_instance_id"], e.get("mode_id"), tuple(e["files"]), e.get("sizes") or {})
+            for label, e in data.items()
         }
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
 
 def find_incomplete(destination: Path, session: sqlite3.Connection, session_id: str) -> list[IncompleteCapture]:
-    """The captures in *destination* that are missing files, oldest first."""
+    """The captures in *destination* that are missing files, oldest first; not those of cameras a person skipped."""
     found = []
     for root in sorted(destination.glob("capture-*")):
         try:
@@ -127,6 +132,9 @@ def find_incomplete(destination: Path, session: sqlite3.Connection, session_id: 
                 "SELECT camera_instance_id, source_path FROM capture_videos WHERE shot_id = ?", (capture_id,)
             )
         }
+        skipped = {r[0] for r in session.execute(
+            "SELECT camera_instance_id FROM capture_events WHERE capture_id = ? AND skipped_at IS NOT NULL",
+            (capture_id,))}
         cameras: dict[str, IncompleteCamera] = {}
         manifest = load(root)
         modes = {label: e.mode_id for label, e in manifest.items()}
@@ -141,6 +149,8 @@ def find_incomplete(destination: Path, session: sqlite3.Connection, session_id: 
             if camera_path not in camera.files:
                 camera.files.append(camera_path)
             camera.partial[camera_path] = part.stat().st_size
+        for label in [label for label in cameras if label in manifest and manifest[label].camera_instance_id in skipped]:
+            del cameras[label]
         if cameras:
             found.append(IncompleteCapture(capture_id, number, cameras, modes))
     return found

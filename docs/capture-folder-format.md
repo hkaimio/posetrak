@@ -199,12 +199,57 @@ also:
   has it as a calibration of the video's mode (the snapshot brings it), else the mode's default lens;
 - stores each bundle of `timing` after the videos, in the same transaction (see below).
 
-A video that `manifest.json` lists but the folder lacks is named and left out, and so is a camera that
-`capture.json` says recorded the capture but of which no video was copied; the result says "videos of 3 of
-4 cameras". A file that is there but differs from its sidecar still refuses the folder.
+A video that `manifest.json` lists but the folder lacks is named and left out; the result says "videos of 3
+of 4 cameras" and names the others (see [Missing videos](#missing-videos)). A file that is there but differs
+from its sidecar still refuses the folder.
 
 Importing the same folder again adds only what is new, such as a video that has arrived since. Without `capture.json` import works from the
 manifest alone and a camera unknown to the session and the registry is refused.
+
+## Missing videos
+
+`posetrak.db.missing_videos.capture_cameras` says how each camera of a capture stands; the commands, the
+capture daemon's page and the application show what it returns. The cameras are those the daemon told to
+record the capture (`capture_events`), those `manifest.json` lists and those with a video. A capture that was
+not made by the daemon has only the last kind, so there a video is missing only when its file is gone. A
+camera that was started by hand is not expected, but its video can be added at any time.
+
+| State | When |
+|---|---|
+| `video` | a video of the camera is there and not damaged; further files that are missing are named |
+| `copy_failed` | `manifest.json` lists a file that never arrived, or only a part of it did |
+| `missing` | nothing was copied, the file is gone or damaged, or it is there but not in the session |
+| `skipped` | a person said that no video will come (`capture_events.skipped_at`) and there is none |
+
+A skip is a change like any other: `capture.db` carries it. A video of the camera, whichever way it is added,
+ends it. The daemon does not offer to copy a skipped camera's files again.
+
+`manifest.json` holds the size of each file the camera listed under `sizes` (`{file: bytes}`), also of those
+that were not copied. A folder without it is read as before.
+
+**Finding a video.** `capture find-videos --capture N FOLDER` looks through a folder or a card and proposes
+files, the strongest evidence first. It adds nothing.
+
+| Evidence | Shown as |
+|---|---|
+| content of a video the capture has, or name and size (or hash) of a listed file | yes |
+| the camera's serial number and the length of the take | yes; "?" when several files fit |
+| the serial number, when the length of the take is not known | ? |
+| length, with or without the time of day | ? |
+| time of day | ? |
+
+The length may differ by 3 s from the time between start and stop. The time of day may differ by 5 minutes and
+any number of whole hours below 14, because a camera's clock is often in another time zone or not set. A file
+with another camera's serial number, of another length, or shorter than the listed file of its name is not
+proposed. GoPro and Insta360 cameras write their serial number into the file; phones do not. It matches only
+when the registry has the camera's serial number.
+
+**Adding a video.** `capture add-video --capture N --camera LABEL --file PATH` refuses a file that is not
+proposed for one of the reasons above, or that the capture has already, unless `--force` is given. It copies
+the file to `<camera>/<path on the camera>` under a temporary name (`.partial`), compares the SHA-256 of the
+copy with the original's, and only then gives it its name; a file that is there already is never replaced. The
+copy gets a sidecar and its place in `manifest.json`. With `--in-place` the file is used where it is, and does
+not come along when the folder is moved; a file inside another capture folder can only be copied. The file of a video the capture knows comes back under the same id.
 
 ## Timing results
 

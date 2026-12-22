@@ -593,9 +593,9 @@ def _video_files(values: tuple[str, ...]) -> list[tuple[str | None, Path]]:
 
 
 def _write_videos(obj: dict, conn: sqlite3.Connection, videos: tuple[str, ...], modes: tuple[str, ...], *,
-                  session_id: str, capture_id: str | None = None, label: str = "", number: int | None = None,
+                  session_id: str, label: str = "", number: int | None = None,
                   extra=lambda capture_id: None) -> str:
-    """Check *videos* and write them, to a new capture unless *capture_id* is given, in one transaction.
+    """Check *videos* and write them to a new capture, in one transaction.
 
     *extra* is called with the capture's id for what else belongs in the transaction. Returns that id.
     """
@@ -608,12 +608,11 @@ def _write_videos(obj: dict, conn: sqlite3.Connection, videos: tuple[str, ...], 
         ctx = DBContext(conn, session_id, registry)
         try:
             planned = plan_chosen_videos(ctx, conn, registry, _video_files(videos), dict(_pairs(modes, "--mode")),
-                                         capture_id, progress=lambda text: click.echo(text, err=True))
+                                         progress=lambda text: click.echo(text, err=True))
         except FolderProblem as exc:
             raise click.ClickException(f"Nothing was written:\n{exc}") from exc
         try:
-            capture_id, _ = register_videos(ctx, planned, label=label, capture_number=number,
-                                            capture_id=capture_id, existing=capture_id is not None)
+            capture_id, _ = register_videos(ctx, planned, label=label, capture_number=number)
             extra(capture_id)
             conn.commit()
         except (ValueError, sqlite3.Error) as exc:
@@ -700,28 +699,6 @@ def _pairs(values: tuple[str, ...], option: str) -> list[tuple[str, str]]:
     return out
 
 
-def _recording_cameras(conn: sqlite3.Connection, doc: dict | None) -> dict[str, str]:
-    """The cameras that were told to record a capture, as its ``capture.json`` says.
-
-    Args:
-        conn: The session, where the labels of cameras the document has no row of are looked up.
-        doc: The document; None when the folder has none.
-
-    Returns:
-        ``camera_instances.id`` in this session -> label.
-    """
-    from posetrak.db.db import current_id
-
-    labels = {c["id"]: c.get("label") for c in ((doc or {}).get("cameras") or {}).get("camera_instances", [])}
-    cameras = {}
-    for event in (doc or {}).get("events") or []:
-        if event.get("start_cmd_ts"):
-            camera_id = current_id(conn, "camera_instances", event["camera_instance_id"])
-            row = conn.execute("SELECT label FROM camera_instances WHERE id = ?", (camera_id,)).fetchone()
-            cameras[camera_id] = labels.get(event["camera_instance_id"]) or (row and row[0]) or camera_id
-    return cameras
-
-
 @capture_group.command("import")
 @click.argument("folder", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--session-id", "mocap_session_id", default=None, metavar="UUID",
@@ -769,7 +746,8 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
 
     A listed video that is not in FOLDER, and a camera that recorded the capture
     without a video being copied, are named and left out; the rest is imported.
-    With capture.json, importing the folder again adds a video that has arrived since.
+    With capture.json, importing the folder again adds a video that has arrived since;
+    'capture add-video' adds one from anywhere, and 'capture find-videos' looks for them.
 
     When the daemon also wrote FOLDER/capture.json, the capture and its videos
     keep their ids, name, comments, camera events, plan (unless one was chosen
@@ -792,7 +770,8 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
             --add-video ace2pro=ace2pro/VID_0001.mp4
     """
     from app.setup.db_context import DBContext
-    from posetrak.db import capture_db, capture_json
+    from posetrak.cli.capture_missing import print_missing
+    from posetrak.db import capture_db, capture_json, missing_videos
     from posetrak.db.capture_control import merge_bookmarks
     from posetrak.db.capture_plans import copy_plan
     from posetrak.db.capture_folder import (
@@ -884,18 +863,8 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                 raise FolderProblem("\n".join(differ))
         except (FolderProblem, RegistryItemsError) as exc:
             raise click.ClickException(f"{folder} was not registered:\n{exc}") from exc
-        without = {m.camera for m in missing}
-        again = ("copy it there and import the folder again" if doc is not None
-                 else "add it later with: posetrak capture add-video --capture CAPTURE --video CAMERA=PATH")
         for m in missing:
-            click.echo(f"WARNING: {m.camera}: {m.path} is missing and is left out; {again}", err=True)
-        with_video = {p.instance_id for p in planned} | {r[0] for r in conn.execute(
-            "SELECT camera_instance_id FROM capture_videos WHERE shot_id = ?", (capture_id,))}
-        for camera_id, name in _recording_cameras(conn, doc).items():
-            if camera_id not in with_video | {m.instance_id for m in missing}:
-                without.add(name)
-                click.echo(f"WARNING: {name} recorded the capture, but no video of it was copied; add one with "
-                           f"--add-video {name}=PATH", err=True)
+            click.echo(f"WARNING: {m.camera}: {m.path} is missing and is left out", err=True)
         if not existing:
             if number is None:
                 number = folder_capture_number(folder)
@@ -937,6 +906,8 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
             conn.commit()
             if to_registry:
                 registry.commit()
+            cameras = missing_videos.capture_cameras(conn, capture_id, folder=folder)
+            number, = conn.execute("SELECT capture_number FROM captures WHERE id = ?", (capture_id,)).fetchone()
         except (ValueError, sqlite3.Error) as exc:
             conn.rollback()
             raise click.ClickException(f"{folder} was not registered: {exc}") from exc
@@ -945,9 +916,11 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
         if registry is not None:
             registry.close()
     click.echo(f"capture_id: {capture_id}")
-    if without:
-        click.echo(f"videos of {len(with_video)} of {len(with_video) + len(without)} cameras; "
-                   f"missing: {', '.join(sorted(without))}")
+    if any(c.state is not missing_videos.CameraState.VIDEO or c.files for c in cameras):
+        without = [c.label for c in cameras if c.is_missing]
+        click.echo(f"videos of {missing_videos.summary(cameras)}"
+                   + (f"; missing: {', '.join(without)}" if without else ""))
+        print_missing(cameras, number)
     if doc is not None:
         click.echo(f"{'Already in the session; ' if existing and not (merge and merge.new) else ''}{len(planned)} videos, {events} camera "
                    f"events and {marks[0]} bookmarks added, {marks[1]} bookmarks updated from "
@@ -1035,24 +1008,6 @@ def capture_write_folder(obj: dict, capture: str, folder: Path | None) -> None:
         if registry is not None:
             registry.close()
     click.echo(f"Wrote {path} ({path.stat().st_size / 1e6:.1f} MB)")
-
-
-@capture_group.command("add-video")
-@click.option("--capture", required=True, metavar="N", help="Capture number, id or unique id prefix")
-@_video_options
-@click.pass_obj
-def capture_add_video(obj: dict, capture: str, videos: tuple[str, ...], modes: tuple[str, ...]) -> None:
-    """Add video files to a capture, with the checks and defaults of 'capture create'."""
-    if not videos:
-        raise click.UsageError("Give at least one --video.")
-    conn = _open_session_required(obj)
-    try:
-        capture_id = _resolve(conn, "captures", capture)
-        session_id = conn.execute("SELECT session_id FROM captures WHERE id = ?", (capture_id,)).fetchone()[0]
-        _write_videos(obj, conn, videos, modes, session_id=session_id, capture_id=capture_id)
-    finally:
-        conn.close()
-    click.echo(f"capture_id: {capture_id}")
 
 
 @capture_group.command("set-intrinsics")

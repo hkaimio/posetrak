@@ -11,6 +11,9 @@ Two-level probe:
    serial number, lens info, actual capture fps (e.g. Android slow-mo), and
    firmware version.  Gracefully disabled when exiftool is not installed.
 
+Without exiftool the serial number still comes from the file where
+:func:`posetrak.db.video_origin.read_origin` knows its format (GoPro, Insta360).
+
 Insta360 cameras embed their model/serial in a non-standard MP4 atom that
 only exiftool's ``-ExtractEmbedded`` pass finds.  Large files (>4 GB atoms)
 require ``-api LargeFileSupport=1``.  Both flags are always applied.
@@ -24,6 +27,7 @@ Usage::
 
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +35,7 @@ from pathlib import Path
 import cv2
 
 from posetrak.analysis.native_video import file_view
+from posetrak.db.video_origin import read_origin
 
 
 # ---------------------------------------------------------------------------
@@ -91,6 +96,9 @@ def probe_video(path: Path) -> VideoProbeResult:
     file_view(path)  # refuses an unsupported orientation
     result = _probe_cv2(path)
     _try_enrich_with_exiftool(path, result)
+    if result.serial_number is None:
+        with contextlib.suppress(OSError):
+            result.serial_number = read_origin(path).serial_number
     return result
 
 

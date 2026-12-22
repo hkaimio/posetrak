@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -253,5 +254,92 @@ def test_a_camera_that_recorded_without_a_copied_video_is_named(rig: Rig, tmp_pa
     session_path, registry_path = _workstation(tmp_path)
     result = _import(session_path, registry_path, folder)
     assert result.exit_code == 0, result.output
-    assert "cam1 recorded the capture, but no video of it was copied; add one with --add-video cam1=PATH" in result.output
+    assert "cam1: missing, recorded" in result.output and "no video of it was copied" in result.output
     assert "videos of 1 of 2 cameras; missing: cam1" in result.output
+
+
+def _capture(session: Path, registry: Path, *args):
+    return CliRunner().invoke(main, ["--session", str(session), "--registry", str(registry), "capture", *map(str, args)])
+
+
+def _write_folder(rig: Rig) -> None:
+    session = Path(rig.session.execute("PRAGMA database_list").fetchone()[2])
+    result = _capture(session, rig.registry_path, "write-folder", "--capture", 1)
+    assert result.exit_code == 0, result.output
+
+
+def test_a_failed_copy_is_added_on_the_other_computer_and_survives_the_complete_folder(rig: Rig, tmp_path) -> None:
+    rig.drivers[1].fail_download = "the card was ejected"
+    folder = _laptop_capture(rig)
+    [camera] = [c for c in rig.ctl.snapshot()["offload"]["videos"]["cameras"] if c["state"] != "video"]
+    assert (camera["camera"], camera["state"]) == ("cam1", "copy_failed")
+    laptop_path = Path(rig.session.execute("PRAGMA database_list").fetchone()[2])
+    moved = tmp_path / "workstation" / "capture-001"
+    session_path, registry_path = _workstation(tmp_path)
+    _write_folder(rig)
+    shutil.copytree(folder, moved)
+
+    result = _import(session_path, registry_path, moved)
+    assert result.exit_code == 0 and "videos of 1 of 2 cameras; missing: cam1" in result.output, result.output
+    card = tmp_path / "card" / "GX010001.MP4"
+    card.parent.mkdir()
+    card.write_bytes(rig.drivers[1].recorded["100GOPRO/GX010001.MP4"])
+    found = _capture(session_path, registry_path, "find-videos", "--capture", 1, card.parent)
+    assert "yes cam1" in found.output, found.output
+    added = _capture(session_path, registry_path, "add-video", "--capture", 1, "--camera", "cam1", "--file", card)
+    assert added.exit_code == 0, added.output
+    ws = sqlite3.connect(session_path)
+    ids = ws.execute("SELECT id, source_path FROM capture_videos ORDER BY id").fetchall()
+    assert len(ids) == 2
+
+    # The laptop copies the video after all, and its complete folder is imported as well.
+    rig.drivers[1].fail_download = None
+
+    async def again():
+        rig.ctl.resume_offload(rig.ctl.capture_id)
+        await rig.ctl._offloader.wait()
+
+    run(again())
+    _write_folder(rig)
+    complete = tmp_path / "complete" / "capture-001"
+    shutil.copytree(folder, complete)
+    result = _import(session_path, registry_path, complete)
+    assert result.exit_code == 0 and "missing" not in result.output, result.output
+    assert ws.execute("SELECT id, source_path FROM capture_videos ORDER BY id").fetchall() == ids
+    laptop = sqlite3.connect(laptop_path)
+    assert laptop.execute("SELECT id, source_path FROM capture_videos ORDER BY id").fetchall() == ids
+    laptop.close()
+    ws.close()
+
+
+def test_a_skip_travels_with_the_folder_and_ends_with_the_video(rig: Rig, tmp_path) -> None:
+    rig.drivers[1].fail_download = "the card was ejected"
+    folder = _laptop_capture(rig)
+    laptop_path = Path(rig.session.execute("PRAGMA database_list").fetchone()[2])
+    session_path, registry_path = _workstation(tmp_path)
+    _write_folder(rig)
+    assert _import(session_path, registry_path, folder).exit_code == 0
+    skip = ("skip-camera", "--capture", 1, "--camera", "cam1")
+    assert "1 of 2 cameras, 1 skipped" in _capture(laptop_path, rig.registry_path, *skip).output
+    offloader = rig.ctl._offloader
+    offloader.refresh_incomplete()
+    assert offloader.view()["incomplete"] == [] and offloader.view()["videos"]["summary"] == "1 of 2 cameras, 1 skipped"
+
+    _write_folder(rig)
+    result = _import(session_path, registry_path, folder)
+    assert result.exit_code == 0 and "1 of 2 cameras, 1 skipped" in result.output, result.output
+    assert "missing:" not in result.output
+
+    rig.drivers[1].fail_download = None
+
+    async def copy():
+        rig.ctl.offload_now()
+        await offloader.wait()
+
+    run(copy())
+    assert offloader.view()["videos"]["summary"] == "2 of 2 cameras"
+    _write_folder(rig)
+    result = _import(session_path, registry_path, folder)
+    assert result.exit_code == 0 and "skipped" not in result.output, result.output
+    assert "Capture 1: videos of 2 of 2 cameras" in _capture(
+        session_path, registry_path, "missing", "--capture", 1).output

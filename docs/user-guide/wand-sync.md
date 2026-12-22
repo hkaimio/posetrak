@@ -65,16 +65,16 @@ hardware sync signal. The same video also gives camera positions (see
 ## Static timing targets and the camera readout
 
 Besides the hand-held wand, the LEDs can sit on a **static target**, a timing beacon: a board that
-stays in one place for the whole take, each row of 14 LEDs (a *bank*) with its own ArUco tag, facing
+stays in one place for the whole take, each row of 14 LEDs (a *bank*) with its own ArUco marker, facing
 the cameras. Its target file says `"static": true`. A beacon that is not built to a drawing is
 surveyed in each session, from the capture itself (see [Setting up a static
 beacon](#setting-up-a-static-beacon)). The survey stores the target with the session, and an
-analysis started without a target uses it when the capture shows its tags. Any other target file can
+analysis started without a target uses it when the capture shows its markers. Any other target file can
 be chosen as the wand target (the dialog's **Wand target** field, or `--target` of
 `posetrak sync analyze`).
 
 Because the target does not move, the analysis fits where its LEDs are in each camera once and
-keeps them there: a camera keeps its timing while a performer hides the tag, as long as the LEDs
+keeps them there: a camera keeps its timing while a performer hides the marker, as long as the LEDs
 stay in view, and every frame of the recording is analysed, not only a few windows. If the target
 was moved during the recording, the frames around the move are left without timing; a target that
 never stays still gets no timing. This needs a sync-device version with static-target support;
@@ -122,10 +122,10 @@ the picture height by 0.06 to 0.12 ms.
 
 **Build and place it.**
 
-- One bank per face, each bound to its own ArUco tag of the target's dictionary (`DICT_4X4_1000`).
-  Use tag ids that no other marker in the room uses, and measure the tag's printed side.
-- Put the beacon above head height, or put each tag beside or above its LEDs: a camera that loses
-  sight of the tag loses the beacon's pose, even while the LEDs stay visible.
+- One bank per face, each bound to its own ArUco marker of the target's dictionary (`DICT_4X4_1000`).
+  Use marker ids that no other marker in the room uses, and measure the marker's printed side.
+- Put the beacon above head height, or put each marker beside or above its LEDs: a camera that loses
+  sight of the marker loses the beacon's pose, even while the LEDs stay visible.
 - Keep every camera within about 55° of the normal of a face it should use. Two faces back to back
   serve cameras split between two sides of the room; a ring of cameras needs four faces, for
   example two such boards facing different ways.
@@ -138,7 +138,7 @@ cameras face the beacon.
 
 **Record a still moment.** At the start of each take, or in one take of the session, lay the
 unlit T-wand (or another marker body whose geometry Posetrak knows) where every camera sees some of
-its tags, together with the beacon, and keep it still for a second or two. Nothing else needs to be
+its markers, together with the beacon, and keep it still for a second or two. Nothing else needs to be
 still, but the less moves near the beacon, the cleaner the LED images are. The wand links the
 cameras that see different faces, and sets the scale.
 
@@ -150,18 +150,18 @@ posetrak -s session.db beacon calibrate --capture CAPTURE \
 ```
 
 - `--video-start` and `--video-end` are seconds from the start of each video file, inside the still moment.
-- `--bank BANK=TAG` once per bank: the bank's number in the beacon's firmware and the tag it is
-  bound to. LED 0 is the end of the row on the tag's left, seen face on; `--reverse BANK` for a bank
+- `--bank BANK=MARKER` once per bank: the bank's number in the beacon's firmware and the marker it is
+  bound to. LED 0 is the end of the row on the marker's left, seen face on; `--reverse BANK` for a bank
   wired the other way.
 - `--body` names another marker body file; `--id` the target's identity; `--output` writes the
   target elsewhere instead of storing it with the session.
 
-The survey solves the cameras and the tags from the median tag corners of the moment, finds each
+The survey solves the cameras and the markers from the median marker corners of the moment, finds each
 bank's LEDs in the picture of what blinked during it (the brightest minus the darkest value of each
 pixel), and triangulates them. It writes the target into `session.wand-targets/` beside the session
 (for `session.db`), with a report beside it. It prints the report: per bank the cameras that found
 its LEDs, the LED reprojection rms per camera, the worst error as a share of the LED spacing, the
-spacing (pitch), length and straightness of the row, and the tag sizes the solve fits when they are
+spacing (pitch), length and straightness of the row, and the marker sizes the solve fits when they are
 left free, which should match the size you gave. It refuses, and writes nothing, when a bank's LEDs
 are found by fewer than two cameras or reproject further than a quarter of the LED spacing in some
 camera: the decoder follows each LED within 0.35 of a spacing of where the target puts it. Survey
@@ -174,20 +174,20 @@ per face, record a separate video:
   session. Survey again if it is moved.
 - Use one camera in a mode whose intrinsics are calibrated (`posetrak calib list`), with
   stabilization and lens correction off. Lock a short shutter, 1/240 s or shorter, so that the LEDs
-  do not bloom into one line and the tags stay sharp while you move.
+  do not bloom into one line and the markers stay sharp while you move.
 - Walk slowly around the beacon at 1 to 2 m, holding the camera at the beacon's height and
-  keeping the whole face, tag and LED row, in the picture. Pass straight in front of each face and
+  keeping the whole face, marker and LED row, in the picture. Pass straight in front of each face and
   cover it from at least 40° to either side: through a diffuser the LEDs seem to move as the view
   turns, so a face seen only from the side is refused for *LED reprojection error*. A lap of 30 s or more is right, the view turning no faster than about 40° a second;
   at that pace neither motion blur nor the camera's rolling shutter shows in the result. At
   120 frames/s and the default `--stride 5` a lap gives several hundred frames, far more than the
   eight a bank needs.
-- Faces back to back are never seen together, so place two or more extra ArUco tags of the same
+- Faces back to back are never seen together, so place two or more extra ArUco markers of the same
   dictionary nearby (on the floor or a stand, still for the whole video) that the camera sees
-  together with each face's tag, and name them with `--anchor-markers`. A beacon whose faces the
+  together with each face's marker, and name them with `--anchor-markers`. A beacon whose faces the
   camera sees together needs none.
-- Each LED row must run parallel to its tag's top edge (within 15°), above or below the tag, its
-  LEDs within four tag sides of the tag's centre. Other tags may be nearer to the row than its own.
+- Each LED row must run parallel to its marker's top edge (within 15°), above or below the marker, its
+  LEDs within four marker sides of the marker's centre. Other markers may be nearer to the row than its own.
   The LEDs are found by their white cores, also inside a coloured diffuser.
 
 ```sh
@@ -196,34 +196,34 @@ posetrak -s session.db beacon calibrate-video --video walk.mp4 --intrinsics CALI
 ```
 
 - `--bank`, `--marker-size`, `--reverse`, `--id` and `--output` are as for the still survey.
-- `--anchor-markers ID[:SIZE],...`: the extra tags, with their side in metres if it differs from
+- `--anchor-markers ID[:SIZE],...`: the extra markers, with their side in metres if it differs from
   `--marker-size`.
 - `--intrinsics`: the camera's intrinsics calibration in the mode that filmed the video, from the
   session or the registry. The video must be the size it was calibrated for.
 - `--stride`, `--first-frame`, `--last-frame`: which frames are used; `--max-blur-px` skips frames
-  whose tag edges are blurred wider than that (default 4 pixels; about 3 when sharp in 4K).
+  whose marker edges are blurred wider than that (default 4 pixels; about 3 when sharp in 4K).
 - `--workers`: processes that read the video, each a part of it (default one per core, at most 8).
   A 45 s 4K walkaround takes about 2 minutes with 8.
 
-The command fits the camera position of every sharp frame and the tags' positions together, in the
-frame of the tag of the lowest bank number, and triangulates every LED over the frames that found
+The command fits the camera position of every sharp frame and the markers' positions together, in the
+frame of the marker of the lowest bank number, and triangulates every LED over the frames that found
 its bank. It stores the same kind of target as the still survey, which analyses use the same way.
-The report gives the frames sampled, used, blurred and without tags, the corner fit of each tag,
+The report gives the frames sampled, used, blurred and without markers, the corner fit of each marker,
 and per bank: the frames that found its LEDs and those in which they agree, the angle the views
 span and how many distinct directions they come from, the LED reprojection rms, the worst error
 as a share of the LED spacing, the share of frames the least consistent LED agrees in, and the
 spacing, length and straightness of the row. A bank is refused, and nothing is written, when:
 
-- *tag … is not linked to tag …*: no frame sees it together with the first bank's tag or an
+- *marker … is not linked to marker …*: no frame sees it together with the first bank's marker or an
   anchor that leads there. Add anchors and walk again.
-- *LEDs found in … frame(s)* or *LEDs agree in … frame(s)*: the row was not found beside its tag:
+- *LEDs found in … frame(s)* or *LEDs agree in … frame(s)*: the row was not found beside its marker:
   the beacon is not in all-on mode, the LEDs are clipped out of the picture, the frames are blurred
-  (walk slower, shorten the exposure), the row does not run along its tag, or the bank is bound to
-  the wrong tag.
+  (walk slower, shorten the exposure), the row does not run along its marker, or the bank is bound to
+  the wrong marker.
 - *seen from … direction(s)*: the views do not spread over at least 15°; walk further round.
-- *LEDs lie … from tag …*: the row found is too far from its tag to be its bank; check `--bank`.
+- *LEDs lie … from marker …*: the row found is too far from its marker to be its bank; check `--bank`.
 - *an LED agrees in …* or *LED reprojection error …*: the frames disagree about the LEDs:
-  something moved during the video, a wrong tag size or intrinsics, or bright reflections next to
+  something moved during the video, a wrong marker size or intrinsics, or bright reflections next to
   the row. Check the corner fit in the report, then record again.
 
 **Analyze.** Store the camera readouts (above) and start the analysis without a target. The command
@@ -231,18 +231,18 @@ line prints which target it chose and why. **Create wand sync** shows the same r
 target's description:
 
 - *Target: the bundled T-wand (the session has no surveyed beacon target).*
-- *Looking for the tags of the session's surveyed beacon targets in the capture…* while it searches
+- *Looking for the markers of the session's surveyed beacon targets in the capture…* while it searches
   five frames of each video; **Start analysis** waits for it.
-- *Target chosen from the tags seen in the capture: stored target ID: 2 of its 2 tags (70, 71)
-  seen.* or *… bundled T-wand target: no stored beacon target's tags seen (tags seen: …)*.
+- *Target chosen from the markers seen in the capture: stored target ID: 2 of its 2 markers (70, 71)
+  seen.* or *… bundled T-wand target: no stored beacon target's markers seen (markers seen: …)*.
 - A target you typed or browsed to before the search ended is kept, and the line says which target
-  the tags suggest.
+  the markers suggest.
 
-A stored beacon counts as seen when at least two of its tags are seen (all of them if it has only one):
-one tag alone may be a fixed room marker with the same id, so give beacon tags ids that no room marker
-uses. A seen beacon wins over the T-wand even when the wand's tags are seen too,
+A stored beacon counts as seen when at least two of its markers are seen (all of them if it has only one):
+one marker alone may be a fixed room marker with the same id, so give beacon markers ids that no room marker
+uses. A seen beacon wins over the T-wand even when the wand's markers are seen too,
 because the wand rests in view of a surveyed beacon. Among several, the one with the most of its
-tags seen wins, then the newest. The analysis copies the target into its own record, so a stored
+markers seen wins, then the newest. The analysis copies the target into its own record, so a stored
 timing does not depend on the file. Survey again whenever the beacon has been moved or rebuilt; cameras may move freely.
 
 ## Names of runs and timings

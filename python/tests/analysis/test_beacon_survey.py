@@ -115,7 +115,7 @@ def test_two_back_to_back_banks_are_surveyed_in_the_body_frame():
     assert all(b["max_residual_pitch"] < 0.05 and b["refusal"] is None for b in report["banks"])
     assert abs(report["banks"][0]["pitch_mm"][1] - 33.0) < 0.5
     assert abs(report["fitted_tag_sizes_m"][70] - TAG) < 0.002
-    assert "bank 2 (tag 71)" in render_report(report)
+    assert "bank 2 (marker 71)" in render_report(report)
 
 
 def test_four_banks_on_two_beacons_and_a_reversed_bank():
@@ -198,7 +198,7 @@ def test_survey_command_stores_the_target_where_analyze_finds_it(
     assert target["static"] is True and [b["marker_id"] for b in target["banks"]] == [70]
     assert np.abs(np.array(target["banks"][0]["points"]) - faces[0]["leds"]).max() < 0.002
     assert (tmp_path / "session.wand-targets" / "beacon-70.survey-report.json").is_file()
-    assert "bank 1 (tag 70)" in result.output
+    assert "bank 1 (marker 70)" in result.output
     assert CliRunner().invoke(main, args).exit_code == 1  # never overwritten
 
     monkeypatch.setattr(wand_targets, "capture_tag_ids", lambda paths, dictionaries: {51, 70})
@@ -211,7 +211,7 @@ def test_survey_command_stores_the_target_where_analyze_finds_it(
     monkeypatch.setattr(wand_demonstrator, "analyze", analyze)
     result = CliRunner().invoke(main, ["--session", session, "sync", "analyze",
                                        "--capture", "capture"])
-    assert "stored target beacon-70: 1 of its 1 tags (70) seen" in result.output
+    assert "stored target beacon-70: 1 of its 1 markers (70) seen" in result.output
     assert requests[0]["target"]["id"] == "beacon-70"
     # The flag reaches only a decoder with the static-target mode.
     assert ("static" in requests[0]["target"]) == decoder_reads_static()

@@ -138,10 +138,10 @@ def choose_target(session_path, seen_ids):
     if best is not None:
         hits, path, target, ids = best
         return TargetChoice(path, f"stored target {target.get('id')}: {hits} of its "
-                                  f"{len(ids)} tags ({', '.join(map(str, sorted(ids)))}) seen")
+                                  f"{len(ids)} markers ({', '.join(map(str, sorted(ids)))}) seen")
     shown = ", ".join(map(str, sorted(seen_ids))) or "none"
     return TargetChoice(Path(TARGET_PATH), f"bundled T-wand target: no stored beacon target's "
-                                           f"tags seen (tags seen: {shown})")
+                                           f"markers seen (markers seen: {shown})")
 
 
 def choose_for_capture(session_path, videos):

@@ -215,7 +215,7 @@ class CreateWandSyncDialog(QDialog):
             self.choice_label.setText(
                 "Target: the bundled T-wand (the session has no surveyed beacon target).")
             return
-        self.choice_label.setText("Looking for the tags of the session's surveyed beacon "
+        self.choice_label.setText("Looking for the markers of the session's surveyed beacon "
                                   "targets in the capture…")
         self._tag_search = _TagSearchJob(
             [v.path for v in self._videos], {t.get("dictionary") for _, t in stored}, self)
@@ -240,7 +240,7 @@ class CreateWandSyncDialog(QDialog):
         if self.target_edit.text().strip() == str(TARGET_PATH):  # not changed meanwhile
             self.target_edit.setText(str(choice.path))
             self._load_target()
-            self.choice_label.setText(f"Target chosen from the tags seen in the capture: "
+            self.choice_label.setText(f"Target chosen from the markers seen in the capture: "
                                       f"{choice.reason}.")
         else:
             self.choice_label.setText(f"Tags seen in the capture suggest the {choice.reason}; "

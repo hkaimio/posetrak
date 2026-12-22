@@ -398,8 +398,8 @@ def test_a_stored_beacon_whose_tags_are_seen_is_filled_in(
 
     assert searched == [(3, {"DICT_4X4_1000"})]
     assert dialog.target_edit.text() == str(path)
-    assert dialog.choice_label.text() == ("Target chosen from the tags seen in the capture: stored "
-                                          "target beacon-70: 1 of its 1 tags (70) seen.")
+    assert dialog.choice_label.text() == ("Target chosen from the markers seen in the capture: stored "
+                                          "target beacon-70: 1 of its 1 markers (70) seen.")
     assert "beacon-70" in dialog.target_label.text() and dialog.start_button.isEnabled()
     dialog.close()
 
@@ -408,7 +408,7 @@ def test_a_stored_beacon_whose_tags_are_seen_is_filled_in(
     assert not dialog.start_button.isEnabled()  # until the search has ended
     wait_until(qapp, lambda: dialog._tag_search is None)
     assert dialog.target_edit.text() == str(TARGET_PATH)
-    assert "bundled T-wand target: no stored beacon target's tags seen" in dialog.choice_label.text()
+    assert "bundled T-wand target: no stored beacon target's markers seen" in dialog.choice_label.text()
     dialog.close()
 
 

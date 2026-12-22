@@ -388,7 +388,7 @@ def survey(views, body, banks, tag_size, *, dictionary, reversed_banks=(), targe
     """
     tag_ids = set(banks.values())
     if len(tag_ids) != len(banks):
-        raise SurveyRefused("Each bank needs its own tag")
+        raise SurveyRefused("Each bank needs its own marker")
     poses, tag_corners, _, rms = solve_static(views, body, tag_ids, tag_size)
     _, _, free_sizes, _ = solve_static(views, body, tag_ids, tag_size, free_size=True)
     by_name = {v.camera: v for v in views}
@@ -405,7 +405,7 @@ def survey(views, body, banks, tag_size, *, dictionary, reversed_banks=(), targe
         result = BankResult(bank_id, tag, sorted(found))
         results.append(result)
         if tag not in tag_corners:
-            result.refusal = "no camera sees its tag"
+            result.refusal = "no camera sees its marker"
             continue
         if len(found) < 2:
             result.refusal = f"LEDs found by {len(found)} camera(s), 2 needed"
@@ -464,10 +464,10 @@ def render_report(report):
         lines.append(f"camera {n}: {c['frames']} frames" + ("" if c["posed"] else ", not posed"))
     lines.append("marker corner rms px: " + ", ".join(
         f"{k} {v:.2f}" for k, v in report["marker_rms_px"].items()))
-    lines.append(f"tag sizes fitted (given {report['tag_size_m'] * 100:.1f} cm): " + ", ".join(
+    lines.append(f"marker sizes fitted (given {report['tag_size_m'] * 100:.1f} cm): " + ", ".join(
         f"{k} {v * 100:.1f} cm" for k, v in report["fitted_tag_sizes_m"].items()))
     for b in report["banks"]:
-        head = f"bank {b['bank']} (tag {b['tag']}), cameras {', '.join(b['cameras']) or 'none'}: "
+        head = f"bank {b['bank']} (marker {b['tag']}), cameras {', '.join(b['cameras']) or 'none'}: "
         if b["rms_px"]:
             head += ("LED rms px " + ", ".join(f"{n} {v:.2f}" for n, v in b["rms_px"].items())
                      + f"; worst {b['max_residual_pitch']:.2f} pitch; pitch mm "
@@ -899,7 +899,7 @@ def read_walkaround(path, state, banks, marker_ids, dictionary, *, stride=5, fir
             walk.leds.append({b: _undistort_pts(c, state) for b, c in leds.items()})
             walk.blur_px.append(blur)
     log(f"{walk.sampled} frames sampled: {len(walk.frames)} used, {walk.blurred} blurred, "
-        f"{walk.without_tags} without tags")
+        f"{walk.without_tags} without markers")
     return walk
 
 
@@ -1028,7 +1028,7 @@ def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, rev
 
     tag_ids = set(banks.values())
     if len(tag_ids) != len(banks):
-        raise SurveyRefused("Each bank needs its own tag")
+        raise SurveyRefused("Each bank needs its own marker")
     anchors = {str(k): v for k, v in (anchors or {}).items() if int(k) not in tag_ids}
     sizes = {**anchors, **{str(k): tag_size for k in tag_ids}}
     reference = str(banks[min(banks)])
@@ -1052,7 +1052,7 @@ def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, rev
                       straightness_mm=math.nan, refusal=None, points=None)
         results.append(result)
         if str(tag) not in track.marker_poses:
-            result["refusal"] = (f"tag {tag} is not linked to tag {reference} by frames that see "
+            result["refusal"] = (f"marker {tag} is not linked to marker {reference} by frames that see "
                                  "both; add anchor markers that link them")
             continue
         if len(views) < MIN_WALK_FRAMES:
@@ -1089,8 +1089,8 @@ def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, rev
                                  f"over {spread:.1f} deg; {MIN_DIRECTIONS} directions over "
                                  f"{MIN_SPREAD_DEG:g} deg needed")
         elif distance > LED_REACH * tag_size:
-            result["refusal"] = (f"LEDs lie {distance:.2f} m from tag {tag}, more than "
-                                 f"{LED_REACH:g} tag sides: not this tag's bank")
+            result["refusal"] = (f"LEDs lie {distance:.2f} m from marker {tag}, more than "
+                                 f"{LED_REACH:g} marker sides: not this marker's bank")
         elif share < MIN_INLIER_SHARE:
             result["refusal"] = (f"an LED agrees in {share:.0%} of its frames, "
                                  f"{MIN_INLIER_SHARE:.0%} needed")
@@ -1124,14 +1124,14 @@ def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, rev
 def render_walkaround_report(report):
     """The walkaround survey report in words, one line per finding."""
     f = report["frames"]
-    lines = [f"frames: {f['sampled']} sampled, {f['used']} sharp with tags, {f['blurred']} blurred, "
-             f"{f['without_tags']} without tags, {f['posed']} posed"
-             + (f", tag edges {f['median_blur_px']:.1f} px (median)" if f.get("median_blur_px") else "")
-             + f"; frame of tag {report['reference_tag']}",
+    lines = [f"frames: {f['sampled']} sampled, {f['used']} sharp with markers, {f['blurred']} blurred, "
+             f"{f['without_tags']} without markers, {f['posed']} posed"
+             + (f", marker edges {f['median_blur_px']:.1f} px (median)" if f.get("median_blur_px") else "")
+             + f"; frame of marker {report['reference_tag']}",
              "marker corner rms px: " + ", ".join(
                  f"{k} {v['rms']:.2f} ({v['frames']} frames)" for k, v in report["marker_rms_px"].items())]
     for b in report["banks"]:
-        head = f"bank {b['bank']} (tag {b['tag']}): LEDs found in {b['frames_found']} frames"
+        head = f"bank {b['bank']} (marker {b['tag']}): LEDs found in {b['frames_found']} frames"
         if b["frames_used"]:
             head += (f", {b['frames_used']} used; spread {b['spread_deg']:.0f} deg over "
                      f"{b['directions']} directions; LED rms {b['rms_px']:.2f} px; worst "

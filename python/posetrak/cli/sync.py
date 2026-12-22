@@ -64,7 +64,7 @@ def session_database(function):
 @click.option("--request", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--sources", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--target", type=click.Path(exists=True, dir_okay=False, path_type=Path),
-              help="Without --request: the wand target file (default: chosen from the tags seen in "
+              help="Without --request: the wand target file (default: chosen from the markers seen in "
                    "the capture, a stored beacon target or the bundled T-wand target).")
 @click.option("--check-windows", type=click.IntRange(1), default=None,
               help="Without --request: held-out check windows per camera (default: automatic).")
@@ -92,8 +92,8 @@ def analyze(
     With neither --bundle nor --request and --sources, the capture's videos are
     analyzed as the "Create wand sync" dialog does by default: every video with
     a camera mode, lens and file, automatic check windows, and without --target
-    the target chosen from the tags seen in the capture: a beacon target stored
-    with the session (beacon calibrate) whose tags are seen, else the bundled
+    the target chosen from the markers seen in the capture: a beacon target stored
+    with the session (beacon calibrate) whose markers are seen, else the bundled
     T-wand target. A video without a recorded file hash is hashed first.
     Use --bundle to reuse retained numeric artifacts instead of decoding videos.
     Analysis never selects. Progress is JSONL on stderr; final output follows --json.
@@ -114,7 +114,7 @@ def analyze(
 
                 choice = choose_for_capture(database, list_wand_videos(conn, capture_id))
                 target = choice.path
-                click.echo(f"Target chosen from the capture's tags: {choice.reason} ({target})",
+                click.echo(f"Target chosen from the capture's markers: {choice.reason} ({target})",
                            err=True)
             static = service.is_static(service.read_target(target)[0])
             _prepare_videos(conn, database, capture_id, static)

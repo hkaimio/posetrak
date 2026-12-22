@@ -249,7 +249,7 @@ proposed for one of the reasons above, or that the capture has already, unless `
 the file to `<camera>/<path on the camera>` under a temporary name (`.partial`), compares the SHA-256 of the
 copy with the original's, and only then gives it its name; a file that is there already is never replaced. The
 copy gets a sidecar and its place in `manifest.json`. With `--in-place` the file is used where it is, and does
-not come along when the folder is moved. The file of a video the capture knows comes back under the same id.
+not come along when the folder is moved; a file inside another capture folder can only be copied. The file of a video the capture knows comes back under the same id.
 
 ## Timing results
 

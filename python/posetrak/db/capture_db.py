@@ -198,6 +198,12 @@ class Merge:
 # --- writing -----------------------------------------------------------------------------------------------
 
 
+def folder_above(path: Path) -> Path | None:
+    """The nearest folder above a file that holds a ``manifest.json``, ``capture.json`` or ``capture.db``; or None."""
+    return next((folder for folder in Path(path).parents if any(
+        (folder / name).is_file() for name in ("manifest.json", "capture.json", FILE_NAME))), None)
+
+
 def capture_folder_of(session: sqlite3.Connection, capture_id: str) -> Path | None:
     """The capture folder a capture's videos are in.
 
@@ -211,9 +217,8 @@ def capture_folder_of(session: sqlite3.Connection, capture_id: str) -> Path | No
     """
     for path, in session.execute("SELECT file_path FROM capture_videos WHERE shot_id = ? ORDER BY id",
                                  (capture_id,)):
-        for folder in Path(path).parents:
-            if any((folder / name).is_file() for name in ("manifest.json", "capture.json", FILE_NAME)):
-                return folder
+        if folder := folder_above(Path(path)):
+            return folder
     return None
 
 

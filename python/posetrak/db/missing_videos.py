@@ -35,7 +35,7 @@ from app.setup.db_context import DBContext
 from app.setup.video_probe import VideoProbeResult, _probe_cv2, mode_matches
 from pipeline.capture import offload_manifest
 from posetrak.db.capture_control import utc_now_iso
-from posetrak.db.capture_db import DAMAGED
+from posetrak.db.capture_db import DAMAGED, folder_above
 from posetrak.db.capture_folder import (
     VIDEO_SUFFIXES, FolderProblem, PlannedVideo, _instance, plan_chosen_videos, register_videos,
 )
@@ -170,7 +170,7 @@ def _outstanding(rows: list[sqlite3.Row], entry, camera_dir: Path | None) -> tup
             reasons.append(f"copying {there.name} from the camera stopped at {_size(part.stat().st_size)}{of}")
         else:
             failed = True
-            reasons.append(f"{there.name}{f' ({_size(size)})' if size else ''} was not copied from the camera")
+            reasons.append(f"{there.name}{f' ({_size(size)})' if size else ''} is listed, but is not in the capture folder")
     return files, "; ".join(reasons), failed
 
 
@@ -560,6 +560,11 @@ def plan_addition(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Co
     if folder and path.is_relative_to(folder.resolve()):
         return plan
     if in_place or folder is None:
+        # A capture's folder is the one its videos are in, so the session would write into this one from now on.
+        above = folder_above(path)
+        if above and (folder or holds_other_capture(conn, capture_id, above)):
+            raise FolderProblem(f"{path} is in another capture folder, {above}, so it cannot be used where it is; "
+                                + ("leave out --in-place to copy it" if folder else "copy it out of there first"))
         note = ("the capture has no folder, so the file is used where it is" if folder is None else
                 "the file is used where it is, so it does not come along when the capture folder is moved")
         return replace(plan, note=note)

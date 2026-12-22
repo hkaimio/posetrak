@@ -116,7 +116,7 @@ def cap(tmp_path, monkeypatch):
 def test_each_camera_has_a_state_and_a_reason(cap):
     cameras = cap.cameras()
     assert cap.states() == {"cam_a": "video", "cam_b": "copy_failed", "cam_c": "missing"}
-    assert "B1.MP4" in cameras["cam_b"].reason and "not copied from the camera" in cameras["cam_b"].reason
+    assert "B1.MP4" in cameras["cam_b"].reason and "is listed, but is not in the capture folder" in cameras["cam_b"].reason
     assert cameras["cam_c"].reason == "no video of it was copied"
     assert mv.summary(list(cameras.values())) == "1 of 3 cameras"
     part = cap.folder / "cam_b" / "100CAM" / "B1.MP4.part"
@@ -275,6 +275,13 @@ def test_in_place_uses_the_path_only(cap):
     assert code == 0 and "does not come along" in output, output
     assert cap.videos()[1] == ("inst-b", cap.lost.as_posix()) and cap.files() == before
     assert cap.states()["cam_b"] == "video"
+
+
+def test_a_file_in_another_capture_folder_is_copied_but_not_used_there(cap):
+    (cap.card / "manifest.json").write_text('{"cameras": {}}')
+    code, output = cap.add("cam_b", cap.lost, "--in-place")
+    assert code == 1 and "in another capture folder" in output and len(cap.videos()) == 1, output
+    assert cap.add("cam_b", cap.lost)[0] == 0 and (cap.folder / "cam_b" / "100CAM" / "B1.MP4").is_file()
 
 
 def _other_camera(cap):

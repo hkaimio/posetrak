@@ -957,6 +957,7 @@ def extrinsics_wand_set_floor_offset(obj, marker_body, join_body, leg_axis_body,
             source=f"measured floor geometry added to marker body {body_id}",
         )
         copy_marker_body_to_session(registry, session, new_id)
+        session.commit()
         click.echo(f"Created marker-body revision: {new_id}")
         click.echo("The original revision is unchanged; use the new ID for a grounded candidate.")
     finally:

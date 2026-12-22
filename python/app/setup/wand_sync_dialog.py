@@ -342,8 +342,8 @@ class CreateWandSyncDialog(QDialog):
                      "a static target cannot fit it.")
             if missing:
                 text += (f"\nWARNING: camera mode(s) {', '.join(missing)} have no readout, so their "
-                         "cameras get no timing. Set it with: posetrak wand readout set "
-                         "(or keep it from a moving-wand analysis: posetrak wand readout keep).")
+                         "cameras get no timing. Set it with: posetrak sync readout set "
+                         "(or keep it from a moving-wand analysis: posetrak sync readout keep).")
         self.target_label.setText(text)
         if static != self._static:
             self._static = static

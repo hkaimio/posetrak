@@ -183,11 +183,11 @@ bundle (`timing <candidate id>`), the state in words and where it was analysed. 
 | Case | What happens |
 |---|---|
 | The videos are the analysed ones | the time map and the qualification are stored; the manifest's `carried` record keeps what the folder said, the bundle's path on this computer (selection reads the bundle from there, so the capture folder stays where it was imported from), the lens notes and the decoder identity |
-| A video's hash, camera or mode differs, or a video is missing | not imported; one line per video says why, and the line offers `posetrak wand analyze` to analyse the timing here |
+| A video's hash, camera or mode differs, or a video is missing | not imported; one line per video says why, and the line offers `posetrak sync analyze` to analyse the timing here |
 | The bundle's files differ from the `artifacts_sha256` listed | not imported, with that reason |
 | A video uses another lens than the one analysed | imported, with a note naming both lenses. The lens is an input of the LED search (tag pose, LED projection), not of the clock fit, so it is never a reason to refuse a timing result. Admitting an analysis on the computer that ran it keeps the strict lens check: there a changed lens means the analysis ran on inputs that are no longer the capture's |
 | Made by another or an older decoder | imported as it is (the bundle is self-contained evidence); the line names the decoder it was made with and this computer's |
 | `ready` | the capture's selected timing becomes this result, unless one is already selected on the importing computer. Of several, the one with `selected` goes first. The output line says what was selected and why |
-| not `ready` | imported unselected, also when it was `selected` on the capture computer; select it with `posetrak wand select --capture NUMBER` |
+| not `ready` | imported unselected, also when it was `selected` on the capture computer; select it with `posetrak sync select --capture NUMBER` |
 
 Importing again stores nothing new: the same time map is recognised and reused.

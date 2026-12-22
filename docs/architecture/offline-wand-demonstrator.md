@@ -1,8 +1,8 @@
 # Offline wand synchronization demonstrator
 
-The `posetrak wand` command analyzes one finalized capture, qualifies its image-derived timing,
+The `posetrak sync` command analyzes one finalized capture, qualifies its image-derived timing,
 and stores an immutable configuration. An analysis started here never selects its configuration. This headless
-command lives in `python/posetrak/cli/wand.py`, alongside the other Click capture/session tools;
+command lives in `python/posetrak/cli/sync.py`, alongside the other Click capture/session tools;
 its reusable orchestration is `posetrak.analysis.wand_demonstrator`. It changes no reader or wire
 semantics and requires no GUI or capture-control hardware.
 
@@ -16,7 +16,7 @@ beside itself. Summary is read-only.
 ## Analyze
 
 ```sh
-posetrak --json wand analyze --database /scratch/session.db --capture-id CAPTURE \
+posetrak --json sync analyze --database /scratch/session.db --capture-id CAPTURE \
   --request request.json --sources sources.json --output /scratch/run \
   --workers 3 --resource-cap 24
 ```
@@ -29,7 +29,7 @@ hash. `--target` and `--check-windows` replace the target and the window count; 
 to a new `<session>.wand-analyses/<time>` directory beside the session.
 
 ```sh
-posetrak wand analyze --database /scratch/session.db --capture-id CAPTURE
+posetrak sync analyze --database /scratch/session.db --capture-id CAPTURE
 ```
 
 Request and source JSON use the existing capture-wide native adapter contracts, described in
@@ -62,7 +62,7 @@ unreadable analysis refuses the run as stale inputs.
 For authenticated retained artifacts, replace `--request/--sources` with:
 
 ```sh
-posetrak --json wand analyze --database /scratch/session.db --capture-id CAPTURE \
+posetrak --json sync analyze --database /scratch/session.db --capture-id CAPTURE \
   --bundle /data/validated-bundle --output /scratch/retained-run
 ```
 
@@ -122,7 +122,7 @@ held-out frames see the same few rows.
   It is a table of its own and not columns of `camera_modes`: a stored wand analysis snapshots the
   whole mode row in its host binding and refuses to load when that row changes. A readout set after
   the analysis would otherwise invalidate it. The session's row is the one an analysis reads.
-  `posetrak wand readout set|keep` writes the session and, when it holds the mode, the registry.
+  `posetrak sync readout set|keep` writes the session and, when it holds the mode, the registry.
   Copying a mode from the registry into a session copies its readout when the session has none.
   Session transfers leave the table out. A stored timing keeps its readout in its own time map, and
   a differing value in the destination must not block an import.
@@ -145,7 +145,7 @@ held-out frames see the same few rows.
 
 ## Static beacon survey and target choice
 
-A static beacon built without a drawing is surveyed from the capture (`posetrak wand beacon survey`,
+A static beacon built without a drawing is surveyed from the capture (`posetrak beacon calibrate`,
 library `posetrak/analysis/beacon_survey.py`). No calibration video and no room markers are needed:
 a marker body of known geometry, normally the unlit T-wand, rests in view for a moment.
 
@@ -185,7 +185,7 @@ a marker body of known geometry, normally the unlit T-wand, rests in view for a 
   joined (dilated by 0.3 tag side, which bridges the gap between LEDs) and only the heaviest group,
   the strip, is fitted.
 
-**Walkaround survey** (`posetrak wand beacon walkaround`, `survey_walkaround` in the same module).
+**Walkaround survey** (`posetrak beacon calibrate-video`, `survey_walkaround` in the same module).
 The still survey needs two fixed cameras seeing each bank at once. With fewer cameras, one camera is
 walked around the beacon in a separate video with every LED lit (the beacon's all-on mode), the way
 the T-wand's own LED geometry was measured.
@@ -272,7 +272,7 @@ into its request (so a stored timing never depends on the file), and a file keep
 and its transfer rules unchanged. A target id is never overwritten.
 
 **Choice by tag ids** (`posetrak/analysis/wand_targets.py`). An analysis started without a target
-(`wand analyze` without `--target` or `--request`; the dialog when it opens) uses the bundled T-wand
+(`sync analyze` without `--target` or `--request`; the dialog when it opens) uses the bundled T-wand
 target when the session stores no surveyed target, without reading any video. Otherwise it searches
 five frames spread over each video for tags of the stored targets' dictionaries. A stored target
 with at least two of its tags seen (all of them if it has fewer) wins, the one with the most tags seen and
@@ -284,11 +284,11 @@ user changed the target meanwhile, in which case the reason is shown and the use
 ## Inspect and select
 
 ```sh
-posetrak wand summary --database /scratch/session.db --capture 40
-posetrak --json wand summary --database /scratch/session.db --config-id CONFIG
-posetrak wand select --database /scratch/session.db --capture 40
+posetrak sync show --database /scratch/session.db --capture 40
+posetrak --json sync show --database /scratch/session.db --config-id CONFIG
+posetrak sync select --database /scratch/session.db --capture 40
 # A "Ready, see notes" result (partial), or one of several:
-posetrak wand select --database /scratch/session.db --capture 40 --config-id CONFIG \
+posetrak sync select --database /scratch/session.db --capture 40 --config-id CONFIG \
   --accept-unknown-uncertainty --accept-excluded-intervals
 ```
 
@@ -419,7 +419,7 @@ Select the capture wand config before refining a trial. Make a scratch copy if
 working with a test session. Then run the dedicated optical pass:
 
 ```text
-posetrak wand refine --database scratch.db --trial TRIAL --parent PARENT \
+posetrak sync refine --database scratch.db --trial TRIAL --parent PARENT \
     --request request.json --sources sources.json --output refinement-bundle \
     --workers 4 --resource-cap 24
 posetrak --session scratch.db trial sync set TRIAL CHILD --reason "Trial optical pass"

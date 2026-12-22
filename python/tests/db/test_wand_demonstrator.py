@@ -76,11 +76,11 @@ def test_reuse_acknowledgements_and_stale_bindings(data, tmp_path, monkeypatch):
 def test_analyze_needs_a_database_and_writes_the_given_session(data, tmp_path):
     db, bundle, *_ = data
     runner = CliRunner()
-    assert runner.invoke(main, ["wand", "analyze"]).exit_code == 2
+    assert runner.invoke(main, ["sync", "analyze"]).exit_code == 2
     result = runner.invoke(
         main,
         [
-            "wand",
+            "sync",
             "analyze",
             "--database",
             str(tmp_path / "live.db"),
@@ -104,7 +104,7 @@ def test_stale_source_exit_and_artifact_change(data, tmp_path):
     runner = CliRunner()
     command = [
         "--json",
-        "wand",
+        "sync",
         "analyze",
         "--database",
         str(db),
@@ -315,7 +315,7 @@ def test_unreadable_earlier_analysis_is_settled_before_decoding(
 
 
 def _wand(*args):
-    return CliRunner().invoke(main, ["wand", *map(str, args)])
+    return CliRunner().invoke(main, ["sync", *map(str, args)])
 
 
 def test_select_by_capture_number_finds_the_stored_timing_and_its_bundle(tmp_path):
@@ -331,18 +331,18 @@ def test_select_by_capture_number_finds_the_stored_timing_and_its_bundle(tmp_pat
     options = ["--database", db, "--capture", 1]
     none = _wand("select", *options)
     assert none.exit_code == 1 and "no stored timing" in none.output
-    assert "Not timed: No ingestion analysis recorded" in _wand("summary", *options).output
+    assert "Not timed: No ingestion analysis recorded" in _wand("show", *options).output
 
     with service.connect(db) as conn:
         key = store_wand_candidate(conn, "capture", bundle, carried=dict(path=str(bundle)))
-    listed = _wand("summary", *options)
+    listed = _wand("show", *options)
     assert "1 stored timing" in listed.output and "not_analyzed" not in listed.output
     assert f"{key[:8]}  Wand sync 1: Ready (analysed on the capture computer)" in listed.output
     selected = _wand("select", *options)
     assert selected.exit_code == 0, selected.output
-    assert "Ready, selected" in _wand("summary", *options).output
+    assert "Ready, selected" in _wand("show", *options).output
     record = json.loads(CliRunner().invoke(
-        main, ["--json", "wand", "summary", *map(str, options)]).output)
+        main, ["--json", "sync", "show", *map(str, options)]).output)
     assert (record["state"], record["outcome"], record["timings"][0]["selected"]) == ("stored", "ready", True)
 
     with service.connect(db) as conn:

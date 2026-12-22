@@ -122,7 +122,7 @@ preserved.
 When a capture has no selected timing, a `ready` result is selected: by the daemon when it has stored
 the result, and by `posetrak capture import` for a result that came with the capture folder. Both go
 through `select_ready_timing`, which uses the same revalidation and writes the same record as
-`posetrak wand select`. A `partial` or `needs-attention` result is never selected automatically, and an
+`posetrak sync select`. A `partial` or `needs-attention` result is never selected automatically, and an
 existing selection is never replaced. If the revalidation refuses, the result stays stored and
 unselected; the daemon records the reason as `selection_error`, the import prints it.
 
@@ -139,7 +139,7 @@ and `stale`. A stored result can be `partial` or `needs-attention`; those are st
 The operational record includes attempts, progress, timing and the immutable configuration ID/summary.
 
 Each record comes with a `view`: the state in the words an operator reads. `timing_view` builds it for the
-phone page and `posetrak wand summary`, so that both say the same.
+phone page and `posetrak sync show`, so that both say the same.
 
 | Words | State |
 |---|---|
@@ -159,18 +159,18 @@ a take is recording, and no timing state blocks arming.
 Read it without a GUI:
 
 ```sh
-posetrak wand summary --database /data/session.db --capture 40
+posetrak sync show --database /data/session.db --capture 40
 # If wand_output_dir overrides the default:
-posetrak wand summary --database /data/session.db --capture 40 --state-root /data/wand-analysis
+posetrak sync show --database /data/session.db --capture 40 --state-root /data/wand-analysis
 # Read the validated stored timing map itself:
-posetrak --json wand summary --database /data/session.db --config-id CONFIG
+posetrak --json sync show --database /data/session.db --config-id CONFIG
 ```
 
 The capture form (a capture number or id) lists every timing stored for the capture, wherever it was
 analysed, with its state in words and which one is selected; it adds the operational record when that is
 not simply `stored`. With `--json` the timings are under `timings`. Stored status describes the completed
 job; after external input changes, re-finalize/retry to update that status. The config-ID form revalidates
-stored host bindings. Neither form selects; `posetrak wand select` does.
+stored host bindings. Neither form selects; `posetrak sync select` does.
 
 Two requests act on an analysis:
 

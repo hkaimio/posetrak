@@ -302,7 +302,7 @@ def timing_view(record, paused=False):
         if summary.get("selection_error"):
             notes.append("Not selected: " + summary["selection_error"])
         elif selected and selected != record.get("config_id"):
-            notes.append("An earlier timing of the capture stays selected. To use this one: posetrak wand select "
+            notes.append("An earlier timing of the capture stays selected. To use this one: posetrak sync select "
                          f"--database DB --capture {record.get('number') or record['capture_id']} "
                          f"--config-id {record.get('config_id')}")
     else:

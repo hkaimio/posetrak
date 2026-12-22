@@ -1229,7 +1229,7 @@ def extrinsics_list(obj: dict, session: str | None) -> None:
 
 @click.group("sync")
 def sync_group() -> None:
-    """Manage sync configurations."""
+    """Synchronise cameras: analyse, select and inspect the timing of captures."""
 
 
 @sync_group.command("list")

@@ -324,7 +324,7 @@ def test_the_cli_without_a_request_analyzes_what_the_dialog_does(qapp, wand, mon
     dialog.start_button.click()
     _finish(qapp, dialog)
     result = CliRunner().invoke(main, [
-        "wand", "analyze", "--database", str(tmp_path / "session.db"),
+        "sync", "analyze", "--database", str(tmp_path / "session.db"),
         "--capture-id", "capture", "--target", str(tmp_path / "target.json")])
 
     assert result.exit_code == 1 and "analysis stopped by the test" in result.output

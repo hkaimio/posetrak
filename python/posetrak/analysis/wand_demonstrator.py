@@ -88,7 +88,7 @@ NO_HASH = "file hash (SHA-256) not recorded"
 def no_readout_text(video):
     """The problem of a camera whose mode has no readout, for a static target."""
     return (f"camera mode {(video.mode_id or '?')[:8]} has no readout, which a static target "
-            "cannot fit (set it with: posetrak wand readout set)")
+            "cannot fit (set it with: posetrak sync readout set)")
 
 
 def source_problems(video, static=False):

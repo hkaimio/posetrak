@@ -40,7 +40,7 @@ hardware sync signal. The same video also gives camera positions (see
   level; the dialog and the timing list name each camera's level. Camera positions from the
   wand use fine cameras only.
 - **Cameras left out:** the capture computer times the cameras whose videos have arrived, from two up, and
-  the state says how many: *Ready · 3 of 5 cameras*. The phone page and `posetrak wand summary` name every
+  the state says how many: *Ready · 3 of 5 cameras*. The phone page and `posetrak sync show` name every
   camera that was left out and why. When its video arrives, or after you have fixed the reason, press
   **Retry** on the phone page. With two cameras a disagreement does not show which of them is wrong; a
   third camera does.
@@ -48,7 +48,7 @@ hardware sync signal. The same video also gives camera positions (see
 - **Selecting a configuration:** a *Ready* timing is selected by itself when the capture has no selected
   timing, after the capture computer's analysis and by `posetrak capture import`, whose output says so.
   *Ready, see notes* and *Needs a look* are never selected by themselves, and a selection you have is
-  never replaced. To select one yourself: `posetrak wand select --database DB --capture 40`; for
+  never replaced. To select one yourself: `posetrak sync select --database DB --capture 40`; for
   *Ready, see notes* the command names the two acknowledgements it needs.
 - **Shared time does not start at zero:** it is read from the LED code, and counts seconds since the wand
   or beacon started its code. A one-minute capture filmed when the wand had been running for
@@ -71,7 +71,7 @@ surveyed in each session, from the capture itself (see [Setting up a static
 beacon](#setting-up-a-static-beacon)). The survey stores the target with the session, and an
 analysis started without a target uses it when the capture shows its tags. Any other target file can
 be chosen as the wand target (the dialog's **Wand target** field, or `--target` of
-`posetrak wand analyze`).
+`posetrak sync analyze`).
 
 Because the target does not move, the analysis fits where its LEDs are in each camera once and
 keeps them there: a camera keeps its timing while a performer hides the tag, as long as the LEDs
@@ -96,8 +96,8 @@ in either of two ways:
   modes, then
 
   ```sh
-  posetrak wand readout show --database session.db --config-id CONFIG
-  posetrak wand readout keep --database session.db --config-id CONFIG
+  posetrak sync readout show --database session.db --config-id CONFIG
+  posetrak sync readout keep --database session.db --config-id CONFIG
   ```
 
   `show` lists each mode's stored readout and the readouts the analysis fitted. `keep` keeps a
@@ -108,7 +108,7 @@ in either of two ways:
 - **Enter it by hand**, for example from a bench measurement:
 
   ```sh
-  posetrak wand readout set --database session.db --mode MODE --ms 7.6
+  posetrak sync readout set --database session.db --mode MODE --ms 7.6
   ```
 
 Both commands write the session and, when the registry holds the mode, the registry. A mode
@@ -145,7 +145,7 @@ cameras that see different faces, and sets the scale.
 **Survey.**
 
 ```sh
-posetrak wand beacon survey --database session.db --capture-id CAPTURE \
+posetrak beacon calibrate --database session.db --capture-id CAPTURE \
     --start 10.0 --end 11.5 --bank 1=70 --bank 2=71 --tag-size 0.14
 ```
 
@@ -191,7 +191,7 @@ per face, record a separate video:
   The LEDs are found by their white cores, also inside a coloured diffuser.
 
 ```sh
-posetrak wand beacon walkaround --database session.db --video walk.mp4 --intrinsics CALIBRATION \
+posetrak beacon calibrate-video --database session.db --video walk.mp4 --intrinsics CALIBRATION \
     --bank 1=70 --bank 2=71 --tag-size 0.14 --anchor-markers 90,91
 ```
 
@@ -272,7 +272,7 @@ timings exist and none is selected it asks. The trial page and the run pages sho
 
 ## Command line
 
-For automation and scripts the same functions are available as `posetrak wand ...`,
+For automation and scripts the same functions are available as `posetrak sync ...`,
 `posetrak trial sync set|show|history`, and the `--sync-config` option of the trackers.
 *Reference to be generated from the command help.*
 

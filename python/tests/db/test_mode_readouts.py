@@ -115,7 +115,7 @@ def test_a_moving_wand_fit_is_kept_per_mode(stored_fixture):  # noqa: F811
 
 
 def _cli(*args, registry):
-    return CliRunner().invoke(main, ["--registry", str(registry), "wand", "readout", *args])
+    return CliRunner().invoke(main, ["--registry", str(registry), "sync", "readout", *args])
 
 
 def test_readout_commands(stored_fixture, tmp_path):  # noqa: F811
@@ -166,7 +166,7 @@ def test_the_cli_skips_a_camera_without_readout_loudly(stored_fixture, tmp_path,
 
     monkeypatch.setattr(wand_demonstrator, "analyze", analyze)
     result = CliRunner().invoke(main, [
-        "wand", "analyze", "--database", str(tmp_path / "session.db"),
+        "sync", "analyze", "--database", str(tmp_path / "session.db"),
         "--capture-id", "capture", "--target", str(target)])
 
     assert "WARNING: no timing for this camera. Skipping" in result.output

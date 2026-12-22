@@ -9,7 +9,9 @@ from uuid import uuid4
 from posetrak.sync.policy_frames import shared_range
 
 from .db import generate_id
-from .sync_repository import POLICY, SyncConfigRepository, equivalent_config_ids, resolve_config_id, same_timing
+from .sync_repository import (
+    POLICY, SyncConfigRepository, equivalent_config_ids, finest_timing, resolve_config_id, same_timing,
+)
 from .wand_analysis import _transaction, selected_wand_config_id
 
 
@@ -148,6 +150,7 @@ def trial_effective_config(session, trial_id):
 
     A pin that no person made follows the capture's selected timing to a version that only adds cameras: the
     clocks are the same, and the cameras that came late can be used too. A person's pin stays where it is.
+    Either is the version of that timing with all fine stretches measured so far.
     """
     row = session.execute(
         "SELECT h.sync_config_id,h.selected_by,t.capture_id FROM trial_sync_config_pointers p "
@@ -158,8 +161,8 @@ def trial_effective_config(session, trial_id):
         return None
     selected = selected_wand_config_id(session, row[2]) if row[1] == "automatic" else None
     if same_timing(session, row[0], selected):
-        return _fullest(session, [row[0], selected])
-    return resolve_config_id(session, row[0])
+        return finest_timing(session, _fullest(session, [row[0], selected]))
+    return finest_timing(session, resolve_config_id(session, row[0]))
 
 
 def _fullest(session, configs):

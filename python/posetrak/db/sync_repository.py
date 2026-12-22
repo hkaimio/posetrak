@@ -182,13 +182,37 @@ def _clocks(connection, config_id):
     return clocks
 
 
+_FINE_BASE = "json_extract(p.metadata_json,'$.provenance.fine_timing.base_sync_config_id')"
+
+
+def base_timing(connection, config_id):
+    """The timing that *config_id* adds fine stretches to; *config_id* itself if it is no such version."""
+    row = connection.execute(
+        f"SELECT b.id FROM sync_map_policies p JOIN sync_configs b ON b.id={_FINE_BASE} "
+        "WHERE p.sync_config_id=?", (config_id,)).fetchone()
+    return row[0] if row else config_id
+
+
+def finest_timing(connection, config_id):
+    """The newest version of a timing with fine stretches, which has all measured so far; *config_id* itself
+    if it has none."""
+    if config_id is None:
+        return None
+    row = connection.execute(
+        "SELECT c.id FROM sync_configs c JOIN sync_map_policies p ON p.sync_config_id=c.id "
+        f"WHERE {_FINE_BASE}=? ORDER BY c.rowid DESC LIMIT 1",
+        (resolve_config_id(connection, base_timing(connection, config_id)),)).fetchone()
+    return row[0] if row else config_id
+
+
 def equivalent_config_ids(connection, config_id):
     """The timings that are the same as *config_id*, for matching rows stored on any of them.
 
     Its representative first, then its duplicates and the versions that only add cameras to it or that it
-    adds cameras to: every camera of the smaller one has exactly the same clock in the other.
+    adds cameras to: every camera of the smaller one has exactly the same clock in the other. Then the
+    versions of all these with fine stretches, which correct the same clocks by a little.
     """
-    rep = resolve_config_id(connection, config_id)
+    rep = resolve_config_id(connection, config_id and base_timing(connection, config_id))
     if rep is None:
         return []
     row = connection.execute("SELECT shot_id FROM sync_configs WHERE id=?", (rep,)).fetchone()
@@ -204,11 +228,14 @@ def equivalent_config_ids(connection, config_id):
         small, large = sorted((mine, clocks), key=len)
         if small and small.items() <= large.items():
             same.add(other)
-    return [rep, *(same - {rep}), *(d for d, r in duplicates.items() if r in same)]
+    found = [rep, *(same - {rep}), *(d for d, r in duplicates.items() if r in same)]
+    return found + [r[0] for r in connection.execute(
+        "SELECT c.id FROM sync_configs c JOIN sync_map_policies p ON p.sync_config_id=c.id "
+        f"WHERE c.shot_id=? AND {_FINE_BASE} IN ({','.join('?' * len(found))})", (row[0], *found))]
 
 
 def same_timing(connection, a, b):
-    """Whether two timings are the same one: identical, or one only adds cameras to the other."""
+    """Whether two timings are the same one: identical, or one only adds cameras or fine stretches to the other."""
     return a == b or (a is not None and b is not None and b in equivalent_config_ids(connection, a))
 
 
@@ -240,12 +267,13 @@ class SyncConfigRepository:
             return True
 
     def list_capture_configs(self, capture_id):
-        """Every configuration of the capture, oldest first; identical duplicates of a timing are left out."""
+        """Every configuration of the capture, oldest first, without identical duplicates of a timing and
+        versions that only add fine stretches to one."""
         rows = self._connection.execute(
             "SELECT c.id,c.format,c.created_by,"
             "json_extract(p.metadata_json,'$.provenance.parent_sync_config_id'),"
             "json_extract(p.metadata_json,'$.provenance.refinement_overlay'),"
-            "s.capture_id IS NOT NULL, c.name "
+            f"s.capture_id IS NOT NULL, c.name, {_FINE_BASE} "
             "FROM sync_configs c "
             "LEFT JOIN sync_map_policies p ON p.sync_config_id=c.id "
             "LEFT JOIN capture_sync_selections s "
@@ -257,7 +285,7 @@ class SyncConfigRepository:
         return [
             ConfigSummary(r[0], capture_id, r[1], r[2], r[3], bool(r[4]), bool(r[5]),
                           r[6] or r[2] or "sync")
-            for r in rows if r[0] not in hidden
+            for r in rows if r[0] not in hidden and r[7] is None
         ]
 
     def load(self, config_id, requirements=None):

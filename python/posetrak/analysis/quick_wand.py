@@ -220,6 +220,15 @@ def _reference(r):
                           r.pts_segment)
 
 
+def video_spec(video):
+    """The decoder's ``VideoSpec`` of a video's entry of a decode request that has its ``source_sha256``."""
+    from sync_device import wand_models as models
+
+    return models.VideoSpec(video["video_id"], video["camera_id"], video["source_sha256"],
+                            models.CameraModel.from_dict(video["camera_model"]), video.get("chapter_index", 0),
+                            image_rotation_deg=video.get("image_rotation_deg", 0))
+
+
 def analyze_quick_wand_video(video, target, source, markers, *, options, cancelled=lambda: False,
                              progress=lambda event: None, moment=None):
     """Quick analysis of one video.
@@ -248,9 +257,7 @@ def analyze_quick_wand_video(video, target, source, markers, *, options, cancell
             return moment.value
 
     return analyze_quick(
-        models.VideoSpec(video["video_id"], video["camera_id"], video["source_sha256"],
-                         models.CameraModel.from_dict(video["camera_model"]), video.get("chapter_index", 0),
-                         image_rotation_deg=video.get("image_rotation_deg", 0)),
+        video_spec(video),
         models.WandTarget.from_dict(target), source.references(), source, markers,
         detector_fingerprint=markers.fingerprint, options=models.DecodeOptions(**options), cancelled=cancelled,
         progress=progress, check_at=None if moment is None else check_at)

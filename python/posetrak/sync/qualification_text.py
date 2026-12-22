@@ -171,6 +171,10 @@ _SAME_ADVICE = {
 }
 
 
+#: How the provenance of a target begins to say that its survey was accepted over the normal limit.
+ACCEPTED_SURVEY = "The beacon's survey was accepted with an LED error over the normal limit of"
+
+
 def _code(reason):
     """(camera id or None, code) of a reason such as ``CAMERA:domain0:code``."""
     parts = reason.split(":")
@@ -206,6 +210,19 @@ def advice(reasons, camera_names, *, timed=True, quick=()):
     names = ", ".join(camera_names.get(c, "a camera") for c in found[code]) or "the cameras"
     again = set(quick) & set(found[code] or quick)
     return _ADVICE[code].replace("{cameras}", names).replace("{whole}", _WHOLE if again else _NEXT)
+
+
+def survey_note(target):
+    """What to know of the survey of a target.
+
+    Args:
+        target: The target document.
+
+    Returns:
+        One sentence if its survey was accepted over the normal limit of the LED error, else None.
+    """
+    _, found, rest = target.get("provenance", "").partition(ACCEPTED_SURVEY)
+    return f"{ACCEPTED_SURVEY}{rest.split(';')[0]}." if found else None
 
 
 def explain(reasons, camera_names) -> list[str]:

@@ -139,3 +139,18 @@ def test_a_camera_that_sees_the_beacon_but_not_its_code_says_why(tmp_path, found
     assert record["status"] == plain["status"] == "partial"
     said = advice(record["reasons"], dict(camera2="gopro 3"))
     assert ("survey the beacon again" in said) is capture and ("gopro 3 saw the beacon" in said) is camera
+
+
+def test_a_timing_says_that_its_target_was_accepted_over_the_normal_limit(tmp_path):
+    from posetrak.sync.qualification_text import ACCEPTED_SURVEY
+    from posetrak.sync.from_wand_analysis import compile_wand_candidate
+
+    c, q, r, args = make_bundle(tmp_path)
+    plain = qualify_wand_candidate(c, q, r, **args)
+    assert "target_note" not in plain
+    q["target"]["provenance"] = r["target"]["provenance"] = f"walk; {ACCEPTED_SURVEY} 0.25: bank 1 0.27; cameras a, b"
+    r["target_sha256"] = fingerprint(r["target"])
+    r["request_sha256"] = fingerprint(q)
+    record = qualify_wand_candidate(compile_wand_candidate(q, r, **args, capture_id="capture"), q, r, **args)
+    assert record["status"] == plain["status"] and record["reasons"] == plain["reasons"]
+    assert record["target_note"] == f"{ACCEPTED_SURVEY} 0.25: bank 1 0.27."

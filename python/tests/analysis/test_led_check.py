@@ -153,3 +153,20 @@ def test_the_quick_analysis_does_not_read_a_moved_strip(moved, read):
     result = analyze_quick_wand_video(VIDEO, target(), Beacon(moved), FileMarkers("DICT_4X4_1000"),
                                       options=OPTIONS).result
     assert (result["status"] == "fine_decoded") is read
+
+
+@pytest.mark.parametrize("error,distance,read", [(0.30, 1.3, True), (-0.30, 2.2, True), (0.5, 1.3, False)])
+def test_a_survey_with_a_wrong_strip_end_times_right_or_not_at_all(error, distance, read):
+    from sync_device.wand_decode import FileMarkers
+
+    from posetrak.analysis.quick_wand import analyze_quick_wand_video
+
+    document = target()
+    for i, point in enumerate(document["banks"][0]["points"]):
+        point[0] += error * PITCH * (i / 13) ** 2
+    result = analyze_quick_wand_video(VIDEO, document, Beacon(distance=distance), FileMarkers("DICT_4X4_1000"),
+                                      options=OPTIONS).result
+    assert (result["status"] == "fine_decoded") is read
+    if read:
+        clock = result["domains"][0]["clock"]
+        assert clock["offset_s"] + clock["rate"] * 24.0 == pytest.approx(24.0 + 4.123, abs=5e-5)

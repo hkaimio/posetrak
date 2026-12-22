@@ -8,6 +8,7 @@ from .values import emission_epoch
 import numpy as np
 from .from_analysis import fingerprint
 from .from_wand_analysis import coarse_clock, compile_wand_candidate
+from .qualification_text import survey_note
 from .time_map import TimeMap
 from .wand_clock_validation import validate_clock_validation
 
@@ -489,6 +490,7 @@ def qualify_wand_candidate(
     if len(epochs) != 1 or len(references) != 1:
         issues.append("incompatible_emission_epoch_or_reference")
     status = "needs-attention" if issues else "partial" if local_rejections or notes else "ready"
+    note = survey_note(request["target"])
     record = dict(
         schema=SCHEMA,
         policy="interval-tested-prediction-v3",
@@ -498,6 +500,7 @@ def qualify_wand_candidate(
         validation_evidence_id=checked["id"] if checked else None,
         candidate_id=candidate["id"],
         candidate_sha256=fingerprint(candidate),
+        **({"target_note": note} if note else {}),  # present only then, as "quick" above
         capture_id=candidate["capture_id"],
         analysis_sha256=fingerprint(result),
         sources_sha256=fingerprint(sources),

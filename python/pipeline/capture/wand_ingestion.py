@@ -334,6 +334,8 @@ def timing_view(record, paused=False):
         else:
             quick = any(v.get("quick") for v in (summary.get("cameras") or {}).values())
             word, count = timing_words(record.get("outcome"), levels, quick, total).split(" · ", 1)
+        if summary.get("target_note"):
+            notes.append(summary["target_note"])
         selected = summary.get("selected_sync_config_id")
         if summary.get("selection_error"):
             notes.append("Not selected: " + summary["selection_error"])

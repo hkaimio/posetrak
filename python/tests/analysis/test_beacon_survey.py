@@ -154,7 +154,7 @@ def test_leds_that_do_not_agree_between_cameras_are_refused():
     target, report = _survey(views, faces)
 
     assert target is None
-    assert "of the pitch" in report["banks"][0]["refusal"]
+    assert "of the pitch" in report["banks"][0]["refusal"] and "largest" in report["banks"][0]["refusal"]
     assert report["banks"][1]["refusal"] is None
 
 

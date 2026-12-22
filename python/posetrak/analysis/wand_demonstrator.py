@@ -354,6 +354,7 @@ def summary(session, config_id, *, timings=None, reused=False):
         common_usable_spans=q["common_usable_spans"],
         relative_reference=q["relative_reference"],
         uncertainty=q["uncertainty"],
+        target_note=q.get("target_note"),  # what to know of the target's survey, None for a survey within the limits
         timings_s=timings or {},
         not_claimed=[
             "Independent physical synchronization accuracy",
@@ -393,6 +394,7 @@ def render_summary(value):
         f"Selected: {value['selected_sync_config_id']}"
         + (" (this timing, selected by itself)" if value.get("selected_by_itself") else ""),
         *([f"Not selected: {value['selection_error']}"] if value.get("selection_error") else []),
+        *([value["target_note"]] if value.get("target_note") else []),
         *([f"What to do: {value['advice']}"] if value.get("advice") else []),
         "Reference: image-derived, independently unverified. Uncertainty: unknown.",
     ]

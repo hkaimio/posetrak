@@ -33,12 +33,18 @@ import cv2
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 from scipy.optimize import least_squares
+
+from posetrak.sync.qualification_text import ACCEPTED_SURVEY
 from scipy.signal import find_peaks
 
 TARGET_SCHEMA = "sync-device.wand-target.v1"
 WAVEFORM = "ring12-prbs17-32ms"
 LEDS_PER_BANK = 14  # the sync-device target format's bank size
 MAX_RESIDUAL_PITCH = 0.25  # refuse an LED reprojected further than this share of the pitch
+# A person may accept a survey up to here. The decoder holds an LED only within about this distance of its surveyed
+# place. On rendered videos of a strip whose survey is wrong by up to 0.30 at one end the timing stays as it was, and
+# from 0.35 near cameras do not read the code: a worse survey loses cameras, and does not shift their times.
+MAX_ACCEPTED_PITCH = 0.30
 MIN_CORNER_FRAMES = 3  # a marker counts in a camera when detected in at least this many frames
 
 
@@ -77,6 +83,8 @@ class BankResult:
     points: np.ndarray | None = None  # 14x3, metres, body frame
     rms_px: dict = field(default_factory=dict)  # camera -> LED reprojection rms
     max_residual_pitch: float = math.nan  # worst LED error over the image pitch
+    led_error_pitch: np.ndarray | None = None  # 14x2, median and largest error of each LED over the image pitch
+    over_limit: bool = False  # accepted with an error over MAX_RESIDUAL_PITCH
     pitch_mm: tuple = (math.nan, math.nan, math.nan)  # min, median, max
     length_mm: float = math.nan  # LED 0 to LED 13
     straightness_mm: float = math.nan  # off-line rms
@@ -339,6 +347,44 @@ def led_centres(lit, tag_quad, other_quads=(), *, reach=4.0, count=LEDS_PER_BANK
     return out[np.argsort(out @ (q[1] - q[0]))]
 
 
+def _led_error_refusal(errors, high, accept):
+    """Whether a bank's LED errors are too large, and which LEDs they are.
+
+    Args:
+        errors: 14 x 2: per LED the median error and the high one that the limit is for, in LED pitches.
+        high: What the high one is, in words.
+        accept: Accept errors up to ``MAX_ACCEPTED_PITCH``.
+
+    Returns:
+        (why the bank is refused or None, whether it is accepted over the normal limit).
+    """
+    worst = float(np.max(errors[:, 1]))
+    if worst <= MAX_RESIDUAL_PITCH:
+        return None, False
+    if accept and worst <= MAX_ACCEPTED_PITCH:
+        return None, True
+    limit = MAX_ACCEPTED_PITCH if accept else MAX_RESIDUAL_PITCH
+    leds = ", ".join(f"LED {i} (median {m:.2f}, {high} {e:.2f})"
+                     for i, (m, e) in enumerate(errors) if e > limit)
+    return (f"LED reprojection error {worst:.3g} of the pitch, more than {limit:g}: {leds}. Possible causes to "
+            "check: an end of the LED strip is loose, bright reflections beside the row, blurred pictures"), False
+
+
+def _accepted(provenance, banks):
+    """A target's provenance, with the errors of the banks that were accepted over the normal limit.
+
+    The decoder passes on only the fields of a target that it knows, and the provenance is the one that takes
+    words; :func:`~posetrak.sync.qualification_text.survey_note` finds them there.
+
+    Args:
+        provenance: The provenance text.
+        banks: The report's banks.
+    """
+    over = [f"bank {b['bank']} {b['max_residual_pitch']:.2f}" for b in banks if b["over_limit"]]
+    return provenance + (f"; {ACCEPTED_SURVEY} {MAX_RESIDUAL_PITCH:g} of the LED spacing: {', '.join(over)}"
+                         if over else "")
+
+
 def triangulate(rays, poses, views):
     """One point seen by several cameras: linear start, then reprojection least squares.
 
@@ -366,7 +412,8 @@ def triangulate(rays, poses, views):
     return X, {n: _project(X, poses[n], views[n])[0] - p for n, p in rays.items()}
 
 
-def survey(views, body, banks, tag_size, *, dictionary, reversed_banks=(), target_id, provenance):
+def survey(views, body, banks, tag_size, *, dictionary, reversed_banks=(), target_id, provenance,
+           accept_led_error=False):
     """Survey a static beacon from the still views of its cameras.
 
     Args:
@@ -378,6 +425,7 @@ def survey(views, body, banks, tag_size, *, dictionary, reversed_banks=(), targe
         reversed_banks: Bank ids whose LED 0 is on the tag's right.
         target_id: The target's identity.
         provenance: Its provenance text.
+        accept_led_error: Accept LED errors up to ``MAX_ACCEPTED_PITCH``; the target's provenance says so.
 
     Returns:
         (target, report): the target document, or None when a bank is refused, and the
@@ -417,23 +465,22 @@ def survey(views, body, banks, tag_size, *, dictionary, reversed_banks=(), targe
             for n in found:
                 errors[n].append(np.linalg.norm(e[n]))
         points = np.array(points)
-        worst = 0.0
+        ratios = []
         for n, c in found.items():
             image_pitch = float(np.median(np.linalg.norm(np.diff(c, axis=0), axis=1)))
-            worst = max(worst, max(errors[n]) / image_pitch)
+            ratios.append(np.array(errors[n]) / image_pitch)
             result.rms_px[n] = float(np.sqrt(np.mean(np.square(errors[n]))))
         gaps = np.linalg.norm(np.diff(points, axis=0), axis=1) * 1000
         centred = points - points.mean(0)
         direction = np.linalg.svd(centred)[2][0]
         off = centred - np.outer(centred @ direction, direction)
         result.points = points
-        result.max_residual_pitch = worst
+        result.led_error_pitch = np.stack([np.median(ratios, axis=0), np.max(ratios, axis=0)], axis=1)
+        result.max_residual_pitch = float(result.led_error_pitch[:, 1].max())
         result.pitch_mm = (float(gaps.min()), float(np.median(gaps)), float(gaps.max()))
         result.length_mm = float(np.linalg.norm(points[-1] - points[0]) * 1000)
         result.straightness_mm = float(np.sqrt((np.linalg.norm(off, axis=1) ** 2).mean()) * 1000)
-        if worst > MAX_RESIDUAL_PITCH:
-            result.refusal = (f"LED reprojection error {worst:.2f} of the pitch, "
-                              f"more than {MAX_RESIDUAL_PITCH}")
+        result.refusal, result.over_limit = _led_error_refusal(result.led_error_pitch, "largest", accept_led_error)
     report = dict(
         cameras={n: dict(frames=by_name[n].frames, posed=n in poses) for n in sorted(by_name)},
         marker_rms_px={f"{n} {k}": round(v, 3) for (n, k), v in sorted(rms.items())},
@@ -441,7 +488,8 @@ def survey(views, body, banks, tag_size, *, dictionary, reversed_banks=(), targe
         fitted_tag_sizes_m={k: round(v, 4) for k, v in sorted(free_sizes.items())},
         banks=[dict(bank=r.bank_id, tag=r.tag_id, cameras=r.cameras,
                     rms_px={n: round(v, 3) for n, v in r.rms_px.items()},
-                    max_residual_pitch=round(r.max_residual_pitch, 3),
+                    max_residual_pitch=round(r.max_residual_pitch, 3), over_limit=r.over_limit,
+                    led_error_pitch=None if r.led_error_pitch is None else r.led_error_pitch.round(3).tolist(),
                     pitch_mm=[round(v, 1) for v in r.pitch_mm], length_mm=round(r.length_mm, 1),
                     straightness_mm=round(r.straightness_mm, 2), refusal=r.refusal)
                for r in results],
@@ -450,7 +498,7 @@ def survey(views, body, banks, tag_size, *, dictionary, reversed_banks=(), targe
         return None, report
     target = dict(
         schema=TARGET_SCHEMA, id=target_id, dictionary=dictionary, waveform=WAVEFORM,
-        provenance=provenance, static=True,
+        provenance=_accepted(provenance, report["banks"]), static=True,
         markers=[dict(id=k, corners=tag_corners[k].tolist()) for k in sorted(tag_ids)],
         banks=[dict(id=r.bank_id, marker_id=r.tag_id, points=r.points.tolist()) for r in results],
     )
@@ -474,6 +522,8 @@ def render_report(report):
                      + "/".join(f"{v:.1f}" for v in b["pitch_mm"])
                      + f" (min/median/max); length {b['length_mm']:.0f} mm; "
                      f"straightness {b['straightness_mm']:.1f} mm rms")
+        if b["over_limit"]:
+            head += f"; ACCEPTED over the normal limit of {MAX_RESIDUAL_PITCH:g} pitch"
         if b["refusal"]:
             head += ("; " if b["rms_px"] else "") + "REFUSED: " + b["refusal"]
         lines.append(head)
@@ -1119,7 +1169,7 @@ def _directions(points_from, centres, step_deg=DIRECTION_STEP_DEG):
 
 
 def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, reversed_banks=(),
-                      target_id, provenance, log=lambda message: None):
+                      target_id, provenance, accept_led_error=False, log=lambda message: None):
     """Survey a static beacon from one camera walked around it with all LEDs lit.
 
     The camera pose of every frame and the pose of every tag (and anchor) are fitted together
@@ -1146,6 +1196,7 @@ def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, rev
         reversed_banks: Bank ids whose LED 0 is on the tag's right.
         target_id: The target's identity.
         provenance: Its provenance text.
+        accept_led_error: Accept LED errors up to ``MAX_ACCEPTED_PITCH``; the target's provenance says so.
         log: Called with a progress line at a time.
 
     Returns:
@@ -1180,7 +1231,7 @@ def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, rev
         result = dict(bank=bank_id, tag=tag, frames_found=len(views), frames_used=0,
                       spread_deg=0.0, directions=0, rms_px=math.nan, max_residual_pitch=math.nan,
                       inlier_share=math.nan, pitch_mm=[math.nan] * 3, length_mm=math.nan,
-                      straightness_mm=math.nan, refusal=None, points=None)
+                      straightness_mm=math.nan, led_error_pitch=None, over_limit=False, refusal=None, points=None)
         results.append(result)
         if str(tag) not in track.marker_poses:
             result["refusal"] = (f"marker {tag} is not linked to marker {reference} by frames that see "
@@ -1202,12 +1253,13 @@ def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, rev
         axis = np.linalg.svd(centred)[2][0]
         off = centred - np.outer(centred @ axis, axis)
         share = float(agreeing.sum(1).min() / max(1, used.sum()))
-        worst = float(max(np.percentile(r[ok], 95) if ok.any() else math.inf
-                          for r, ok in zip(ratios, agreeing)))
+        led_errors = np.array([np.percentile(r[ok], (50, 95)) if ok.any() else (math.inf, math.inf)
+                               for r, ok in zip(ratios, agreeing)])
         errors_px = (ratios * pitch)[agreeing]
         result.update(
             frames_used=int(used.sum()), spread_deg=spread, directions=directions,
-            rms_px=float(np.sqrt(np.mean(errors_px ** 2))), max_residual_pitch=worst,
+            rms_px=float(np.sqrt(np.mean(errors_px ** 2))), max_residual_pitch=float(led_errors[:, 1].max()),
+            led_error_pitch=led_errors.round(3).tolist(),
             inlier_share=share, pitch_mm=[float(gaps.min()), float(np.median(gaps)), float(gaps.max())],
             length_mm=float(np.linalg.norm(points[-1] - points[0]) * 1000),
             straightness_mm=float(np.sqrt((np.linalg.norm(off, axis=1) ** 2).mean()) * 1000),
@@ -1225,9 +1277,9 @@ def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, rev
         elif share < MIN_INLIER_SHARE:
             result["refusal"] = (f"an LED agrees in {share:.0%} of its frames, "
                                  f"{MIN_INLIER_SHARE:.0%} needed")
-        elif worst > MAX_RESIDUAL_PITCH:
-            result["refusal"] = (f"LED reprojection error {worst:.2f} of the pitch (95th percentile), "
-                                 f"more than {MAX_RESIDUAL_PITCH}")
+        else:
+            result["refusal"], result["over_limit"] = _led_error_refusal(
+                led_errors, "95th percentile", accept_led_error)
     report = dict(
         frames=dict(sampled=walk.sampled, used=len(walk.frames), blurred=walk.blurred,
                     without_tags=walk.without_tags, posed=len(poses),
@@ -1245,7 +1297,7 @@ def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, rev
                + track.marker_poses[str(k)][1] for k in tag_ids}
     target = dict(
         schema=TARGET_SCHEMA, id=target_id, dictionary=dictionary, waveform=WAVEFORM,
-        provenance=provenance, static=True,
+        provenance=_accepted(provenance, report["banks"]), static=True,
         markers=[dict(id=k, corners=corners[k].tolist()) for k in sorted(tag_ids)],
         banks=[dict(id=r["bank"], marker_id=r["tag"], points=r["points"].tolist()) for r in results],
     )
@@ -1270,6 +1322,8 @@ def render_walkaround_report(report):
                      "(least LED); pitch mm " + "/".join(f"{v:.1f}" for v in b["pitch_mm"])
                      + f" (min/median/max); length {b['length_mm']:.0f} mm; "
                      f"straightness {b['straightness_mm']:.1f} mm rms")
+        if b["over_limit"]:
+            head += f"; ACCEPTED over the normal limit of {MAX_RESIDUAL_PITCH:g} pitch"
         if b["refusal"]:
             head += "; REFUSED: " + b["refusal"]
         lines.append(head)

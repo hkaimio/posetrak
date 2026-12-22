@@ -288,16 +288,18 @@ const cameraProblems = (cameras, expected) =>
     return p.length ? [`${c.label} ${p.join(", ")}`] : [];
   });
 
-// What the operator should know before START: how many cameras will record, and a warning about the
-// cameras that have changed since they were armed (null when there is none). START leaves out a camera
-// that is not armed.
+// What the operator should know before START: how many cameras will record, and warnings about the
+// cameras that have changed since they were armed. START leaves out a camera that is not armed; those
+// are named apart from the cameras that will record but run short of something.
 export function readyLine(cameras) {
-  const problems = cameraProblems(cameras, "armed");
   const enabled = enabledCameras(cameras);
-  const armed = enabled.filter((c) => c.state === "armed").length;
-  const left = enabled.length - armed;
-  const prefix = left ? `${left} camera${left === 1 ? "" : "s"} will not record: ` : "";
-  return { armed, warning: problems.length ? prefix + problems.join(" · ") : null };
+  const armed = enabled.filter((c) => c.state === "armed");
+  const out = enabled.filter((c) => c.state !== "armed");
+  const warnings = [];
+  if (out.length) warnings.push(`${out.length} camera${out.length === 1 ? "" : "s"} will not record: ${cameraProblems(out, "armed").join(" · ")}`);
+  const short = cameraProblems(armed, "armed");
+  if (short.length) warnings.push(short.join(" · "));
+  return { armed: armed.length, warnings };
 }
 
 // One quiet sentence about the cameras while recording, naming only the cameras with a problem.

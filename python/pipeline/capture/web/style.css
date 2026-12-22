@@ -186,8 +186,8 @@ button.bookmark { background: var(--accent); border-color: var(--accent); color:
 .live-bookmarks { height: clamp(100px, 100vh - 484px, 156px); height: clamp(100px, 100dvh - 484px, 156px); padding-right: 8px; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 6px; align-content: start; }
 .bookmark-row { display: flex; align-items: center; gap: 8px; min-height: 40px; font-variant-numeric: tabular-nums; }
 .bookmark-row .what { flex: 1; overflow-wrap: anywhere; }
-.stop-control { position: relative; display: grid; }
-.stop-ask { position: absolute; left: -8px; right: -8px; bottom: -8px; z-index: 5; display: grid; gap: 10px; padding: 6px; background: var(--panel); border: 2px solid var(--rec); border-radius: 16px; text-align: center; font-size: 1.1rem; }
+.stop-control { position: sticky; bottom: env(safe-area-inset-bottom, 0px); z-index: 5; display: grid; padding: 8px 0; background: var(--bg); }
+.stop-ask { position: absolute; left: -8px; right: -8px; bottom: 0; display: grid; gap: 10px; padding: 6px; background: var(--panel); border: 2px solid var(--rec); border-radius: 16px; text-align: center; font-size: 1.1rem; }
 .stop-ask button.stop { min-height: 56px; margin-bottom: 8px; font-size: 1.1rem; }
 button.keep { min-height: 72px; font-weight: 800; font-size: 1.3rem; border-width: 2px; border-color: var(--text); }
 .camera-line { text-align: center; margin-top: 4px; }

@@ -431,7 +431,7 @@ function BookmarkBar({ state, canPress, onPress, onUndo, onNote }) {
     </div>`;
 }
 
-// STOP asks first. The question opens above the button's place, and "Keep recording" takes that place:
+// STOP is the last thing on the page and sticks to the bottom of the screen. It asks first. The question opens above the button's place, and "Keep recording" takes that place:
 // a second tap on the same spot goes on recording, and BOOKMARK stays uncovered.
 function StopControl({ asked, disabled, busy, onAsk, onKeep, onStop }) {
   return html`
@@ -683,17 +683,14 @@ function App() {
     ${elapsed != null && html`<div class="timer">${formatDuration(elapsed)}</div>`}
     ${recording && html`<${CameraLine} cameras=${state.cameras} />`}
 
-    ${perms.canStart && ready.warning && html`<div class="camera-line bad">${ready.warning}</div>`}
+    ${perms.canStart && ready.warnings.map((w) => html`<div key=${w} class="camera-line bad">${w}</div>`)}
 
     <div class="controls">
       ${recording && html`<${PlanButtons} state=${state} canPress=${perms.mine} onPress=${pressBookmark} />`}
       ${recording && html`<${BookmarkBar} state=${state} canPress=${perms.mine} onPress=${() => pressBookmark(null)} onUndo=${undoBookmark} onNote=${setNoteFor} />`}
       ${perms.canStart
         ? html`<button class="go" disabled=${busy} onClick=${start}>START ${ready.armed} camera${ready.armed === 1 ? "" : "s"}</button>`
-        : recording
-          ? html`<${StopControl} asked=${stopAsked} disabled=${busy || !perms.canStop} busy=${busy}
-              onAsk=${() => dispatch({ type: "ask_stop" })} onKeep=${() => dispatch({ type: "keep_recording" })} onStop=${stop} />`
-          : html`<button class="primary" disabled=${busy || !perms.canArm} onClick=${arm}>${state.phase === "stopped" ? "Arm for next take" : "Arm cameras"}</button>`}
+        : !recording && html`<button class="primary" disabled=${busy || !perms.canArm} onClick=${arm}>${state.phase === "stopped" ? "Arm for next take" : "Arm cameras"}</button>`}
       ${perms.canStart && html`<button disabled=${busy} onClick=${arm}>Re-check cameras</button>`}
     </div>
 
@@ -734,6 +731,10 @@ function App() {
       ${cameras.map((cam) => html`<${CameraTile} key=${cam.label} cam=${cam} options=${state.modes.cameras[cam.label]} override=${overrides[cam.label]} canControl=${perms.mine && !recording} onAction=${onAction} onMode=${onMode} />`)}
     </div>
     ${!cameras.length && html`<p class="muted">No cameras configured.</p>`}
+
+    ${recording &&
+    html`<${StopControl} asked=${stopAsked} disabled=${busy || !perms.canStop} busy=${busy}
+      onAsk=${() => dispatch({ type: "ask_stop" })} onKeep=${() => dispatch({ type: "keep_recording" })} onStop=${stop} />`}
 
     ${noteFor && html`<${NoteSheet} bookmark=${noteFor} onSave=${saveNote} onClose=${() => setNoteFor(null)} />`}`;
 }

@@ -136,6 +136,32 @@ async function run() {
   await a.tap("KEEP RECORDING");
   assert.equal(await a.count(asking), 0);
 
+  // A plan with 12 topics: STOP stays on the screen wherever the page is scrolled, and BOOKMARK can be
+  // scrolled clear of the open question.
+  await a.js(`(async () => {
+    const state = await (await fetch("/api/state?token=" + localStorage.getItem("posetrak.token"))).json();
+    const topics = Array.from({ length: 12 }, (_, i) => ({ id: "t" + i, label: "Topic " + i }));
+    window.__sockets.at(-1).onmessage({ data: JSON.stringify({ ...state, type: "snapshot",
+      plans: [{ id: "p", name: "Long", kind: "shot_list", topics }], capture: { ...state.capture, plan_id: "p" } }) });
+  })()`);
+  await a.wait(`document.querySelectorAll("button.topic").length === 12`);
+  // Whether the button is wholly on the screen with nothing over its middle.
+  const usable = (selector) => a.js(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)}), r = el.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= innerHeight && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
+  })()`);
+  const STOP = ".stop-control > .stop";
+  for (const scroll of ["0", "document.body.scrollHeight / 2", "document.body.scrollHeight"]) {
+    await a.js(`scrollTo(0, ${scroll})`);
+    assert.ok(await usable(STOP), `STOP at scroll ${scroll}`);
+  }
+  await a.tap("STOP");
+  await a.js(`document.querySelector(".bookmark").scrollIntoView({ block: "center" })`);
+  assert.ok(await usable(".bookmark"), "BOOKMARK with the question open");
+  await a.tap("BOOKMARK");
+  await a.wait(`document.querySelectorAll(".bookmark-row").length === 14`);
+  await a.tap("KEEP RECORDING");
+
   // Timed out.
   await a.js("window.__fastAsk = true");
   await a.tap("STOP");

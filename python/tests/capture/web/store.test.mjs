@@ -361,10 +361,9 @@ test("advice is kept as the daemon sends it: a sentence, null or absent", () => 
 
 test("before START, cameras that will not record or run short are named", () => {
   const armed = (label, extra = {}) => cam(label, { state: "armed", ...extra });
-  assert.deepEqual(readyLine({ a: armed("a"), b: armed("b"), c: cam("c", { enabled: false }) }), { armed: 2, warning: null });
-  assert.deepEqual(readyLine({ a: armed("a", { battery_pct: 9 }), b: cam("b", { state: "fault" }) }), {
+  assert.deepEqual(readyLine({ a: armed("a"), b: armed("b"), c: cam("c", { enabled: false }) }), { armed: 2, warnings: [] });
+  assert.deepEqual(readyLine({ a: cam("a", { state: "idle" }), b: armed("b", { battery_pct: 10 }) }), {
     armed: 1,
-    warning: "1 camera will not record: a battery 9 % · b fault",
+    warnings: ["1 camera will not record: a idle", "b battery 10 %"],
   });
-  assert.deepEqual(readyLine({ a: armed("a", { battery_pct: 9 }) }), { armed: 1, warning: "a battery 9 %" });
 });

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Surveyed targets kept with a session, and the target chosen by the tags a capture shows."""
 
+import json
 import os
 
 import cv2
@@ -9,7 +10,7 @@ import numpy as np
 import pytest
 
 from posetrak.analysis.wand_targets import (
-    capture_tag_ids, choose_for_capture, choose_target, store_target, stored_targets,
+    capture_tag_ids, choose_for_capture, choose_target, keep_daemon_target, store_target, stored_targets,
 )
 from posetrak.data.wand import TARGET_PATH
 
@@ -47,6 +48,34 @@ def test_a_beacon_whose_tags_are_seen_wins_over_the_wand(tmp_path):
     assert choose_target(session, {80}).path.name == "single.json"
     wand = choose_target(session, {51})
     assert wand.path == TARGET_PATH and "markers seen: 51" in wand.reason
+
+
+def test_the_daemons_target_is_used_where_no_newer_survey_of_the_beacon_is_stored(tmp_path):
+    session, request = tmp_path / "s.db", tmp_path / "request.json"
+
+    def daemon_uses(target, at):
+        request.write_text(json.dumps(dict(target=target)), encoding="utf-8")
+        os.utime(request, (at, at))
+        keep_daemon_target(session, request)
+
+    daemon_uses(_target("theirs", [70, 71]), 100)
+    for seen in ({70, 71}, {70}, {51}, set()):  # also where the daemon would not see enough of it
+        choice = choose_target(session, seen)
+        assert json.loads(choice.path.read_text(encoding="utf-8"))["id"] == "theirs"
+        assert "the capture daemon's target theirs" in choice.reason
+    survey = store_target(session, _target("again", [70, 71]))
+    os.utime(survey, (200, 200))
+    keep_daemon_target(session, request)  # started again: the survey is still the newer one
+    assert choose_target(session, {70, 71}).path == survey
+    daemon_uses(_target("newest", [70, 71]), 300)
+    assert "newest" in choose_target(session, {70, 71}).reason
+
+    request.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="no target"):
+        keep_daemon_target(session, request)
+    keep_daemon_target(session, None)
+    assert [t["id"] for _, t in stored_targets(session)] == ["again"]
+    assert choose_target(session, {51}).path == TARGET_PATH
 
 
 def test_videos_are_searched_only_when_a_beacon_is_stored(tmp_path):

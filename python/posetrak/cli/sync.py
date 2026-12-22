@@ -68,8 +68,8 @@ def session_database(function):
 @click.option("--request", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--sources", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--target", type=click.Path(exists=True, dir_okay=False, path_type=Path),
-              help="Without --request: the wand target file (default: chosen from the markers seen in "
-                   "the capture, a stored beacon target or the bundled T-wand target).")
+              help="Without --request: the wand target file (default: a stored beacon target whose markers are "
+                   "seen in the capture, else the capture daemon's target, else the bundled T-wand target).")
 @click.option("--check-windows", type=click.IntRange(1), default=None,
               help="Without --request: held-out check windows per camera (default: automatic).")
 @click.option("--whole", is_flag=True,
@@ -115,11 +115,12 @@ def analyze(
     analyzed as the "Create wand sync" dialog does by default: every video with
     a camera mode, lens and file, automatic check windows, and without --target
     the target chosen from the markers seen in the capture: a beacon target stored
-    with the session (beacon calibrate) whose markers are seen, else the bundled
-    T-wand target. A video without a recorded file hash is hashed first.
+    with the session (beacon calibrate) whose markers are seen, else the target of the
+    capture daemon that records this session, else the bundled T-wand target. A video without a recorded file hash is hashed first.
     Use --bundle to reuse retained numeric artifacts instead of decoding videos.
-    A timing that was selected automatically is replaced by a better one; a capture without a
-    selected timing stays so, and a timing you selected is never replaced. Progress is
+    A capture without a selected timing gets this one if it is Ready, by the capture daemon's
+    rule. A timing that was selected automatically is replaced by a better one, and a
+    timing you selected is never replaced. Progress is
     JSONL on stderr; final output follows --json.
     """
     if (target or check_windows or cameras or whole or again) and (bundle or request or sources):
@@ -131,7 +132,9 @@ def analyze(
     reread = kept = frozenset()
     with service.connect(database) as conn:
         from posetrak.db.db import resolve_id_prefix
-        from posetrak.db.wand_analysis import renew_selection, selected_wand_config_id
+        from posetrak.db.wand_analysis import (
+            renew_selection, select_ready_timing, selected_wand_config_id, wand_qualification,
+        )
 
         capture_id = resolve_id_prefix(conn, "captures", capture_id)
         if bundle is None and request is None and sources is None:
@@ -141,8 +144,9 @@ def analyze(
 
                 choice = choose_for_capture(database, list_wand_videos(conn, capture_id))
                 target = choice.path
-                click.echo(f"Target chosen from the capture's markers: {choice.reason} ({target})",
-                           err=True)
+                click.echo(f"Target: {choice.reason} ({target})", err=True)
+            else:
+                click.echo(f"Target: given with --target ({target})", err=True)
             static = service.is_static(service.read_target(target)[0])
             _prepare_videos(conn, database, capture_id, static)
             request, sources = service.default_inputs(
@@ -172,8 +176,18 @@ def analyze(
             again=reread,
             keep=kept,
         )
-        renew_selection(conn, capture_id, result["sync_config_id"])
+        key = result["sync_config_id"]
+        before = selected_wand_config_id(conn, capture_id)
+        try:
+            if before is None:
+                select_ready_timing(conn, capture_id, key, wand_qualification(conn, key).bundle, selected_by="daemon")
+            else:
+                renew_selection(conn, capture_id, key)
+        except (ValueError, OSError, sqlite3.Error) as error:  # the timing is stored all the same
+            result["selection_error"] = str(error)
         result["selected_sync_config_id"] = selected_wand_config_id(conn, capture_id)
+        result["selected_by_itself"] = result["selected_sync_config_id"] == key != before
+        result["advice"] = service.summary_advice(conn, result)
     click.echo(
         json.dumps(result)
         if ctx.obj.get("json_mode")
@@ -362,11 +376,14 @@ def summary(ctx, database, config_id, capture_id, state_root):
             if analysed_here or not stored:
                 view = timing_view(state)
                 click.echo(f"Ingestion analysis: {view_line(view)}")
+                if view["advice"]:
+                    click.echo(f"  What to do: {view['advice']}")
                 for camera in view["cameras"]:
                     if camera["reason"] and view["reason"] is None:  # else the reason names them already
                         click.echo(f"  {camera['camera']}: {camera['state']}, {camera['reason']}")
             return
         result = service.summary(conn, config_id)
+        result["advice"] = service.summary_advice(conn, result)
     click.echo(
         json.dumps(result)
         if ctx.obj.get("json_mode")

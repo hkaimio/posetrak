@@ -784,6 +784,29 @@ def test_cameras_arriving_one_by_one_are_each_read_once(cameras):
     run(go())
 
 
+def test_the_daemon_keeps_its_target_beside_the_session(cameras, tmp_path):
+    from posetrak.analysis.wand_targets import DAEMON_TARGET, targets_dir
+
+    make, _ = cameras
+    request = make().target
+
+    async def scenario(target):
+        job = make()
+        job.target = target
+        job.start()
+        await job.close()
+        return targets_dir(job.database) / DAEMON_TARGET
+
+    kept = run(scenario(request))
+    assert json.loads(kept.read_text(encoding="utf-8")) == json.loads(request.read_text(encoding="utf-8"))["target"]
+    broken = tmp_path / "broken.json"
+    broken.write_text("{", encoding="utf-8")
+    run(scenario(broken))  # the daemon starts all the same
+    assert kept.is_file()
+    run(scenario(None))
+    assert not kept.exists()
+
+
 def test_a_failed_camera_waits_for_a_retry_and_is_named(cameras):
     make, state = cameras
 

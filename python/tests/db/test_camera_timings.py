@@ -524,6 +524,55 @@ def test_the_command_line_reads_whole_or_again_what_it_is_told_to(rig, tmp_path,
     assert refused.exit_code == 2 and "--whole" in refused.output
 
 
+def _analyze(rig, *args):
+    done = CliRunner().invoke(main, ["--session", str(rig.db), "sync", "analyze", "--capture", "capture",
+                                     "--check-windows", "8", *args])
+    assert done.exit_code == 0, (done.output, done.exception)
+    return done.output
+
+
+def test_a_ready_result_of_the_command_line_is_selected_when_nothing_is(rig, tmp_path, monkeypatch):
+    rig.make(3)
+    target = tmp_path / "target.json"
+    target.write_text(json.dumps(dict(target=rig.target)), encoding="utf-8")
+    monkeypatch.setattr(service, "is_static", lambda target: False)
+    labels = dict(rig.conn.execute("SELECT id,label FROM camera_instances"))
+    given = ("--target", str(target), "--output")
+
+    out = _analyze(rig, *given, str(tmp_path / "a/1"), "--camera", labels["camera0"])
+    assert rig.selected() is None and "selected by itself" not in out  # one camera is no timing
+    assert "What to do:" in out and "Target: given with --target" in out
+    out = _analyze(rig, *given, str(tmp_path / "a/2"))
+    first = rig.selected()
+    assert first and f"Selected: {first} (this timing, selected by itself)" in out and "What to do:" not in out
+    assert rig.conn.execute("SELECT selected_by FROM capture_sync_selections").fetchone()[0] == "daemon"
+
+    # A person's selection stays.
+    rig.conn.execute("UPDATE capture_sync_selections SET selected_by='manual'")
+    rig.conn.commit()
+    out = _analyze(rig, *given, str(tmp_path / "a/3"), "--again")
+    assert rig.selected() == first and "selected by itself" not in out
+
+
+def test_the_command_line_uses_the_daemons_target(rig, tmp_path, monkeypatch):
+    from posetrak.analysis import wand_targets
+
+    rig.make(2)
+    monkeypatch.setattr(service, "is_static", lambda target: False)
+    monkeypatch.setattr(wand_targets, "capture_tag_ids", lambda paths, dictionaries: set())
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps(dict(target=dict(rig.target, schema=wand_targets.TARGET_SCHEMA, id="theirs"))),
+                       encoding="utf-8")
+    wand_targets.keep_daemon_target(rig.db, request)
+    seen = []
+    real = service.default_inputs
+    monkeypatch.setattr(service, "default_inputs", lambda *a, target_path, **kw: seen.append(target_path) or real(
+        *a, target_path=target_path, **kw))
+    monkeypatch.setattr(service, "analyze", lambda *a, **kw: (_ for _ in ()).throw(ValueError("stopped")))
+    out = CliRunner().invoke(main, ["--session", str(rig.db), "sync", "analyze", "--capture", "capture"]).output
+    assert "Target: the capture daemon's target theirs" in out and seen[0].name == wand_targets.DAEMON_TARGET
+
+
 def test_stored_timings_survive_the_table_that_takes_quick_ones(rig):
     rig.make(2).run("v0 v1")
     before = rig.conn.execute("SELECT * FROM camera_timings ORDER BY id").fetchall()

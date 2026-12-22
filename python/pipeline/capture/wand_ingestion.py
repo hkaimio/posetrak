@@ -14,6 +14,7 @@ import asyncio
 from contextlib import closing, contextmanager
 import hashlib
 import json
+import logging
 import multiprocessing as mp
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ import time
 import threading
 
 from posetrak.analysis import wand_demonstrator as demo
+from posetrak.analysis.wand_targets import keep_daemon_target
 from posetrak.db.camera_timings import camera_input, register
 from posetrak.db.file_lock import FileLock
 from posetrak.db.wand_analysis import (
@@ -54,6 +56,8 @@ CANCEL_GRACE_S = 2.0
 #: Characters the longest path of an analysis may add below the root folder. Windows refuses a path
 #: over 259 characters; with the default root a session path of 130 characters still fits.
 WORK_PATH_BUDGET = 110
+
+_log = logging.getLogger(__name__)
 
 
 def default_root(database):
@@ -573,6 +577,7 @@ class WandIngestion:
         if self._task is not None:
             return
         self._closing = False
+        self._share_target()
         if self.root.exists():
             for p in self.root.glob("*.json"):
                 try:
@@ -591,6 +596,13 @@ class WandIngestion:
                 except (OSError, ValueError, KeyError):
                     continue
         self._task = asyncio.create_task(self._run())
+
+    def _share_target(self):
+        """Keep the daemon's target beside the session, where an analysis made by hand finds it."""
+        try:
+            keep_daemon_target(self.database, self.target)
+        except (OSError, ValueError) as error:  # the captures' own state tells of a bad target
+            _log.warning("The timing target is not kept beside the session: %s", error)
 
     def enqueue(self, capture, requested, *, missing=None, labels=None):
         """Analyse the cameras of a capture whose videos have arrived.
@@ -926,6 +938,7 @@ class WandIngestion:
         started = time.monotonic()
         try:
             await self._while_recording(cancel)
+            await asyncio.to_thread(self._share_target)
             prepared = await asyncio.to_thread(
                 prepare,
                 self.database,

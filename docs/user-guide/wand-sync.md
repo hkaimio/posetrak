@@ -48,7 +48,7 @@ hardware sync signal. The same video also gives camera positions (see
 - **Selecting a configuration:** a *Ready* timing is selected by itself when the capture has no selected
   timing, after the capture computer's analysis and by `posetrak capture import`, whose output says so.
   *Ready, see notes* and *Needs a look* are never selected by themselves, and a selection you have is
-  never replaced. To select one yourself: `posetrak sync select --database DB --capture 40`; for
+  never replaced. To select one yourself: `posetrak -s DB sync select --capture 40`; for
   *Ready, see notes* the command names the two acknowledgements it needs.
 - **Shared time does not start at zero:** it is read from the LED code, and counts seconds since the wand
   or beacon started its code. A one-minute capture filmed when the wand had been running for
@@ -96,8 +96,8 @@ in either of two ways:
   modes, then
 
   ```sh
-  posetrak sync readout show --database session.db --sync-config CONFIG
-  posetrak sync readout keep --database session.db --sync-config CONFIG
+  posetrak -s session.db sync readout show --sync-config CONFIG
+  posetrak -s session.db sync readout keep --sync-config CONFIG
   ```
 
   `show` lists each mode's stored readout and the readouts the analysis fitted. `keep` keeps a
@@ -108,7 +108,7 @@ in either of two ways:
 - **Enter it by hand**, for example from a bench measurement:
 
   ```sh
-  posetrak sync readout set --database session.db --mode MODE --ms 7.6
+  posetrak -s session.db sync readout set --mode MODE --ms 7.6
   ```
 
 Both commands write the session and, when the registry holds the mode, the registry. A mode
@@ -145,7 +145,7 @@ cameras that see different faces, and sets the scale.
 **Survey.**
 
 ```sh
-posetrak beacon calibrate --database session.db --capture CAPTURE \
+posetrak -s session.db beacon calibrate --capture CAPTURE \
     --video-start 10.0 --video-end 11.5 --bank 1=70 --bank 2=71 --marker-size 0.14
 ```
 
@@ -191,7 +191,7 @@ per face, record a separate video:
   The LEDs are found by their white cores, also inside a coloured diffuser.
 
 ```sh
-posetrak beacon calibrate-video --database session.db --video walk.mp4 --intrinsics CALIBRATION \
+posetrak -s session.db beacon calibrate-video --video walk.mp4 --intrinsics CALIBRATION \
     --bank 1=70 --bank 2=71 --marker-size 0.14 --anchor-markers 90,91
 ```
 

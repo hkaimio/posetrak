@@ -185,7 +185,7 @@ def test_survey_command_stores_the_target_where_analyze_finds_it(
 
     monkeypatch.setattr(beacon_survey, "read_still", read_still)
     session = str(tmp_path / "session.db")
-    args = ["beacon", "calibrate", "--database", session, "--capture", "capt",
+    args = ["--session", session, "beacon", "calibrate", "--capture", "capt",
             "--video-start", "10", "--video-end", "11.5", "--bank", "1=70", "--marker-size", "0.14",
             "--id", "beacon-70"]
 
@@ -209,7 +209,7 @@ def test_survey_command_stores_the_target_where_analyze_finds_it(
         raise ValueError("analysis stopped by the test")
 
     monkeypatch.setattr(wand_demonstrator, "analyze", analyze)
-    result = CliRunner().invoke(main, ["sync", "analyze", "--database", session,
+    result = CliRunner().invoke(main, ["--session", session, "sync", "analyze",
                                        "--capture", "capture"])
     assert "stored target beacon-70: 1 of its 1 tags (70) seen" in result.output
     assert requests[0]["target"]["id"] == "beacon-70"

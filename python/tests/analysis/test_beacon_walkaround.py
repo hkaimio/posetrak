@@ -239,7 +239,7 @@ def test_walkaround_command_surveys_a_rendered_video(tmp_path, monkeypatch):
                         lambda obj, session, calibration: Intrinsics(state, 1280, 720, "intr"))
     session = tmp_path / "session.db"
     session.write_bytes(b"")
-    args = ["beacon", "calibrate-video", "--database", str(session), "--video", str(video),
+    args = ["--session", str(session), "beacon", "calibrate-video", "--video", str(video),
             "--intrinsics", "intr", "--bank", "1=70", "--bank", "2=71", "--marker-size", str(TAG),
             "--anchor-markers", "90,91,92,93", "--stride", "1", "--workers", "2", "--id", "walk-70"]
 

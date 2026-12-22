@@ -76,14 +76,17 @@ def test_reuse_acknowledgements_and_stale_bindings(data, tmp_path, monkeypatch):
 def test_analyze_needs_a_database_and_writes_the_given_session(data, tmp_path):
     db, bundle, *_ = data
     runner = CliRunner()
-    assert runner.invoke(main, ["sync", "analyze"]).exit_code == 2
+    for session in ([], ["--session", str(tmp_path / "none.db")]):
+        refused = runner.invoke(main, [*session, "sync", "analyze", "--capture", "capture"])
+        assert refused.exit_code == 2 and "session DB" in refused.output
+    assert not (tmp_path / "none.db").exists()
     result = runner.invoke(
         main,
         [
+            "--session",
+            str(tmp_path / "live.db"),
             "sync",
             "analyze",
-            "--database",
-            str(tmp_path / "live.db"),
             "--capture",
             "capture",
             "--bundle",
@@ -104,10 +107,10 @@ def test_stale_source_exit_and_artifact_change(data, tmp_path):
     runner = CliRunner()
     command = [
         "--json",
+        "--session",
+        str(db),
         "sync",
         "analyze",
-        "--database",
-        str(db),
         "--capture",
         "capture",
         "--bundle",
@@ -314,8 +317,8 @@ def test_unreadable_earlier_analysis_is_settled_before_decoding(
         assert again["reused"] and again["sync_config_id"] == result["sync_config_id"]
 
 
-def _wand(*args):
-    return CliRunner().invoke(main, ["sync", *map(str, args)])
+def _wand(db, *args):
+    return CliRunner().invoke(main, ["--session", str(db), "sync", *map(str, args)])
 
 
 def test_select_by_capture_number_finds_the_stored_timing_and_its_bundle(tmp_path):
@@ -328,29 +331,29 @@ def test_select_by_capture_number_finds_the_stored_timing_and_its_bundle(tmp_pat
     conn = create_session(db)
     seed(conn, c, q, r, a)
     conn.close()
-    options = ["--database", db, "--capture", 1]
-    none = _wand("select", *options)
+    options = ["--capture", 1]
+    none = _wand(db, "select", *options)
     assert none.exit_code == 1 and "no stored timing" in none.output
-    assert "Not timed: No ingestion analysis recorded" in _wand("show", *options).output
+    assert "Not timed: No ingestion analysis recorded" in _wand(db, "show", *options).output
 
     with service.connect(db) as conn:
         key = store_wand_candidate(conn, "capture", bundle, carried=dict(path=str(bundle)))
-    listed = _wand("show", *options)
+    listed = _wand(db, "show", *options)
     assert "1 stored timing" in listed.output and "not_analyzed" not in listed.output
     assert f"{key[:8]}  Wand sync 1: Ready (analysed on the capture computer)" in listed.output
-    selected = _wand("select", *options)
+    selected = _wand(db, "select", *options)
     assert selected.exit_code == 0, selected.output
-    assert "Ready, selected" in _wand("show", *options).output
+    assert "Ready, selected" in _wand(db, "show", *options).output
     record = json.loads(CliRunner().invoke(
-        main, ["--json", "sync", "show", *map(str, options)]).output)
+        main, ["--json", "--session", str(db), "sync", "show", *map(str, options)]).output)
     assert (record["state"], record["outcome"], record["timings"][0]["selected"]) == ("stored", "ready", True)
 
     with service.connect(db) as conn:
         second = store_wand_candidate(conn, "capture", bundle, reuse=False)
-    several = _wand("select", *options)
+    several = _wand(db, "select", *options)
     assert several.exit_code == 1 and "--sync-config" in several.output
     assert key[:8] in several.output and second[:8] in several.output
-    moved = _wand("select", *options, "--sync-config", second[:8])
+    moved = _wand(db, "select", *options, "--sync-config", second[:8])
     assert moved.exit_code == 1 and "give its folder with --bundle" in moved.output  # none was recorded for it
 
 
@@ -358,9 +361,9 @@ def test_select_of_a_result_with_notes_names_the_acknowledgements(data, tmp_path
     db, bundle, *_ = data
     with service.connect(db) as conn:
         service.analyze(conn, "capture", output=tmp_path / "out", bundle=bundle)
-    options = ["--database", db, "--capture", "1"]
-    refused = _wand("select", *options, "--accept-unknown-uncertainty")
+    options = ["--capture", "1"]
+    refused = _wand(db, "select", *options, "--accept-unknown-uncertainty")
     assert refused.exit_code == 1 and "Ready, see notes" in refused.output
     assert "--accept-excluded-intervals" in refused.output
-    accepted = _wand("select", *options, "--accept-unknown-uncertainty", "--accept-excluded-intervals")
+    accepted = _wand(db, "select", *options, "--accept-unknown-uncertainty", "--accept-excluded-intervals")
     assert accepted.exit_code == 0, accepted.output

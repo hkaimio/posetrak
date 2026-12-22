@@ -16,7 +16,7 @@ beside itself. Summary is read-only.
 ## Analyze
 
 ```sh
-posetrak --json sync analyze --database /scratch/session.db --capture CAPTURE \
+posetrak -s /scratch/session.db --json sync analyze --capture CAPTURE \
   --request request.json --sources sources.json --output /scratch/run \
   --workers 3 --resource-cap 24
 ```
@@ -29,7 +29,7 @@ hash. `--target` and `--check-windows` replace the target and the window count; 
 to a new `<session>.wand-analyses/<time>` directory beside the session.
 
 ```sh
-posetrak sync analyze --database /scratch/session.db --capture CAPTURE
+posetrak -s /scratch/session.db sync analyze --capture CAPTURE
 ```
 
 Request and source JSON use the existing capture-wide native adapter contracts, described in
@@ -62,7 +62,7 @@ unreadable analysis refuses the run as stale inputs.
 For authenticated retained artifacts, replace `--request/--sources` with:
 
 ```sh
-posetrak --json sync analyze --database /scratch/session.db --capture CAPTURE \
+posetrak -s /scratch/session.db --json sync analyze --capture CAPTURE \
   --bundle /data/validated-bundle --output /scratch/retained-run
 ```
 
@@ -284,11 +284,11 @@ user changed the target meanwhile, in which case the reason is shown and the use
 ## Inspect and select
 
 ```sh
-posetrak sync show --database /scratch/session.db --capture 40
-posetrak --json sync show --database /scratch/session.db --sync-config CONFIG
-posetrak sync select --database /scratch/session.db --capture 40
+posetrak -s /scratch/session.db sync show --capture 40
+posetrak -s /scratch/session.db --json sync show --sync-config CONFIG
+posetrak -s /scratch/session.db sync select --capture 40
 # A "Ready, see notes" result (partial), or one of several:
-posetrak sync select --database /scratch/session.db --capture 40 --sync-config CONFIG \
+posetrak -s /scratch/session.db sync select --capture 40 --sync-config CONFIG \
   --accept-unknown-uncertainty --accept-excluded-intervals
 ```
 
@@ -419,7 +419,7 @@ Select the capture wand config before refining a trial. Make a scratch copy if
 working with a test session. Then run the dedicated optical pass:
 
 ```text
-posetrak sync refine --database scratch.db --trial TRIAL --parent PARENT \
+posetrak -s scratch.db sync refine --trial TRIAL --parent PARENT \
     --request request.json --sources sources.json --output refinement-bundle \
     --workers 4 --resource-cap 24
 posetrak --session scratch.db trial sync set TRIAL CHILD --reason "Trial optical pass"

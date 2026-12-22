@@ -159,11 +159,11 @@ a take is recording, and no timing state blocks arming.
 Read it without a GUI:
 
 ```sh
-posetrak sync show --database /data/session.db --capture 40
+posetrak -s /data/session.db sync show --capture 40
 # If wand_output_dir overrides the default:
-posetrak sync show --database /data/session.db --capture 40 --state-root /data/wand-analysis
+posetrak -s /data/session.db sync show --capture 40 --state-root /data/wand-analysis
 # Read the validated stored timing map itself:
-posetrak --json sync show --database /data/session.db --sync-config CONFIG
+posetrak -s /data/session.db --json sync show --sync-config CONFIG
 ```
 
 The capture form (a capture number or id) lists every timing stored for the capture, wherever it was

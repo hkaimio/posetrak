@@ -41,16 +41,22 @@ def guarded(function):
     return invoke
 
 
-def database_options(function):
-    return click.option(
-        "--database",
-        type=click.Path(exists=True, dir_okay=False, path_type=Path),
-        required=True,
-    )(function)
+def session_database(function):
+    """Give the command the session of the global ``--session`` as its ``database`` argument."""
+    @wraps(function)
+    def invoke(*args, **kwargs):
+        path = click.get_current_context().obj.get("session")
+        if not path:
+            raise click.UsageError("A session DB path is required. Use --session PATH or set $POSETRAK_SESSION_DB.")
+        if not Path(path).is_file():
+            raise click.UsageError(f"There is no session DB at {path}.")
+        return function(*args, database=Path(path), **kwargs)
+
+    return invoke
 
 
 @sync_group.command("analyze")
-@database_options
+@session_database
 @click.option("--capture", "capture_id", required=True, help="Capture number, id or unique id prefix.")
 @click.option("--output", type=click.Path(path_type=Path),
               help="New analysis directory. Default: <session>.wand-analyses/<time> beside the session.")
@@ -174,7 +180,7 @@ def _timing_line(timing):
 
 
 @sync_group.command("select")
-@database_options
+@session_database
 @click.option("--capture", "capture_id", required=True, metavar="N|ID",
               help="The capture: its number in the session, its id or a unique prefix of the id.")
 @click.option("--sync-config", "config_id", help="Which stored timing, when the capture has several (id, name or id prefix).")
@@ -241,11 +247,7 @@ def select(
 
 
 @sync_group.command("show")
-@click.option(
-    "--database",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    required=True,
-)
+@session_database
 @click.option("--sync-config", "config_id", help="Report this stored timing in full.")
 @click.option("--capture", "capture_id", metavar="N|ID",
               help="List the stored timings of a capture (its number or id) and its ingestion analysis.")
@@ -295,7 +297,7 @@ def summary(ctx, database, config_id, capture_id, state_root):
     )
 
 @sync_group.command("refine")
-@database_options
+@session_database
 @click.option("--trial")
 @click.option("--capture", "capture_id", help="Capture number, id or unique id prefix.")
 @click.option("--start", type=float)
@@ -391,7 +393,7 @@ def _mode_names(conn):
 
 
 @readout_group.command("show")
-@click.option("--database", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
+@session_database
 @click.option("--sync-config", "config_id", help="Also show the readouts this wand analysis fitted, per mode.")
 @guarded
 def readout_show(database, config_id):
@@ -419,7 +421,7 @@ def readout_show(database, config_id):
 
 
 @readout_group.command("set")
-@database_options
+@session_database
 @click.option("--mode", "mode_id", required=True, help="camera_modes.id or a unique prefix.")
 @click.option("--ms", "readout_ms", type=float, required=True, help="Effective readout in milliseconds.")
 @click.pass_context
@@ -435,7 +437,7 @@ def readout_set(ctx, database, mode_id, readout_ms):
 
 
 @readout_group.command("keep")
-@database_options
+@session_database
 @click.option("--sync-config", "config_id", required=True, help="A wand analysis of a moving, lit wand.")
 @click.pass_context
 @guarded

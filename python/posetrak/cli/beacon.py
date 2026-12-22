@@ -8,7 +8,7 @@ from pathlib import Path
 import click
 
 from posetrak.analysis import wand_demonstrator as service
-from posetrak.cli.sync import guarded
+from posetrak.cli.sync import guarded, session_database
 
 
 @click.group("beacon")
@@ -26,7 +26,7 @@ def _bank_option(value):
 
 
 @beacon_group.command("calibrate")
-@click.option("--database", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
+@session_database
 @click.option("--capture", "capture_id", required=True, help="Capture number, id or unique id prefix.")
 @click.option("--video-start", "start", type=float, required=True,
               help="Start of the still moment, seconds from the start of each video.")
@@ -114,8 +114,7 @@ def beacon_calibrate(ctx, database, capture_id, start, end, banks, tag_size, rev
 
 
 @beacon_group.command("calibrate-video")
-@click.option("--database", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True,
-              help="The session the target is stored with; its intrinsics are searched first.")
+@session_database
 @click.option("--video", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True,
               help="One camera walked slowly around the beacon, all its LEDs lit.")
 @click.option("--intrinsics", required=True, metavar="ID",
@@ -148,8 +147,8 @@ def beacon_calibrate_video(ctx, database, video, intrinsics, banks, tag_size, re
 
     The camera pose of every sharp frame and the beacon tags' poses are fitted together to the
     tag corners, in the frame of the tag of the lowest bank number; each LED is triangulated
-    over the frames that found its bank. Writes the same static target as `beacon survey`,
-    with a report; refuses when a bank is seen in too few frames or directions, or its LEDs
+    over the frames that found its bank. Stores the same static target with the session as
+    'beacon calibrate', with a report; refuses when a bank is seen in too few frames or directions, or its LEDs
     disagree by more than a quarter of the LED pitch.
     """
     import datetime

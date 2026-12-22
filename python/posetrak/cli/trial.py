@@ -292,12 +292,12 @@ def cmd_show(ctx: click.Context, trial_id: str) -> None:
 
     tracking_runs = conn.execute(
         "SELECT tr.id, COALESCE(sp.person_name, 'unnamed') AS person_name, "
-        "       tr.status, tr.created_at "
+        "       tr.status, tr.ran_at "
         "FROM tracking_runs tr "
         "LEFT JOIN pose_observation_sequences pos ON pos.id = tr.observation_sequence_id "
         "LEFT JOIN sequence_persons sp ON sp.sequence_id = pos.id "
         "WHERE tr.trial_id = ? "
-        "ORDER BY tr.created_at",
+        "ORDER BY tr.ran_at",
         (trial_id,),
     ).fetchall()
 
@@ -337,7 +337,7 @@ def cmd_show(ctx: click.Context, trial_id: str) -> None:
         click.echo(f"Tracking runs ({len(tracking_runs)}):")
         print_table(
             [dict(r) for r in tracking_runs],
-            columns=["id", "person_name", "status", "created_at"],
+            columns=["id", "person_name", "status", "ran_at"],
             json_mode=False,
         )
     else:

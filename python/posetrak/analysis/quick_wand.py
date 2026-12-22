@@ -16,6 +16,8 @@ import importlib.util
 from pathlib import Path
 
 import av
+import cv2
+import numpy as np
 
 from posetrak.ffmpeg_log import silent_ffmpeg_log
 
@@ -218,6 +220,101 @@ def _reference(r):
 
     return FrameReference(r.video_id, r.ordinal, r.pts, Fraction(r.time_base), r.width, r.height, r.pixel_format,
                           r.pts_segment)
+
+
+#: Pictures and frames in which :func:`led_check` looks for the lights and the code of a target.
+_CHECK_PICTURES, _CHECK_S = 24, 3.0
+_BEYOND = 3  # places looked at beyond each end of a row
+
+
+def code_shift(times_s, values):
+    """By how many LEDs the code of a bank is beside its place.
+
+    The last two LEDs of a bank, at either end of its row, show the coarse code, one the inverse of the other. The
+    pair of neighbours that locks best tells which LEDs are seen at which place. The code LED beside a dark
+    neighbour can lock in the wrong order, as if it were of the other end, so only pairs near their own end count.
+
+    Args:
+        times_s: N frame times.
+        values: N x (14 + 2 * ``_BEYOND``) brightness at the row's places, from ``_BEYOND`` before the first.
+
+    Returns:
+        The shift along the row in LEDs, 0 when the code is in its place, None when no pair shows it.
+    """
+    from sync_device.coarse_code import acquire_cold
+
+    found = []
+    ok = np.isfinite(values).all(axis=0)
+    for i in np.flatnonzero(ok[:-1] & ok[1:]):
+        for first, second, home in ((i, i + 1, 12), (i + 1, i, 0)):  # the bank's order from the left or the right
+            shift = int(i) - _BEYOND - home
+            if abs(shift) > _BEYOND:
+                continue
+            lock = acquire_cold((times_s - times_s[0]) * 1000, values[:, first], values[:, second])
+            if lock.get("locked"):
+                found.append((lock["agreement"], lock["margin"], shift))
+    return max(found)[2] if found else None
+
+
+def led_check(source, video, target, options):
+    """Look why a static target's code could not be read: whether its LEDs are beside their surveyed places.
+
+    Args:
+        source: The video's ``QuickFrames``.
+        video: Its entry of the decode request.
+        target: The static target document.
+        options: The decoder options.
+
+    Returns:
+        Bank id (as text) -> ``dict(displaced, lights, at_places, pictures, shift)`` for the banks whose marker is
+        seen (:func:`~posetrak.analysis.beacon_survey.led_places`, :func:`code_shift`). ``displaced`` is true
+        when either shows the LEDs beside their places.
+    """
+    from sync_device import wand_models as models
+
+    from .beacon_survey import led_places
+
+    spec = models.VideoSpec(video["video_id"], video["camera_id"], video["source_sha256"],
+                            models.CameraModel.from_dict(video["camera_model"]),
+                            image_rotation_deg=video.get("image_rotation_deg", 0))
+    references = source.references()
+    times = np.array([float(r.pts * r.time_base) for r in references])
+    step = (times[-1] - times[0]) / _CHECK_PICTURES
+    model = video["camera_model"]
+    pictures = source.pictures(spec, references, times[0] + (np.arange(_CHECK_PICTURES) + 0.5) * step)
+    stamps = []
+
+    def images():
+        for picture in pictures:
+            stamps.append(times[picture.reference.ordinal])
+            yield picture.image.bgr()
+
+    rows = led_places(images(), target, model["K"], model["distortion"])
+    size = models.DecodeOptions(**options).patch_size
+    points = {bank: np.r_[row[0] + np.arange(-_BEYOND, 0)[:, None] * (row[1] - row[0]), row,
+                          row[-1] + np.arange(1, _BEYOND + 1)[:, None] * (row[-1] - row[-2])]
+              for bank, (row, _, _) in rows.items()}
+    # A video that cannot be jumped in is read from its start, and no further than this.
+    start = min((stamps[first] for _, _, first in rows.values()), default=times[0]) if source.jumps else times[0]
+    start = max(times[0], min(start, times[-1] - _CHECK_S))
+    ordinals = np.flatnonzero((times >= start) & (times < start + _CHECK_S)).tolist()
+    values = {bank: [] for bank in rows}
+    for frame in source.frames(spec, references, ordinals) if rows else ():
+        for bank, places in points.items():
+            low = np.maximum(0, (places.min(0) - size) // 2 * 2).astype(int)
+            high = np.minimum((frame.reference.width, frame.reference.height), (places.max(0) + size) // 2 * 2 + 2)
+            if np.any(high.astype(int) - low < size):
+                values[bank].append(np.full(len(places), np.nan))
+                continue
+            image = frame.image.bgr((*map(int, low), *map(int, high.astype(int) - low)))[..., 2]
+            inside = np.all((places >= low + size / 2) & (places < high - size / 2), axis=1)
+            values[bank].append([cv2.getRectSubPix(image, (size, size), tuple(map(float, p - low))).mean() if ok
+                                 else np.nan for p, ok in zip(places, inside)])
+    result = {}
+    for bank, (_, found, _) in rows.items():
+        shift = code_shift(times[ordinals], np.array(values[bank], float))
+        result[str(bank)] = dict(found, shift=shift, displaced=bool(found["displaced"] or shift))
+    return result
 
 
 def analyze_quick_wand_video(video, target, source, markers, *, options, cancelled=lambda: False,

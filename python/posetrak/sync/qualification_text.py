@@ -11,6 +11,9 @@ _CAPTURE = {
     "not_compared":
         "The two cameras are not compared with each other: too little footage shows the beacon "
         "to both at once.",
+    "leds_not_at_survey":
+        "The beacon's LEDs are not where its survey puts them: the strip or a marker has moved. "
+        "Survey the beacon again.",
     # The two "three" codes are in records stored when a timing needed three cameras.
     "at_least_three_requested_cameras_required":
         "Fewer than three cameras were analysed. Analyse at least three together.",
@@ -42,6 +45,7 @@ _CAMERA = {
     "coarse_timing": "timed from the wand's code only, to about ±5–10 ms. Enough for most "
                      "movement; fast movement needs a fine clock.",
     "beacon_not_seen_long_enough": "beacon not seen long enough for a quick timing.",
+    "code_not_read": "the beacon is seen, but its code could not be read.",
     "beacon_not_still": "the beacon did not stay in one place.",
     "only_quick": "only a few seconds of its video were read. To read the whole video: posetrak --session DB "
                   "sync analyze --capture CAPTURE --whole --camera CAMERA, or in the main app the Timing step's "
@@ -124,8 +128,9 @@ _ADVICE = {
     "other_mode": "Set {cameras} to the planned camera mode before the next take.",
     "leds_not_at_survey": "The beacon's LEDs are not where its survey puts them: survey the beacon again, then time "
                           "this capture with the new survey.",
-    "code_not_read": "The beacon is seen, but its code cannot be read: check that it runs the timing pattern, is in "
-                     "focus and not too far away, and survey it again if its LED strip may have moved.",
+    "code_not_read": "{cameras} saw the beacon but could not read its code: check that the beacon is on, runs the "
+                     "timing pattern, is in focus and not too far away, and survey it again if its LED strip may "
+                     "have moved.",
     "no_camera_saw_it": "No camera saw the beacon's code: check that the beacon is on and in view of the cameras, "
                         "then record another take.",
     "incompatible_emission_epoch_or_reference": "Check that all videos are of this take: the cameras do not follow "

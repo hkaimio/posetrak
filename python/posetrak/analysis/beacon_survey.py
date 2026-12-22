@@ -480,6 +480,137 @@ def render_report(report):
     return "\n".join(lines)
 
 
+# ------------------------------------------------------------------ is the survey still right?
+
+PLACE_TOLERANCE = 0.3  # a light this near to a surveyed LED, in pitches, is that LED
+PLACE_REACH = 3.5  # lights are searched this many pitches beyond the ends of the row
+MIN_LIGHT_PICTURES = 3  # a light seen in fewer pictures does not count
+MIN_ROW_LIGHTS = 12  # fewer separate lights do not show where a row of 14 is
+MIN_BETWEEN = 3  # so many lights between the places of a row, as on a strip bent at one end, displace it
+MIN_PLACE_PITCH_PX = 8.0  # LEDs closer together run into each other
+
+
+def _row_places(points, row):
+    """Pixel positions in the coordinates of a row of LEDs seen in the image.
+
+    Args:
+        points: N x 2 pixels.
+        row: 14 x 2 pixels of the LEDs.
+
+    Returns:
+        N x 2: the position along the row, 0 at the first LED and 13 at the last, and the distance from the
+        row in pitches.
+    """
+    along = (row[-1] - row[0]) / np.linalg.norm(row[-1] - row[0])
+    across = np.array([-along[1], along[0]])
+    pitch = float(np.median(np.linalg.norm(np.diff(row, axis=0), axis=1)))
+    t, s = (points - row[0]) @ along, (row - row[0]) @ along
+    place = np.interp(t, s, np.arange(LEDS_PER_BANK, dtype=float))
+    place += np.minimum(t, 0) / pitch + np.maximum(t - s[-1], 0) / pitch
+    return np.c_[place, ((points - row[0]) @ across - np.interp(t, s, (row - row[0]) @ across)) / pitch]
+
+
+def _lights_off_places(sightings):
+    """Whether the lights of a row are beside its surveyed places.
+
+    A row moved by a whole LED still has a light at nearly every place and is not told from one that is in place;
+    where its code is shows that (:func:`posetrak.analysis.quick_wand.code_shift`).
+
+    Args:
+        sightings: N x 3: picture number, position along the row and distance from it (:func:`_row_places`).
+
+    Returns:
+        ``dict(displaced, lights, at_places, between)``: whether a row of separate lights is seen and too few of
+        them are at a place or too many between two; how many separate lights there are; how many of the 14
+        places have one; and how many are between two places.
+    """
+    def pictures(rows, place, off):
+        return len(np.unique(rows[np.hypot(rows[:, 1] - place, rows[:, 2] - off) <= PLACE_TOLERANCE, 0]))
+
+    lights, between, rest = 0, 0, sightings
+    while len(rest):  # the most often seen light first, then what is not part of it
+        counts = [pictures(rest, *place) for place in rest[:, 1:]]
+        best = int(np.argmax(counts))
+        if counts[best] < MIN_LIGHT_PICTURES:
+            break
+        place = rest[best, 1]
+        lights += 1
+        between += 0 < place < LEDS_PER_BANK - 1 and abs(place - round(place)) > PLACE_TOLERANCE
+        rest = rest[abs(rest[:, 1] - place) > 0.6]
+    at = sum(pictures(sightings, k, 0.0) >= MIN_LIGHT_PICTURES for k in range(LEDS_PER_BANK))
+    return dict(displaced=lights >= MIN_ROW_LIGHTS and (at < MIN_ROW_LIGHTS - 1 or between >= MIN_BETWEEN),
+                lights=lights, at_places=at, between=int(between))
+
+
+def led_places(images, target, K, distortion):
+    """Where a static beacon's lights are, against where its survey puts them, from single pictures of a take.
+
+    The camera and the beacon stay still, so the markers' median corners give the pose, from the markers
+    alone: a pose helped by the LEDs would follow a strip that has moved. Lights found near each bank's row in all
+    pictures together are compared with the surveyed places. A light counts when several pictures show it at
+    the same place, so passing things do not.
+
+    Args:
+        images: Pictures (BGR) spread over the take.
+        target: The target document.
+        K: 3x3 camera matrix, native distorted pixels.
+        distortion: OpenCV distortion vector.
+
+    Returns:
+        Bank id -> ``(row, found, first)`` for the banks whose marker was seen in several pictures and stayed in place:
+        the surveyed LEDs' pixels (14 x 2), what :func:`_lights_off_places` says with the number of
+        ``pictures``, and the number of the first picture that shows the marker. LEDs too close together in the picture give no lights.
+    """
+    params = cv2.aruco.DetectorParameters()
+    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    detector = cv2.aruco.ArucoDetector(
+        cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, target["dictionary"])), params)
+    K, distortion = np.asarray(K, float), np.asarray(distortion, float).ravel()
+    corners = {m["id"]: np.array(m["corners"], float) for m in target["markers"]}
+    seen = {bank["id"]: [] for bank in target["banks"]}  # bank -> (picture number, corners, spots)
+
+    def row_of(bank, quad):
+        found = cv2.solvePnPGeneric(corners[bank["marker_id"]], quad, K, distortion, flags=cv2.SOLVEPNP_IPPE)
+        if not found[0]:
+            return None, 0.0
+        row = cv2.projectPoints(np.array(bank["points"], float), found[1][0], found[2][0], K, distortion)[0]
+        return row.reshape(-1, 2), float(np.median(np.linalg.norm(np.diff(row.reshape(-1, 2), axis=0), axis=1)))
+
+    for number, image in enumerate(images):
+        found, ids, _ = detector.detectMarkers(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
+        quads = dict(zip(() if ids is None else (int(k) for k in ids.ravel()), found))
+        for bank in target["banks"]:
+            if bank["marker_id"] not in quads:
+                continue
+            quad = quads[bank["marker_id"]].reshape(4, 2).astype(float)
+            row, pitch = row_of(bank, quad)
+            if row is None or not np.isfinite(row).all() or pitch < MIN_PLACE_PITCH_PX:
+                seen[bank["id"]].append((number, quad, np.zeros((0, 2))))
+                continue
+            low = np.maximum(0, row.min(0) - (PLACE_REACH + 1) * pitch).astype(int)
+            high = np.maximum(0, row.max(0) + (PLACE_REACH + 1) * pitch).astype(int)
+            crop = image[low[1]:high[1], low[0]:high[0]]
+            spots = np.zeros((0, 2))
+            if min(crop.shape[:2]) > 2:
+                # As long as the marker surveys' kernel is on a marker with this pitch.
+                spots = _spot_peaks(_spot_map(crop.min(axis=2), 4 * pitch))[0] + low
+            seen[bank["id"]].append((number, quad, spots))
+    result = {}
+    for bank in target["banks"]:
+        rows = seen[bank["id"]]
+        if len(rows) < MIN_LIGHT_PICTURES:
+            continue
+        quads = np.array([q for _, q, _ in rows])
+        row, pitch = row_of(bank, np.median(quads, axis=0))
+        still = np.median(np.abs(quads - np.median(quads, axis=0)).max(axis=(1, 2))) <= PLACE_TOLERANCE * pitch / 2
+        if row is None or not still or not np.isfinite(row).all():
+            continue
+        places = np.concatenate([np.c_[np.full(len(s), i), _row_places(s, row)] for i, _, s in rows])
+        near = (np.abs(places[:, 2]) <= 1.2) & (np.abs(places[:, 1] - 6.5) <= 6.5 + PLACE_REACH)
+        result[bank["id"]] = row, dict(_lights_off_places(places[near]), pictures=len(rows)), rows[0][0]
+    return result
+
+
 # ------------------------------------------------------------------ one-camera walkaround
 
 MIN_WALK_FRAMES = 8  # frames in which a bank's 14 LEDs must agree

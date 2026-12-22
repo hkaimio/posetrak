@@ -30,7 +30,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from app.pose.db_cache import decode_dot_candidates
-from posetrak.db.sync_repository import resolve_config_id
+from posetrak.db.sync_repository import same_timing
 from posetrak.markers.ranges import RunClock, add_range, load_ranges
 from posetrak.markers.review import Edit, add_edit, load_edits, parts
 
@@ -260,7 +260,7 @@ def same_files(conn: sqlite3.Connection, a: str, b: str) -> bool:
             for r in (a, b)]
     if rows[0][0] != rows[1][0]:
         return False
-    if resolve_config_id(conn, rows[0][1]) == resolve_config_id(conn, rows[1][1]):
+    if same_timing(conn, rows[0][1], rows[1][1]):
         return True
     old, new = run_files(conn, a), run_files(conn, b)
     return bool(set(old) & set(new)) and all(old[c] == new[c] for c in set(old) & set(new))
@@ -323,7 +323,7 @@ def _range_converter(conn: sqlite3.Connection, from_run: str, to_run: str):
     """Seconds of the old run's timing to seconds of the new run's, by the frame of one shared camera."""
     sync = [conn.execute("SELECT sync_config_id FROM detection_runs WHERE id=?", (r,)).fetchone()[0]
             for r in (from_run, to_run)]
-    if resolve_config_id(conn, sync[0]) == resolve_config_id(conn, sync[1]):
+    if same_timing(conn, sync[0], sync[1]):
         return lambda t: t
     old, new = RunClock(conn, from_run), RunClock(conn, to_run)
     cam = min(set(old.svid_by_cam) & set(new.svid_by_cam))

@@ -31,7 +31,7 @@ from typing import NamedTuple
 
 from posetrak.db.detection_producers import DetectionProducerRepository
 from posetrak.db.sync_lookup import load_sync_table
-from posetrak.db.sync_repository import POLICY, SyncConfigRepository
+from posetrak.db.sync_repository import POLICY, SyncConfigRepository, same_timing
 from posetrak.db.timed_observations import build_sync_job
 
 
@@ -69,6 +69,8 @@ def _time_map_times(
     clocks = {video_id: job.bind_video(video_id) for video_id in videos}
 
     def time_of(frame: int, video_id: str) -> float | None:
+        if video_id not in clocks:
+            return None
         estimate = clocks[video_id].time_for_frame(frame)
         return estimate.time_s if estimate.usable else None
 
@@ -94,7 +96,7 @@ def add_dots_to_sequence(
     sequence_id:
         The ``pose_observation_sequences`` row that receives them. Its sync
         configuration must be the run's, or frames would map to the wrong
-        timestamps.
+        timestamps; a version of the same timing with other cameras will do.
     cameras:
         ``camera_instances`` IDs to copy dots for; all cameras of the run when
         omitted.
@@ -138,7 +140,7 @@ def add_dots_to_sequence(
     ).fetchone()
     if run is None:
         raise ValueError(f"no detection_runs row with id {detection_run_id!r}")
-    if run[0] != sync_config_id:
+    if not same_timing(session, run[0], sync_config_id):
         raise ValueError(
             f"sync_config_id mismatch: sequence uses {sync_config_id!r}, detection run uses "
             f"{run[0]!r}; the frame-to-timestamp mapping would be wrong"
@@ -167,9 +169,12 @@ def add_dots_to_sequence(
     timing = SyncConfigRepository(session)
     config_format = timing._header(sync_config_id)[1]
     if config_format == POLICY:
+        # The run may be on a version of this timing that has more cameras; theirs have no time here.
+        timed = {row[0] for row in session.execute(
+            "SELECT shot_video_id FROM sync_map_videos WHERE sync_config_id=?", (sync_config_id,))}
         copied = {
             row[0]: camera_names[row[0]] for row in kp_rows
-            if row[0] in camera_by_video and (cameras is None or camera_by_video[row[0]] in cameras)
+            if row[0] in timed and row[0] in camera_by_video and (cameras is None or camera_by_video[row[0]] in cameras)
         }
         time_of = _time_map_times(session, detection_run_id, sequence_id, copied) if copied else None
     else:

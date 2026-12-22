@@ -141,9 +141,10 @@ main.add_command(runs_group, "runs")
 main.add_command(subject_group, "subject")
 
 from posetrak.cli.markers import markers_group  # noqa: E402
-from posetrak.cli.wand import wand_group  # noqa: E402
+import posetrak.cli.sync  # noqa: E402,F401 -- registers the timing commands on sync_group
+from posetrak.cli.beacon import beacon_group  # noqa: E402
 from posetrak.cli.plan import plan_group  # noqa: E402
 
 main.add_command(markers_group, "markers")
-main.add_command(wand_group, "wand")
+main.add_command(beacon_group, "beacon")
 main.add_command(plan_group, "plan")

@@ -6,8 +6,8 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
-import sys
 from pathlib import Path
 
 import click
@@ -15,9 +15,7 @@ import click
 from posetrak.cli._calibration import consent_options, give_capture
 from posetrak.db.calibrations import calibration_name
 from posetrak.db.db import (
-    add_capture_video,
     add_session_camera,
-    create_capture,
     create_mocap_session,
     create_session,
     open_registry,
@@ -28,11 +26,8 @@ from posetrak.db.db import (
     update_mocap_session,
 )
 from posetrak.db.import_extrinsics import import_extrinsics
-from posetrak.db.import_session_yaml import import_session_yaml
-from posetrak.db.import_sync_json import import_sync_json
 from posetrak.db.reassign_camera import Assignment, CameraReassignError, reassign_cameras
 from posetrak.db.trial_export import open_source_readonly
-from posetrak.db.video_hashes import verified_sha256
 
 from posetrak.cli._camera import resolve_camera_instance
 
@@ -72,6 +67,16 @@ def _resolve(conn: sqlite3.Connection, table: str, prefix: str | None) -> str | 
         return resolve_id_prefix(conn, table, prefix)
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
+
+
+def _session_row_id(conn: sqlite3.Connection, given: str | None) -> str:
+    """The mocap session *given* (id or prefix), or the database's only one."""
+    if given is not None:
+        return _resolve(conn, "mocap_sessions", given)
+    rows = conn.execute("SELECT id FROM mocap_sessions").fetchall()
+    if len(rows) != 1:
+        raise click.ClickException(f"The database has {len(rows)} mocap sessions; pass --session-id UUID.")
+    return rows[0][0]
 
 
 def _parse_camera_instances(
@@ -218,66 +223,6 @@ def session_edit(obj: dict, session_id: str, location: str | None, notes: str | 
     click.echo(f"session_id: {resolved}")
 
 
-@session_group.command("import-yaml")
-@click.argument("yaml_file", metavar="YAML_FILE")
-@click.option("--session-label", default="", metavar="S",
-              help="Override the 'name' field from the YAML as the session notes")
-@click.option("--dry-run", is_flag=True, default=False,
-              help="Print what would be created without writing to the database")
-@click.pass_obj
-def session_import_yaml(
-    obj: dict, yaml_file: str, session_label: str, dry_run: bool
-) -> None:
-    """Import a capture project YAML into a session database."""
-    registry = _open_registry(obj)
-
-    path = obj.get("session")
-    if not path:
-        registry.close()
-        raise click.UsageError(
-            "A session DB path is required. Use --session PATH or set $POSETRAK_SESSION_DB."
-        )
-    sess_path = Path(path)
-    is_new = not sess_path.exists()
-    try:
-        session_conn = open_session(sess_path) if not is_new else create_session(sess_path)
-    except (FileNotFoundError, ValueError) as exc:
-        registry.close()
-        raise click.ClickException(f"Error opening session db: {exc}") from exc
-
-    if is_new:
-        # See session_create's identical seeding for why: create_session()
-        # doesn't seed bundled defaults on its own (2026-08-23 e2e-testing
-        # follow-up).
-        seed_bundled_defaults(session_conn)
-
-    try:
-        result = import_session_yaml(
-            session_conn,
-            registry,
-            Path(yaml_file),
-            session_label=session_label or "",
-            dry_run=dry_run,
-        )
-    except Exception as exc:  # noqa: BLE001
-        session_conn.close()
-        registry.close()
-        raise click.ClickException(f"Error importing session YAML: {exc}") from exc
-    finally:
-        session_conn.close()
-        registry.close()
-
-    if dry_run:
-        return
-
-    click.echo(f"session_id: {result.session_id}")
-    for cam_key, iid in result.camera_instance_ids.items():
-        click.echo(f"  camera {cam_key}: instance={iid}")
-    for label, shot_id in result.shot_ids.items():
-        sync_id = result.sync_config_ids.get(label, "")
-        click.echo(f"  shot {label!r}: id={shot_id}  sync_config={sync_id}")
-
-
 # ---------------------------------------------------------------------------
 # session add-camera
 # ---------------------------------------------------------------------------
@@ -371,7 +316,7 @@ def _resolve_mode_and_intrinsics(
 @click.option("--capture", "capture_id", default=None, metavar="ID",
               help="Disambiguate which capture's mode/intrinsics to use, if a "
                    "camera was recalibrated between captures in the source.")
-@click.option("--session", "mocap_session_id", default=None, metavar="UUID",
+@click.option("--session-id", "mocap_session_id", default=None, metavar="UUID",
               help="mocap_sessions.id to add the camera(s) to. Only needed if "
                    "the target session DB already has more than one — a fresh "
                    "DB's sole session, or a newly created one, is used "
@@ -388,7 +333,7 @@ def session_add_camera(
 
     Copies camera_models/camera_modes/camera_instances/intrinsics_calibrations
     for each --camera from the source DB (any session or registry) into the
-    target session (--session, created if it doesn't exist yet), and links
+    target session database (created if it doesn't exist yet), and links
     each one via session_cameras. Does not touch captures, videos, trials,
     or tracking data — this is camera setup only, e.g. to start a new
     session pre-configured with an existing session's camera intrinsics.
@@ -435,7 +380,7 @@ def session_add_camera(
             else:
                 raise click.ClickException(
                     f"{len(existing)} mocap_sessions rows exist in {sess_path} — "
-                    "pass --session UUID to pick one."
+                    "pass --session-id UUID to pick one."
                 )
 
         for label_or_id in cameras:
@@ -480,7 +425,7 @@ def capture_group() -> None:
 
 
 @capture_group.command("list")
-@click.option("--session", default=None, metavar="UUID",
+@click.option("--session-id", "session", default=None, metavar="UUID",
               help="Filter by mocap_sessions.id")
 @click.pass_obj
 def capture_list(obj: dict, session: str | None) -> None:
@@ -601,39 +546,142 @@ def capture_show(obj: dict, capture_id: str) -> None:
             )
 
 
+def _print_planned(planned: list, json_mode: bool) -> None:
+    """Print the videos of a :class:`~posetrak.db.capture_folder.PlannedVideo` list, and those without a lens."""
+    rows = [{"camera": p.camera_label, "file": p.path.as_posix(), "frames": str(p.frame_count),
+             "fps": f"{p.fps:.3f}", "mode": p.mode_id[:8], "lens": (p.intrinsics_id or "NONE")[:8],
+             "sha256": p.sha256[:12]} for p in planned]
+    print_table(rows, columns=["camera", "file", "frames", "fps", "mode", "lens", "sha256"], json_mode=json_mode)
+    for p in planned:
+        if p.intrinsics_id is None:
+            click.echo(f"WARNING: {p.camera_label}'s mode {p.mode_id} has no default lens calibration; "
+                       "set one for this capture with: posetrak capture set-intrinsics CAPTURE CAMERA "
+                       "CALIBRATION, for coming ones with: posetrak calib default CALIBRATION", err=True)
+
+
+_VIDEO_OPTIONS = (
+    click.option("--video", "videos", multiple=True, metavar="[CAMERA=]PATH",
+                 help="A video file, with its camera (label or camera_instances.id, in the session or the "
+                      "registry). Without CAMERA it is the camera whose serial number the file states. "
+                      "Repeatable."),
+    click.option("--mode", "modes", multiple=True, metavar="CAMERA=MODE_ID",
+                 help="Camera mode of CAMERA's videos. Default: the only mode of the camera's model, else the "
+                      "first that matches the file's resolution and frame rate. Repeatable."),
+)
+
+
+def _video_options(command):
+    for option in reversed(_VIDEO_OPTIONS):
+        command = option(command)
+    return command
+
+
+def _video_files(values: tuple[str, ...]) -> list[tuple[str | None, Path]]:
+    """(camera or None, absolute path) of each ``[CAMERA=]PATH``."""
+    files = []
+    for value in values:
+        camera, sep, path = value.partition("=")
+        if not sep or Path(value).is_file():
+            camera, path = None, value
+        files.append((camera, Path(os.path.abspath(path))))
+    return files
+
+
+def _write_videos(obj: dict, conn: sqlite3.Connection, videos: tuple[str, ...], modes: tuple[str, ...], *,
+                  session_id: str, capture_id: str | None = None, label: str = "", number: int | None = None,
+                  extra=lambda capture_id: None) -> str:
+    """Check *videos* and write them, to a new capture unless *capture_id* is given, in one transaction.
+
+    *extra* is called with the capture's id for what else belongs in the transaction. Returns that id.
+    """
+    from app.setup.db_context import DBContext
+    from posetrak.db.capture_folder import FolderProblem, plan_chosen_videos, register_videos
+
+    registry_path = obj.get("registry")
+    registry = _open_registry(obj) if registry_path and Path(registry_path).is_file() else None
+    try:
+        ctx = DBContext(conn, session_id, registry)
+        try:
+            planned = plan_chosen_videos(ctx, conn, registry, _video_files(videos), dict(_pairs(modes, "--mode")),
+                                         capture_id, progress=lambda text: click.echo(text, err=True))
+        except FolderProblem as exc:
+            raise click.ClickException(f"Nothing was written:\n{exc}") from exc
+        try:
+            capture_id, _ = register_videos(ctx, planned, label=label, capture_number=number,
+                                            capture_id=capture_id, existing=capture_id is not None)
+            extra(capture_id)
+            conn.commit()
+        except (ValueError, sqlite3.Error) as exc:
+            conn.rollback()
+            raise click.ClickException(f"Nothing was written: {exc}") from exc
+    finally:
+        if registry is not None:
+            registry.close()
+    _print_planned(planned, obj["json_mode"])
+    return capture_id
+
+
 @capture_group.command("create")
-@click.option("--session", required=True, metavar="UUID")
-@click.option("--extrinsics", default=None, metavar="UUID",
-              help="extrinsic_calibrations.id; leave out to calibrate the capture later")
-@click.option("--number", type=int, default=None, metavar="N")
+@click.option("--session-id", "mocap_session_id", default=None, metavar="UUID",
+              help="mocap_sessions.id; only needed when the database has more than one")
+@click.option("--number", type=int, default=None, metavar="N", help="Capture number. Default: the next free one.")
 @click.option("--label", default="", metavar="S")
 @click.option("--notes", default="", metavar="S")
+@_video_options
+@click.option("--person", "persons", multiple=True, metavar="NAME[=SKELETON]",
+              help="A person in the capture, with the default skeleton (id, name or id prefix in the session). "
+                   "Repeatable.")
+@click.option("--object", "objects", multiple=True, metavar="NAME=BODY",
+              help="An object tracked with markers, with its marker body (id, name or id prefix in the "
+                   "session). Repeatable.")
 @click.pass_obj
-def capture_create(
-    obj: dict,
-    session: str,
-    extrinsics: str | None,
-    number: int | None,
-    label: str,
-    notes: str,
-) -> None:
-    """Create a new capture within a session."""
+def capture_create(obj: dict, mocap_session_id: str | None, number: int | None, label: str, notes: str,
+                   videos: tuple[str, ...], modes: tuple[str, ...], persons: tuple[str, ...],
+                   objects: tuple[str, ...]) -> None:
+    """Create a capture from video files, as New capture does in the application.
+
+    Cameras known only to the registry are copied into the session. Each video
+    gets the default lens calibration of its camera mode, and the hash of its
+    content is stored. Everything is checked first: either the whole capture is
+    written or nothing. Videos can be added later with 'capture add-video'.
+
+    The capture gets no camera calibration: solve one from it, or give it one of
+    the session with 'extrinsics use'.
+
+    Example:
+
+        posetrak --session S.db capture create --label "walk 1" \\
+            --video cam1=/data/walk1/cam1.mp4 --video /data/walk1/GX010112.MP4 \\
+            --person Ann
+    """
+    from posetrak.db.manage_subject import NewObject, NewPerson, create_capture_subjects
+
     conn = _open_session_required(obj)
     try:
-        session_id = _resolve(conn, "mocap_sessions", session)
-        extrinsics_id = _resolve(conn, "extrinsic_calibrations", extrinsics)
-        shot_id = create_capture(
-            conn,
-            session_id,
-            extrinsics_id,
-            capture_number=number,
-            label=label or "",
-            notes=notes or "",
-        )
+        session_id = _session_row_id(conn, mocap_session_id)
+        if number is not None and conn.execute(
+                "SELECT 1 FROM captures WHERE session_id = ? AND capture_number = ?",
+                (session_id, number)).fetchone():
+            raise click.ClickException(f"The session has a capture number {number} already.")
+        people = []
+        for value in persons:
+            name, _, skeleton = value.partition("=")
+            people.append(NewPerson(name.strip(), _resolve(conn, "skeletons", skeleton or None)))
+        props = [NewObject(name.strip(), _resolve(conn, "marker_body_definitions", body))
+                 for name, body in _pairs(objects, "--object")]
+        names = [subject.name for subject in (*people, *props)]
+        if "" in names or len(set(names)) < len(names):
+            raise click.UsageError("Persons and objects of a capture need different, non-empty names.")
+
+        def subjects(capture_id: str) -> None:
+            conn.execute("UPDATE captures SET notes = ? WHERE id = ?", (notes or None, capture_id))
+            create_capture_subjects(conn, capture_id, people, props)
+
+        capture_id = _write_videos(obj, conn, videos, modes, session_id=session_id, label=label, number=number,
+                                   extra=subjects)
     finally:
         conn.close()
-
-    click.echo(f"capture_id: {shot_id}")
+    click.echo(f"capture_id: {capture_id}")
 
 
 def _pairs(values: tuple[str, ...], option: str) -> list[tuple[str, str]]:
@@ -671,7 +719,7 @@ def _recording_cameras(conn: sqlite3.Connection, doc: dict | None) -> dict[str, 
 
 @capture_group.command("import")
 @click.argument("folder", type=click.Path(exists=True, file_okay=False, path_type=Path))
-@click.option("--session", "mocap_session_id", default=None, metavar="UUID",
+@click.option("--session-id", "mocap_session_id", default=None, metavar="UUID",
               help="mocap_sessions.id; only needed when the database has more than one")
 @click.option("--number", type=int, default=None, metavar="N",
               help="Capture number. Default: the number ending the folder name (capture-031 -> 31), "
@@ -754,14 +802,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
         registry_path = obj.get("registry")
         if registry_path and Path(registry_path).is_file():
             registry = _open_registry(obj)
-        if mocap_session_id is not None:
-            session_id = _resolve(conn, "mocap_sessions", mocap_session_id)
-        else:
-            rows = conn.execute("SELECT id FROM mocap_sessions").fetchall()
-            if len(rows) != 1:
-                raise click.ClickException(
-                    f"The database has {len(rows)} mocap sessions; pass --session UUID.")
-            session_id = rows[0][0]
+        session_id = _session_row_id(conn, mocap_session_id)
         ctx = DBContext(conn, session_id, registry)
         try:
             doc = capture_json.read(folder)
@@ -840,7 +881,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
             raise click.ClickException(f"{folder} was not registered:\n{exc}") from exc
         without = {m.camera for m in missing}
         again = ("copy it there and import the folder again" if doc is not None
-                 else "add it later with: posetrak capture add-video")
+                 else "add it later with: posetrak capture add-video --capture CAPTURE --video CAMERA=PATH")
         for m in missing:
             click.echo(f"WARNING: {m.camera}: {m.path} is missing and is left out; {again}", err=True)
         with_video = {p.instance_id for p in planned} | {r[0] for r in conn.execute(
@@ -861,16 +902,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                 raise click.ClickException(f"The session has a capture number {number} already; pass --number.")
         if label is None:
             label = (doc["capture"].get("label") if doc else None) or folder.name
-        rows = [{"camera": p.camera_label, "file": p.path.as_posix(), "frames": str(p.frame_count),
-                 "fps": f"{p.fps:.3f}", "mode": p.mode_id[:8], "lens": (p.intrinsics_id or "NONE")[:8],
-                 "sha256": p.sha256[:12]} for p in planned]
-        print_table(rows, columns=["camera", "file", "frames", "fps", "mode", "lens", "sha256"],
-                    json_mode=obj["json_mode"])
-        for p in planned:
-            if p.intrinsics_id is None:
-                click.echo(f"WARNING: {p.camera_label}'s mode {p.mode_id} has no default lens calibration; "
-                           "set one for this capture with: posetrak capture set-intrinsics CAPTURE CAMERA "
-                           "CALIBRATION, for coming ones with: posetrak calib default CALIBRATION", err=True)
+        _print_planned(planned, obj["json_mode"])
         if dry_run:
             click.echo("Dry run: nothing written.", err=True)
             return
@@ -979,44 +1011,21 @@ def capture_write_folder(obj: dict, capture: str, folder: Path | None) -> None:
 
 
 @capture_group.command("add-video")
-@click.option("--shot", required=True, metavar="UUID",
-              help="Capture number, id or unique id prefix")
-@click.option("--camera-instance", required=True, metavar="UUID")
-@click.option("--file", "file_path", required=True, metavar="PATH")
-@click.option("--first-frame", required=True, type=int, metavar="N")
-@click.option("--last-frame", required=True, type=int, metavar="N")
-@click.option("--fps", required=True, type=float, metavar="F")
+@click.option("--capture", required=True, metavar="N", help="Capture number, id or unique id prefix")
+@_video_options
 @click.pass_obj
-def capture_add_video(
-    obj: dict,
-    shot: str,
-    camera_instance: str,
-    file_path: str,
-    first_frame: int,
-    last_frame: int,
-    fps: float,
-) -> None:
-    """Add a video file record to a capture."""
+def capture_add_video(obj: dict, capture: str, videos: tuple[str, ...], modes: tuple[str, ...]) -> None:
+    """Add video files to a capture, with the checks and defaults of 'capture create'."""
+    if not videos:
+        raise click.UsageError("Give at least one --video.")
     conn = _open_session_required(obj)
     try:
-        shot_id = _resolve(conn, "captures", shot)
-        camera_instance_id = _resolve(conn, "camera_instances", camera_instance)
-        video_id = add_capture_video(
-            conn,
-            shot_id,
-            camera_instance_id,
-            file_path,
-            first_frame,
-            last_frame,
-            fps,
-            verified_sha256(file_path) if Path(file_path).is_file() else None,
-        )
-    except ValueError as exc:  # an unresolved id, or an unsupported picture orientation
-        raise click.ClickException(str(exc)) from exc
+        capture_id = _resolve(conn, "captures", capture)
+        session_id = conn.execute("SELECT session_id FROM captures WHERE id = ?", (capture_id,)).fetchone()[0]
+        _write_videos(obj, conn, videos, modes, session_id=session_id, capture_id=capture_id)
     finally:
         conn.close()
-
-    click.echo(f"capture_video_id: {video_id}")
+    click.echo(f"capture_id: {capture_id}")
 
 
 @capture_group.command("set-intrinsics")
@@ -1118,19 +1127,19 @@ def extrinsics_group() -> None:
 
 
 @extrinsics_group.command("import")
-@click.option("--session", required=True, metavar="UUID",
-              help="mocap_sessions.id")
+@click.option("--session-id", "session", default=None, metavar="UUID",
+              help="mocap_sessions.id; only needed when the database has more than one")
 @click.option("--calib", required=True, metavar="TOML_PATH")
 @click.option("--camera-instance", multiple=True, metavar="SPEC",
               help="cam1=<uuid> pairs or single UUID")
 @click.option("--method", default="pose2sim", metavar="S")
-@click.option("--shot", default=None, metavar="UUID",
+@click.option("--capture", "shot", default=None, metavar="UUID",
               help="Capture number, id or unique id prefix to link after import (sets extrinsic_calibration_id)")
 @consent_options
 @click.pass_obj
 def extrinsics_import(
     obj: dict,
-    session: str,
+    session: str | None,
     calib: str,
     camera_instance: tuple[str, ...],
     method: str,
@@ -1147,8 +1156,8 @@ def extrinsics_import(
     try:
         # Resolved first, so that a mistyped capture stores nothing.
         shot_id = _resolve(conn, "captures", shot) if shot else None
+        session_id = _session_row_id(conn, session)
         try:
-            session_id = _resolve(conn, "mocap_sessions", session)
             result = import_extrinsics(
                 conn,
                 session_id,
@@ -1174,7 +1183,7 @@ def extrinsics_import(
 
 
 @extrinsics_group.command("list")
-@click.option("--session", default=None, metavar="UUID",
+@click.option("--session-id", "session", default=None, metavar="UUID",
               help="Filter by mocap_sessions.id")
 @click.pass_obj
 def extrinsics_list(obj: dict, session: str | None) -> None:
@@ -1220,54 +1229,11 @@ def extrinsics_list(obj: dict, session: str | None) -> None:
 
 @click.group("sync")
 def sync_group() -> None:
-    """Manage sync configurations."""
-
-
-@sync_group.command("import")
-@click.option("--shot", required=True, metavar="UUID",
-              help="Capture number, id or unique id prefix")
-@click.option("--sync-json", required=True, metavar="JSON_PATH")
-@click.option("--camera-instance", multiple=True, metavar="SPEC")
-@click.option("--notes", default="", metavar="S",
-              help="Description of the sync method (e.g. 'LED detection', 'manual')")
-@click.pass_obj
-def sync_import(
-    obj: dict,
-    shot: str,
-    sync_json: str,
-    camera_instance: tuple[str, ...],
-    notes: str,
-) -> None:
-    """Import camera sync anchors from a sync JSON file."""
-    cam_inst = _parse_camera_instances(camera_instance)
-    if cam_inst is None:
-        raise click.UsageError("At least one --camera-instance is required.")
-
-    conn = _open_session_required(obj)
-    try:
-        shot_id = _resolve(conn, "captures", shot)
-        result = import_sync_json(
-            conn,
-            shot_id,
-            Path(sync_json),
-            cam_inst,
-            notes=notes or "",
-        )
-    except Exception as exc:  # noqa: BLE001
-        conn.close()
-        raise click.ClickException(f"Error importing sync: {exc}") from exc
-    finally:
-        conn.close()
-
-    click.echo(f"sync_config_id: {result.sync_config_id}")
-    for cam_key, iid in result.camera_instance_ids.items():
-        click.echo(f"  {cam_key}  instance={iid}")
-    if result.skipped:
-        click.echo(f"  skipped: {', '.join(sorted(result.skipped))}")
+    """Synchronise cameras: analyse, select and inspect the timing of captures."""
 
 
 @sync_group.command("list")
-@click.option("--shot", default=None, metavar="UUID",
+@click.option("--capture", "shot", default=None, metavar="UUID",
               help="Only this capture (number, id or unique id prefix)")
 @click.pass_obj
 def sync_list(obj: dict, shot: str | None) -> None:

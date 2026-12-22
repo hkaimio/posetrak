@@ -108,8 +108,8 @@ def test_the_dialog_builds_the_run_of_the_command_for_a_subject_with_dots(qapp, 
     assert box.choice() == subjects.DotChoice("dots", "trial")            # decisions on by default
 
     cli_run, _ = command_run(conn, path, binary, tmp_path / "cli", monkeypatch, "--placement-set", set_id[:8],
-                             "--dot-detection-run", "dots", "--dot-edits-trial", "trial",
-                             "--start-time", "0", "--end-time", "3")
+                             "--detection-run", "dots", "--dot-edits-trial", "trial",
+                             "--start", "0", "--end", "3")
     assert {k: ui_run[k] for k in RUN} == {k: cli_run[k] for k in RUN}
     assert ui_run["dot"].placement_set_id == set_id and ui_run["dot"].rules
     assert _config_content(conn, ui_run["config_id"]) == _config_content(conn, cli_run["config_id"])
@@ -145,7 +145,7 @@ def test_decisions_reaching_into_a_score_range_are_named(qapp, scene, monkeypatc
     widget._markers_box._decisions.setChecked(False)
     assert warning.isHidden()
     _, output = command_run(conn, path, binary, tmp_path / "cli", monkeypatch, "--placement-set", set_id,
-                            "--dot-detection-run", "dots", "--dot-edits-trial", "trial")
+                            "--detection-run", "dots", "--dot-edits-trial", "trial")
     assert "reach into score range 'B'" in output
 
 

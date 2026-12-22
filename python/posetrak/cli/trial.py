@@ -57,26 +57,25 @@ def trial_sync_group():
     """Inspect or explicitly change a trial's effective synchronization."""
 
 
-def _trial_sync_session(ctx, *, readonly=False, allow_live=False):
+def _trial_sync_session(ctx, *, readonly=False):
     from posetrak.analysis.wand_demonstrator import connect
 
     session_path = ctx.obj.get("session")
     if not session_path:
         fail("--session / POSETRAK_SESSION_DB is required for trial sync.")
-    return connect(Path(session_path), readonly=readonly, allow_live=allow_live)
+    return connect(Path(session_path), readonly=readonly)
 
 
 @trial_sync_group.command("set")
 @click.argument("trial")
 @click.argument("config")
 @click.option("--reason")
-@click.option("--allow-live", is_flag=True, help="Authorize writes to an unmarked session.")
 @click.pass_context
-def cmd_sync_set(ctx, trial, config, reason, allow_live):
+def cmd_sync_set(ctx, trial, config, reason):
     from posetrak.db.trial_sync import set_trial_effective_config
 
     try:
-        with _trial_sync_session(ctx, allow_live=allow_live) as conn:
+        with _trial_sync_session(ctx) as conn:
             trial = resolve_id_prefix(conn, "trials", trial)
             config = resolve_id_prefix(conn, "sync_configs", config)
             entry = set_trial_effective_config(conn, trial, config, reason)
@@ -293,12 +292,12 @@ def cmd_show(ctx: click.Context, trial_id: str) -> None:
 
     tracking_runs = conn.execute(
         "SELECT tr.id, COALESCE(sp.person_name, 'unnamed') AS person_name, "
-        "       tr.status, tr.created_at "
+        "       tr.status, tr.ran_at "
         "FROM tracking_runs tr "
         "LEFT JOIN pose_observation_sequences pos ON pos.id = tr.observation_sequence_id "
         "LEFT JOIN sequence_persons sp ON sp.sequence_id = pos.id "
         "WHERE tr.trial_id = ? "
-        "ORDER BY tr.created_at",
+        "ORDER BY tr.ran_at",
         (trial_id,),
     ).fetchall()
 
@@ -338,7 +337,7 @@ def cmd_show(ctx: click.Context, trial_id: str) -> None:
         click.echo(f"Tracking runs ({len(tracking_runs)}):")
         print_table(
             [dict(r) for r in tracking_runs],
-            columns=["id", "person_name", "status", "created_at"],
+            columns=["id", "person_name", "status", "ran_at"],
             json_mode=False,
         )
     else:

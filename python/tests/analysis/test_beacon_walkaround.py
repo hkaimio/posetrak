@@ -122,7 +122,7 @@ def test_a_walk_around_two_back_to_back_banks_recovers_them_in_the_first_tags_fr
         assert b["spread_deg"] > 100 and b["frames_used"] >= 40
         assert abs(b["pitch_mm"][1] - 33.0) < 0.5
     assert report["reference_tag"] == 70
-    assert "bank 2 (tag 71)" in render_walkaround_report(report)
+    assert "bank 2 (marker 71)" in render_walkaround_report(report)
 
 
 def test_a_reversed_bank_and_sightings_of_something_else():
@@ -151,7 +151,7 @@ def test_faces_that_no_frame_links_are_refused():
 
     assert target is None
     assert report["banks"][0]["refusal"] is None
-    assert "not linked to tag 70" in report["banks"][1]["refusal"]
+    assert "not linked to marker 70" in report["banks"][1]["refusal"]
 
 
 def test_too_narrow_a_walk_is_refused():
@@ -177,7 +177,7 @@ def test_a_bank_bound_to_the_wrong_tag_is_refused():
     far[1]["leds"] = far[1]["leds"] + [0, 0, 1.0]
     target, report = _survey(_walk(np.arange(0, 360, 2.0), far, _anchors()), far)
     assert target is None
-    assert "not this tag's bank" in report["banks"][1]["refusal"]
+    assert "not this marker's bank" in report["banks"][1]["refusal"]
 
 
 def test_edge_width_tells_a_blurred_tag():
@@ -239,8 +239,8 @@ def test_walkaround_command_surveys_a_rendered_video(tmp_path, monkeypatch):
                         lambda obj, session, calibration: Intrinsics(state, 1280, 720, "intr"))
     session = tmp_path / "session.db"
     session.write_bytes(b"")
-    args = ["wand", "beacon", "walkaround", "--database", str(session), "--video", str(video),
-            "--intrinsics", "intr", "--bank", "1=70", "--bank", "2=71", "--tag-size", str(TAG),
+    args = ["--session", str(session), "beacon", "calibrate-video", "--video", str(video),
+            "--intrinsics", "intr", "--bank", "1=70", "--bank", "2=71", "--marker-size", str(TAG),
             "--anchor-markers", "90,91,92,93", "--stride", "1", "--workers", "2", "--id", "walk-70"]
 
     result = CliRunner().invoke(main, args)
@@ -254,7 +254,7 @@ def test_walkaround_command_surveys_a_rendered_video(tmp_path, monkeypatch):
         error = np.abs(np.array(bank["points"]) - _in_tag_frame(face["leds"], reference)).max()
         assert error < 0.0033, error  # a tenth of the pitch
     assert (tmp_path / "session.wand-targets" / "walk-70.survey-report.json").is_file()
-    assert "bank 2 (tag 71)" in result.output
+    assert "bank 2 (marker 71)" in result.output
 
 
 

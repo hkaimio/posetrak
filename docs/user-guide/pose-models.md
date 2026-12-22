@@ -28,7 +28,7 @@ Both models stay selectable at any time.
 On the command line:
 
 ```
-posetrak -s session.db detect run --capture <id> --sync <id> --start 12 --end 105
+posetrak -s session.db detect run --capture <id> --sync-config <id> --start 12 --end 105
 posetrak -s session.db detect run ... --accept-licences      # no terminal: accept the licences named above
 posetrak -s session.db detect run ... --pose-model rtmpose-l-133kp
 ```
@@ -70,12 +70,12 @@ consenting performers.
 
 ## Running SOMA-77 on boxes you already have
 
-`--segmentation RUN` takes the person boxes from a segmentation, and `--from-run RUN` reuses the boxes and track
+`--seg-run RUN` takes the person boxes from a segmentation, and `--from-run RUN` reuses the boxes and track
 ids of an earlier detection run, so a new pose model can be tried without detecting people again:
 
 ```
-posetrak -s session.db detect run --capture <id> --sync <id> --start 12 --end 105 \
-    --segmentation <seg run>              # boxes from the masks; heatmaps are gated by the person's mask
-posetrak -s session.db detect run --capture <id> --sync <id> --start 12 --end 105 \
+posetrak -s session.db detect run --capture <id> --sync-config <id> --start 12 --end 105 \
+    --seg-run <seg run>              # boxes from the masks; heatmaps are gated by the person's mask
+posetrak -s session.db detect run --capture <id> --sync-config <id> --start 12 --end 105 \
     --from-run <detection run>            # boxes and track assignments of that run
 ```

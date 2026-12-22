@@ -235,10 +235,25 @@ def test_scene_marker_list_empty_session(cli_runner: CliRunner, session_db_path:
     result = cli_runner.invoke(
         main,
         ["--session", str(session_db_path), "extrinsics", "scene-marker", "list",
-         "--session", session_id],
+         "--session-id", session_id],
     )
     assert result.exit_code == 0, result.output
     assert "No scene markers" in result.output
+
+
+def test_the_session_id_is_needed_only_with_several_sessions(
+    cli_runner: CliRunner, session_with_scene_markers,
+) -> None:
+    db_path, _ = session_with_scene_markers
+    args = ["--session", str(db_path), "extrinsics", "scene-marker", "list"]
+    only = cli_runner.invoke(main, args)
+    assert only.exit_code == 0 and "tag:7" in only.output
+    conn = open_session(db_path)
+    create_mocap_session(conn, location="other")
+    conn.commit()
+    conn.close()
+    several = cli_runner.invoke(main, args)
+    assert several.exit_code == 1 and "2 mocap sessions; pass --session-id" in several.output
 
 
 def test_scene_marker_list_shows_both(
@@ -247,7 +262,7 @@ def test_scene_marker_list_shows_both(
     db_path, session_id = session_with_scene_markers
     result = cli_runner.invoke(
         main,
-        ["--session", str(db_path), "extrinsics", "scene-marker", "list", "--session", session_id],
+        ["--session", str(db_path), "extrinsics", "scene-marker", "list", "--session-id", session_id],
     )
     assert result.exit_code == 0, result.output
     assert "rig:calib-box" in result.output
@@ -261,14 +276,14 @@ def test_scene_marker_delete_removes_row(
     result = cli_runner.invoke(
         main,
         ["--session", str(db_path), "extrinsics", "scene-marker", "delete",
-         "--session", session_id, "rig:calib-box"],
+         "--session-id", session_id, "rig:calib-box"],
     )
     assert result.exit_code == 0, result.output
     assert "Deleted" in result.output
 
     result = cli_runner.invoke(
         main,
-        ["--session", str(db_path), "extrinsics", "scene-marker", "list", "--session", session_id],
+        ["--session", str(db_path), "extrinsics", "scene-marker", "list", "--session-id", session_id],
     )
     assert "rig:calib-box" not in result.output
     assert "tag:7" in result.output
@@ -281,7 +296,7 @@ def test_scene_marker_delete_missing_label_errors(
     result = cli_runner.invoke(
         main,
         ["--session", str(db_path), "extrinsics", "scene-marker", "delete",
-         "--session", session_id, "nonexistent"],
+         "--session-id", session_id, "nonexistent"],
     )
     assert result.exit_code != 0
 
@@ -323,7 +338,7 @@ def test_scene_marker_groups_lists_named_groups_only(
     result = cli_runner.invoke(
         main,
         ["--session", str(db_path), "extrinsics", "scene-marker", "groups",
-         "--session", session_id],
+         "--session-id", session_id],
     )
     assert result.exit_code == 0, result.output
     assert "room7" in result.output
@@ -337,7 +352,7 @@ def test_scene_marker_groups_empty_when_none_named(
     result = cli_runner.invoke(
         main,
         ["--session", str(db_path), "extrinsics", "scene-marker", "groups",
-         "--session", session_id],
+         "--session-id", session_id],
     )
     assert result.exit_code == 0, result.output
     assert "No named scene-marker groups" in result.output
@@ -350,13 +365,13 @@ def test_scene_marker_delete_scoped_to_group(
     result = cli_runner.invoke(
         main,
         ["--session", str(db_path), "extrinsics", "scene-marker", "delete",
-         "--session", session_id, "--group", "room7", "tag:3"],
+         "--session-id", session_id, "--group", "room7", "tag:3"],
     )
     assert result.exit_code == 0, result.output
 
     result = cli_runner.invoke(
         main,
-        ["--session", str(db_path), "extrinsics", "scene-marker", "list", "--session", session_id],
+        ["--session", str(db_path), "extrinsics", "scene-marker", "list", "--session-id", session_id],
     )
     # room8's tag:3 (same label, different group) must survive.
     assert result.output.count("tag:3") == 1
@@ -418,7 +433,7 @@ def test_box_video_writes_only_a_passing_calibration(box_session, monkeypatch, o
     monkeypatch.setattr("posetrak.cli.extrinsics_rig.calibrate_from_box_video",
                         lambda *a, **k: _fake_box_result(ok))
 
-    res = _run_box_video(path, body_id, ["--write"])
+    res = _run_box_video(path, body_id, ["--store"])
 
     conn = sqlite3.connect(path)
     n_calibrations = conn.execute("SELECT COUNT(*) FROM extrinsic_calibrations").fetchone()[0]

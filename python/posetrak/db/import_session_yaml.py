@@ -63,7 +63,7 @@ Top-level fields::
 Notes
 -----
 * ``shots.extrinsic_calibration_id`` is left NULL; set it later with
-  ``posetrak-db extrinsics import --shot <id>``.
+  ``posetrak extrinsics import --capture <id>``.
 * Camera lookup by label queries ``camera_instances.label = cam_key`` in the
   registry; raises ``ValueError`` if no unique match is found.
 """

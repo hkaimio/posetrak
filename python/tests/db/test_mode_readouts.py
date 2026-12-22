@@ -114,8 +114,8 @@ def test_a_moving_wand_fit_is_kept_per_mode(stored_fixture):  # noqa: F811
     assert fitted_readouts(conn, config) == {"mode": (7.0, [7.0, 7.0, 7.0], None)}
 
 
-def _cli(*args, registry):
-    return CliRunner().invoke(main, ["--registry", str(registry), "wand", "readout", *args])
+def _cli(database, *args, registry):
+    return CliRunner().invoke(main, ["--registry", str(registry), "--session", database, "sync", "readout", *args])
 
 
 def test_readout_commands(stored_fixture, tmp_path):  # noqa: F811
@@ -129,13 +129,11 @@ def test_readout_commands(stored_fixture, tmp_path):  # noqa: F811
     registry.close()
     database = str(tmp_path / "session.db")
 
-    shown = _cli("show", "--database", database, "--config-id", config[:8], registry=tmp_path / "r.db")
+    shown = _cli(database, "show", "--sync-config", config[:8], registry=tmp_path / "r.db")
     assert shown.exit_code == 0, shown.output
     assert "mode  " in shown.output and "no readout; analysis fits 7.00, 7.00, 7.00 ms -> keeps 7.00 ms" in shown.output
 
-    refused = _cli("set", "--database", database, "--mode", "mode", "--ms", "7.6", registry=tmp_path / "r.db")
-    assert refused.exit_code == 1 and "unmarked/live" in refused.output
-    result = _cli("set", "--database", database, "--allow-live", "--mode", "mode", "--ms", "7.6",
+    result = _cli(database, "set", "--mode", "mode", "--ms", "7.6",
                   registry=tmp_path / "registry.db")
     assert result.exit_code == 0, result.output
     assert "7.60 ms, entered by hand (stored in the session and registry)" in result.output
@@ -143,7 +141,7 @@ def test_readout_commands(stored_fixture, tmp_path):  # noqa: F811
     assert mode_readout(registry, "mode").readout_ms == 7.6
     registry.close()
 
-    kept = _cli("keep", "--database", database, "--allow-live", "--config-id", config,
+    kept = _cli(database, "keep", "--sync-config", config,
                 registry=tmp_path / "missing.db")
     assert kept.exit_code == 0, kept.output
     assert f"7.00 ms, kept from wand analysis {config[:8]} (stored in the session)" in kept.output
@@ -168,8 +166,8 @@ def test_the_cli_skips_a_camera_without_readout_loudly(stored_fixture, tmp_path,
 
     monkeypatch.setattr(wand_demonstrator, "analyze", analyze)
     result = CliRunner().invoke(main, [
-        "wand", "analyze", "--database", str(tmp_path / "session.db"), "--allow-live",
-        "--capture-id", "capture", "--target", str(target)])
+        "--session", str(tmp_path / "session.db"), "sync", "analyze",
+        "--capture", "capture", "--target", str(target)])
 
     assert "WARNING: no timing for this camera. Skipping" in result.output
     assert "camera mode mode2 has no readout" in result.output

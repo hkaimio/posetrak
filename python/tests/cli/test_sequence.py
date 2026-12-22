@@ -52,7 +52,7 @@ def _invoke(args: list[str], session_path: Path):
 def _detect(session_path: Path, capture_id: str, sync_id: str, *extra: str) -> str:
     """Run `detect run` over the seeded capture and return the new run's ID."""
     result = _invoke(
-        ["detect", "run", "--capture", capture_id, "--sync", sync_id, "--start", "0", "--end", "1", *extra],
+        ["detect", "run", "--capture", capture_id, "--sync-config", sync_id, "--start", "0", "--end", "1", *extra],
         session_path,
     )
     assert result.exit_code == 0, result.output

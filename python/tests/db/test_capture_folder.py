@@ -149,3 +149,107 @@ def test_capture_import_command(session, folder, tmp_path):
     result = runner.invoke(main, ["--session", str(path), "--registry", str(tmp_path / "no-registry.db"),
                                   "capture", "list"])
     assert "capture-007" in result.output and " 7 " in result.output
+
+
+# --- capture create and add-video: the New capture wizard on the command line ---------------------
+
+
+def _capture(session, *args):
+    result = CliRunner().invoke(main, ["--session", str(session[1]), "capture", *map(str, args)])
+    return result.exit_code, result.output
+
+
+def _rows(session, columns="camera_instance_id, camera_mode_id, intrinsics_calibration_id, sha256"):
+    return [tuple(r) for r in session[0].execute(
+        f"SELECT {columns} FROM capture_videos ORDER BY file_path")]  # noqa: S608
+
+
+def test_create_writes_what_the_wizard_writes(session, tmp_path, monkeypatch):
+    from app.setup import video_probe
+
+    conn = session[0]
+    insert(conn, "skeletons", id="skel", name="Ann's", yaml_content="joints: []", created_at="2026-01-01")
+    insert(conn, "marker_body_definitions", id="body", name="bokken", yaml_content="x", created_at="2026-01-01")
+    conn.execute("UPDATE camera_instances SET serial_number = 'S2' WHERE id = 'inst-b'")
+    conn.commit()
+    one, two = _video(tmp_path / "v" / "1.mp4"), _video(tmp_path / "v" / "2.mp4", fps=60.0)
+
+    def state_serial(path, result):
+        result.serial_number = "S2" if path.name == "2.mp4" else None
+
+    monkeypatch.setattr(video_probe, "_try_enrich_with_exiftool", state_serial)
+
+    code, output = _capture(session, "create", "--label", "walk", "--notes", "wet floor", "--number", 4,
+                            "--video", f"cam_a={one}", "--video", two, "--person", "Ann=Ann's", "--person", "Bo",
+                            "--object", "sword=bokken")
+
+    assert code == 0, output
+    capture, number, label, notes = conn.execute(
+        "SELECT id, capture_number, label, notes FROM captures").fetchone()
+    assert (number, label, notes) == (4, "walk", "wet floor") and f"capture_id: {capture}" in output
+    assert _rows(session) == [("inst-a", "mode-30", "lens-30", hashlib.sha256(one.read_bytes()).hexdigest()),
+                              ("inst-b", "mode-60", "lens-60", hashlib.sha256(two.read_bytes()).hexdigest())]
+    assert _rows(session, "file_path, first_video_frame, last_video_frame") == [
+        (one.as_posix(), 0, 4), (two.as_posix(), 0, 4)]
+    assert [tuple(r) for r in conn.execute(
+        "SELECT name, default_skeleton_id FROM capture_persons ORDER BY name")] == [("Ann", "skel"), ("Bo", None)]
+    assert [tuple(r) for r in conn.execute("SELECT name, marker_body_definition_id FROM capture_objects")] == [
+        ("sword", "body")]
+
+
+def test_create_takes_a_chosen_mode_and_else_the_wizards(session, tmp_path):
+    video = _video(tmp_path / "v.mp4", size=(32, 32))
+    code, output = _capture(session, "create", "--video", f"cam_a={video}")
+    assert code == 1 and "no mode of the camera's model matches" in output, output
+    code, output = _capture(session, "create", "--video", f"cam_a={video}", "--mode", "cam_a=mode-60")
+    assert code == 0, output
+    # A model with one mode gets it whatever the file looks like, as in the wizard.
+    conn = session[0]
+    insert(conn, "camera_models", id="m1", manufacturer="x", model_name="one mode")
+    insert(conn, "camera_modes", id="only", camera_model_id="m1", width_px=1920, height_px=1080, nominal_fps=120)
+    insert(conn, "camera_instances", id="inst-d", camera_model_id="m1", label="cam_d")
+    conn.commit()
+    code, output = _capture(session, "create", "--video", f"cam_d={video}")
+    assert code == 0 and "has no default lens calibration" in output, output
+    assert sorted(_rows(session)[i][1:3] for i in (0, 1)) == [("mode-60", "lens-60"), ("only", None)]
+
+
+@pytest.mark.parametrize(("options", "reason"), [
+    (["--video", "cam_a={dir}/none.mp4"], "not found"),
+    (["--video", "nobody={dir}/v.mp4"], "no camera with this label or id"),
+    (["--video", "{dir}/v.mp4"], "name its camera with --video CAMERA=v.mp4"),
+    (["--video", "cam_a={dir}/broken.mp4"], "cannot be read as a video"),
+    (["--video", "cam_a={dir}/v.mp4", "--video", "cam_b={dir}/v.mp4"], "given twice"),
+    (["--video", "cam_a={dir}/v.mp4", "--person", "Ann", "--object", "Ann=body"], "different, non-empty names"),
+    (["--number", "1"], "has a capture number 1 already"),
+])
+def test_create_writes_nothing_when_anything_is_wrong(session, tmp_path, options, reason):
+    conn = session[0]
+    insert(conn, "marker_body_definitions", id="body", name="b", yaml_content="x", created_at="2026-01-01")
+    insert(conn, "captures", id="old", session_id="s", capture_number=1)
+    conn.commit()
+    _video(tmp_path / "v.mp4")
+    (tmp_path / "broken.mp4").write_bytes(b"no video")
+
+    code, output = _capture(session, "create", *(o.format(dir=tmp_path) for o in options))
+
+    assert code != 0 and reason in output, output
+    assert [r[0] for r in conn.execute("SELECT id FROM captures")] == ["old"]
+    assert _rows(session) == [] and conn.execute("SELECT COUNT(*) FROM capture_persons").fetchone()[0] == 0
+
+
+def test_add_video_adds_a_file_once_to_a_capture(session, tmp_path):
+    one, two = _video(tmp_path / "1.mp4"), _video(tmp_path / "2.mp4")
+    assert _capture(session, "create", "--video", f"cam_a={one}")[0] == 0
+    assert _capture(session, "create")[0] == 0  # without videos, as in the wizard
+
+    code, output = _capture(session, "add-video", "--capture", 1, "--video", f"cam_b={two}")
+    assert code == 0, output
+    code, output = _capture(session, "add-video", "--capture", 1, "--video", f"cam_c={two}")
+    assert code == 1 and "already a video of this capture" in output
+    assert _capture(session, "add-video", "--capture", 2, "--video", f"cam_b={two}")[0] == 0
+    assert _capture(session, "add-video", "--capture", 2)[0] == 2
+
+    assert [tuple(r) for r in session[0].execute(
+        "SELECT c.capture_number, v.camera_instance_id FROM capture_videos v JOIN captures c ON c.id = v.shot_id "
+        "ORDER BY 1, 2")] == [(1, "inst-a"), (1, "inst-b"), (2, "inst-b")]

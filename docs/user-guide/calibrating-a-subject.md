@@ -205,7 +205,7 @@ one subject at most. An object whose only markers are dots needs a starting posi
 command line accepts (`track run-persons --object NAME@X,Y,Z`).
 
 The same run from the command line: `posetrak track run` for one subject, `posetrak track run-persons` for
-several. The options are `--placement-set`, `--dot-detection-run`, `--dot-edits-trial`, `--dot-proposals` or
+several. The options are `--placement-set`, `--detection-run`, `--dot-edits-trial`, `--dot-proposals` or
 `--proposal-set`, `--seg-run`, `--seg-revision`, `--seg-label`, and `--strict-mask` or `--no-strict-mask`
 with `--mask-min-fraction`, `--mask-window` and `--mask-tracklet-share`. With the same settings and the
 same base configuration, the two give the same run.

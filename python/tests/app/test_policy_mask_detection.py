@@ -124,8 +124,8 @@ def test_cli_detect_run_with_native_segmentation(tmp_path, review_videos, monkey
     monkeypatch.setattr("posetrak.cli.detect.resolve_pose_model", lambda model, **kw: (model, None))
     monkeypatch.setattr("posetrak.cli.detect.create_estimator", lambda model, **kw: _Estimator())
     result = CliRunner().invoke(main, [
-        "--session", str(tmp_path / "session.db"), "detect", "run", "--capture", "capture", "--sync", config,
-        "--trial", "trial", "--segmentation", "seg", "--pose-model", "rtmpose-l-133kp", "--no-refine-hands",
+        "--session", str(tmp_path / "session.db"), "detect", "run", "--capture", "capture", "--sync-config", config,
+        "--trial", "trial", "--seg-run", "seg", "--pose-model", "rtmpose-l-133kp", "--no-refine-hands",
     ], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     assert "gopro_a: 13 without a mask" in result.output

@@ -7,12 +7,14 @@ import json
 
 import numpy as np
 import pytest
+from click.testing import CliRunner
 from scipy.spatial.transform import Rotation
 
 from posetrak.calibration.camera_refinement import (
     Camera, PointGroup, Priors, capture_cameras, held_out_residuals, project, refine_cameras,
     run_point_groups, store_refinement,
 )
+from posetrak.cli.main import main
 from posetrak.db.db import create_registry, create_session
 
 K = np.array([[1400.0, 0, 960], [0, 1400.0, 540], [0, 0, 1]])
@@ -238,3 +240,37 @@ def test_store_writes_new_rows_and_keeps_the_old(dbs):
     # The refined calibration brings its own lens calibrations, whatever the capture uses.
     assert capture_cameras(session, "cap", stored.calibration_id)["c1"].intrinsics_id == stored.lens_ids["c1"]
     assert capture_cameras(session, "cap", "base", {"c1": "lens0"})["c1"].intrinsics_id == "lens0"
+
+
+def test_the_command_refines_from_a_run_and_makes_the_capture_use_it(dbs, tmp_path):
+    session, registry, truth = dbs
+    seen = {**truth, "c1": _perturb(truth["c1"], 0.0, np.zeros(3), 0.98)}  # c1's focal is 2 % shorter than stored
+    points = _points(np.random.default_rng(4), 400).reshape(20, 20, 3)
+    session.execute("PRAGMA foreign_keys = OFF")
+    session.execute("INSERT INTO tracking_runs (id, observation_sequence_id, tracker_config_id, skeleton_id,"
+                    " extrinsic_calibration_id, sync_config_id, ran_at, posetrak_version, active_camera_ids,"
+                    " marker_names) VALUES ('run', 'q', 'cfg', 'sk', 'base', 'sync', 'x', 'v', ?, ?)",
+                    (json.dumps(list(seen)), json.dumps([f"dot{i}" for i in range(20)])))
+    for step, X in enumerate(points):
+        blob = np.zeros((4, 20, 8), np.float32)
+        for c, cam in enumerate(seen.values()):
+            blob[c, :, :2] = project(cam, X)
+        blob[..., 5] = 1
+        session.execute("INSERT INTO tracking_obs_results (run_id, person_id, tracker_step, obs_blob)"
+                        " VALUES ('run', 0, ?, ?)", (step, blob.tobytes()))
+    session.commit()
+    args = ["--session", str(tmp_path / "session.db"), "--registry", str(tmp_path / "registry.db"), "extrinsics",
+            "refine", "--capture", "1", "--run", "run", "--every", "1", "--focal-prior", "0.05"]
+    used = "SELECT extrinsic_calibration_id FROM captures"
+
+    dry = CliRunner().invoke(main, [*args, "--dry-run"])
+    assert dry.exit_code == 0 and "Refining base on 4 cameras" in dry.output, dry.output
+    assert session.execute("SELECT count(*) FROM extrinsic_calibrations").fetchone()[0] == 1
+
+    done = CliRunner().invoke(main, [*args, "--use", "--replace", "--allow-provisional"])
+    assert done.exit_code == 0, done.output
+    new = session.execute(used).fetchone()[0]
+    assert new != "base" and f"Stored calibration {new}" in done.output
+    fx = session.execute("SELECT i.fx FROM capture_videos v JOIN intrinsics_calibrations i"
+                         " ON i.id = v.intrinsics_calibration_id WHERE v.id = 'v1'").fetchone()[0]
+    assert fx == pytest.approx(1400 * 0.98, rel=0.003)

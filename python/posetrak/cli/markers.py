@@ -69,7 +69,7 @@ def _review(ctx, trial: str, *dot_runs: str):
 
 
 _trial = click.option("--trial", required=True, help="Trial id, name or id prefix.")
-_dot_run = click.option("--dot-run", required=True, help="Dot detection run id or id prefix.")
+_dot_run = click.option("--detection-run", "dot_run", required=True, help="Dot detection run id or id prefix.")
 
 
 @markers_group.command("propose")
@@ -226,14 +226,14 @@ def cmd_carry(ctx, trial, from_run, to_run, max_px, dry_run):
 @click.option("--parent", help="Placement set this one follows.")
 @click.option("--drop", multiple=True, metavar="SLOT", help="Leave this marker of the file out; repeatable.")
 @click.option("--fitted-range", type=(float, float), metavar="START END",
-              help="Footage the file was fitted on, seconds; with --dot-run and --pose-run.")
-@click.option("--dot-run", help="Dot detection run of that footage.")
+              help="Footage the file was fitted on, seconds; with --detection-run and --pose-run.")
+@click.option("--detection-run", "dot_run", help="Dot detection run of that footage.")
 @click.option("--pose-run", help="Pose run of that fit.")
 @click.pass_context
 def cmd_import(ctx, file, subject, base_skeleton, name, parent, drop, fitted_range, dot_run, pose_run):
     """Store the attachment set FILE as a new placement set and compose its skeleton."""
     if len({fitted_range is None, dot_run is None, pose_run is None}) > 1:
-        fail("--fitted-range, --dot-run and --pose-run go together.")
+        fail("--fitted-range, --detection-run and --pose-run go together.")
     conn, subject, base_skeleton, parent, dot_run, pose_run = _open(
         ctx, ("capture_subjects", subject), ("skeletons", base_skeleton), ("marker_placement_sets", parent),
         ("detection_runs", dot_run), ("tracking_runs", pose_run))

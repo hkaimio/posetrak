@@ -44,7 +44,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_camera_modes_model_name
 -- as the wand decoder's row-clock model fits it. One row per mode that has a value; a mode without a row
 -- has none. A moving wand fits its own readout; a static timing target covers too few image rows to fit it,
 -- so its analysis takes this value and refuses a camera whose mode has none. Written by
--- `posetrak wand readout set|keep` into the session and the registry; copied from the registry into a
+-- `posetrak sync readout set|keep` into the session and the registry; copied from the registry into a
 -- session with the mode when the session lacks a row for it. The session's row is the one an analysis uses.
 CREATE TABLE IF NOT EXISTS camera_mode_readouts (
     camera_mode_id TEXT PRIMARY KEY REFERENCES camera_modes(id), -- camera_modes.id the readout belongs to

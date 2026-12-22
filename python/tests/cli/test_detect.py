@@ -220,7 +220,7 @@ class TestDetectRun:
             [
                 "detect", "run",
                 "--capture", capture_id,
-                "--sync", sync_id,
+                "--sync-config", sync_id,
                 "--start", "0",
                 "--end", "10",
             ],
@@ -277,7 +277,7 @@ class TestDetectRun:
             [
                 "detect", "run",
                 "--capture", capture_id[:8],  # prefix
-                "--sync", sync_id[:8],        # prefix
+                "--sync-config", sync_id[:8],        # prefix
                 "--start", "5",
                 "--end", "15",
             ],
@@ -292,7 +292,7 @@ class TestDetectRun:
 
     def test_run_no_session(self) -> None:
         """detect run without --session exits non-zero."""
-        result = _invoke(["detect", "run", "--capture", "x", "--sync", "y",
+        result = _invoke(["detect", "run", "--capture", "x", "--sync-config", "y",
                           "--start", "0", "--end", "1"])
         assert result.exit_code != 0
 
@@ -325,7 +325,7 @@ class TestDetectRun:
         mock_pipeline_cls.return_value = mock_pipeline
 
         result = _invoke(
-            ["detect", "run", "--capture", capture_id, "--sync", sync_id, "--trial", trial_id],
+            ["detect", "run", "--capture", capture_id, "--sync-config", sync_id, "--trial", trial_id],
             seeded_session_db_path,
         )
 
@@ -339,14 +339,14 @@ class TestDetectRun:
         self, seeded_session_db_path: Path, capture_id: str, sync_id: str,
     ) -> None:
         result = _invoke(
-            ["detect", "run", "--capture", capture_id, "--sync", sync_id], seeded_session_db_path,
+            ["detect", "run", "--capture", capture_id, "--sync-config", sync_id], seeded_session_db_path,
         )
         assert result.exit_code != 0
         assert "--trial" in result.output
 
 
 # ---------------------------------------------------------------------------
-# detect run --segmentation (bbox source: existing Cutie segmentation)
+# detect run --seg-run (bbox source: existing Cutie segmentation)
 # ---------------------------------------------------------------------------
 
 
@@ -387,8 +387,8 @@ class TestDetectRunSegmentation:
         mock_pipeline_cls.return_value.run.return_value = PipelineResult(detection_run_id="run-1")
 
         result = _invoke(
-            ["detect", "run", "--capture", capture_id, "--sync", sync_id,
-             "--start", "0", "--end", "1", "--segmentation", seg_id],
+            ["detect", "run", "--capture", capture_id, "--sync-config", sync_id,
+             "--start", "0", "--end", "1", "--seg-run", seg_id],
             seeded_session_db_path,
         )
 
@@ -416,8 +416,8 @@ class TestDetectRunSegmentation:
         margins = []
         for extra in ([], ["--mask-gate-margin", "0"]):
             result = _invoke(
-                ["detect", "run", "--capture", capture_id, "--sync", sync_id,
-                 "--start", "0", "--end", "1", "--segmentation", seg_id, *extra],
+                ["detect", "run", "--capture", capture_id, "--sync-config", sync_id,
+                 "--start", "0", "--end", "1", "--seg-run", seg_id, *extra],
                 seeded_session_db_path,
             )
             assert result.exit_code == 0, result.output
@@ -436,8 +436,8 @@ class TestDetectRunSegmentation:
         mock_finalise.return_value = ["seq1"]
         mock_pipeline_cls.return_value.cameras = ["cam"]
         mock_pipeline_cls.return_value.run.return_value = PipelineResult(detection_run_id="run-1")
-        args = ["detect", "run", "--capture", capture_id, "--sync", sync_id, "--start", "0", "--end", "1",
-                "--segmentation", seg_id, "--pose-model", "soma77-vitpose-h"]
+        args = ["detect", "run", "--capture", capture_id, "--sync-config", sync_id, "--start", "0", "--end", "1",
+                "--seg-run", seg_id, "--pose-model", "soma77-vitpose-h"]
 
         _invoke(args, seeded_session_db_path)
         assert mock_pipeline_cls.call_args.kwargs["hand_pass"] is not None
@@ -449,19 +449,19 @@ class TestDetectRunSegmentation:
     ) -> None:
         seg_id = self._seed_segmentation(seeded_session_db_path, capture_id)
         result = _invoke(
-            ["detect", "run", "--capture", capture_id, "--sync", sync_id,
-             "--start", "0", "--end", "1", "--segmentation", seg_id, "--detector", "yolox-m"],
+            ["detect", "run", "--capture", capture_id, "--sync-config", sync_id,
+             "--start", "0", "--end", "1", "--seg-run", seg_id, "--detector", "yolox-m"],
             seeded_session_db_path,
         )
         assert result.exit_code != 0
-        assert "--detector: not used when --segmentation" in result.output
+        assert "--detector: not used when --seg-run" in result.output
 
     def test_segmentation_and_from_run_are_alternatives(
         self, seeded_session_db_path: Path, capture_id: str, sync_id: str,
     ) -> None:
         result = _invoke(
-            ["detect", "run", "--capture", capture_id, "--sync", sync_id, "--start", "0", "--end", "1",
-             "--segmentation", "a", "--from-run", "b"],
+            ["detect", "run", "--capture", capture_id, "--sync-config", sync_id, "--start", "0", "--end", "1",
+             "--seg-run", "a", "--from-run", "b"],
             seeded_session_db_path,
         )
         assert result.exit_code != 0
@@ -480,7 +480,7 @@ class TestDetectRunModels:
         return mock_est
 
     def _run(self, db: Path, capture_id: str, sync_id: str, *extra: str):
-        return _invoke(["detect", "run", "--capture", capture_id, "--sync", sync_id,
+        return _invoke(["detect", "run", "--capture", capture_id, "--sync-config", sync_id,
                         "--start", "0", "--end", "1", *extra], db)
 
     def test_prompt_pages_the_bundled_licence_texts_without_network(self, monkeypatch) -> None:
@@ -709,7 +709,7 @@ def _run_markers(session_path: Path, capture_id: str, sync_id: str, *extra: str)
     """Invoke ``detect run`` for a marker run over the seeded capture, with only the frame source faked."""
     with patch("posetrak.detection.marker_pipeline.iter_frames", _dot_frames):
         return _invoke(
-            ["detect", "run", "--capture", capture_id, "--sync", sync_id, "--start", "0", "--end", "1", *extra],
+            ["detect", "run", "--capture", capture_id, "--sync-config", sync_id, "--start", "0", "--end", "1", *extra],
             session_path,
         )
 
@@ -734,7 +734,7 @@ class TestDetectCheck:
     def test_candidates_rejections_and_a_point(
         self, seeded_session_db_path: Path, capture_id: str, sync_id: str
     ) -> None:
-        where = ("--capture", capture_id, "--sync", sync_id, "--start", "0", "--end", "1")
+        where = ("--capture", capture_id, "--sync-config", sync_id, "--start", "0", "--end", "1")
 
         (blob,) = self._check(seeded_session_db_path, *where)
         assert (round(blob["x"]), round(blob["y"]), blob["rejected"]) == (50, 60, "")
@@ -885,7 +885,7 @@ class TestDetectRunMarkers:
             (["--type", "dots", "--dots-camera", "cam1", "--marker-ids", "3"], "--marker-ids: only for --type aruco"),
             (["--type", "aruco", "--marker-ids", "3", "--dot-threshold", "100"], "--dot-threshold: only used with --dots-camera"),
             (["--type", "dots", "--dots-camera", "cam1", "--conf", "0.5"], "--conf: only for --type pose"),
-            (["--type", "dots", "--dots-camera", "cam1", "--segmentation", "x"], "--segmentation: only for --type pose"),
+            (["--type", "dots", "--dots-camera", "cam1", "--seg-run", "x"], "--seg-run: only for --type pose"),
             (["--type", "dots", "--dots-camera", "nope"], "no camera_instances with label 'nope'"),
             (["--type", "dots", "--dots-camera", "cam1", "--dot-threshold-by-camera", "cam1"], "expected LABEL=VALUE"),
             (["--type", "dots", "--dots-camera", "cam1", "--dot-threshold-by-camera", "cam1=high"], "bad value"),

@@ -126,7 +126,7 @@ def test_a_partial_result_is_stored_unselected_and_idempotent(rig, tmp_path):
     run(go())
     response = CliRunner().invoke(
         main,
-        ["--json", "wand", "summary", "--database", str(db), "--capture-id", "capture"],
+        ["--json", "--session", str(db), "sync", "show", "--capture", "capture"],
     )
     assert response.exit_code == 0, response.output
     assert json.loads(response.output)["state"] == "stored"

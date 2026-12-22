@@ -286,7 +286,7 @@ class _ServiceJob(BackgroundJob):
 
     def run(self):
         # The user opened this session and asked for the write.
-        with wand_demonstrator.connect(self._session_path, allow_live=True) as conn:
+        with wand_demonstrator.connect(self._session_path) as conn:
             result = self._work(
                 conn, self.isInterruptionRequested,
                 lambda event: self.progress.emit(

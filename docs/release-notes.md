@@ -303,6 +303,56 @@ Manual timing is still available. The following do **not** work on a capture wit
 - refreshing stale detections (`detect stale --refresh`);
 - segmentations painted before the capture had wand timing: paint them again.
 
+## Command line: names and options
+
+Commands and options were renamed so that one thing has one name. The old names are gone, not
+kept beside the new ones: change scripts that use them.
+
+| Old command | Now |
+|---|---|
+| `wand analyze`, `wand select`, `wand refine` | `sync analyze`, `sync select`, `sync refine` |
+| `wand summary` | `sync show` |
+| `wand readout show`, `keep`, `set` | `sync readout show`, `keep`, `set` |
+| `wand beacon survey` | `beacon calibrate` |
+| `wand beacon walkaround` | `beacon calibrate-video` |
+| `wand scratch-copy` | removed; copy the session file while nothing has it open |
+| `session import-yaml` | removed; `capture create --video ...`, or `capture import` for a capture folder |
+| `sync import` | removed; `sync analyze`, or the sync editor of the application |
+| `pose import` | removed; `detect run`, or `detect import-2d` for points tracked in another tool |
+| `video proxy build` | removed; the viewer builds what it shows |
+| `skeleton add-defaults` | removed; `config refresh-baseline` adds the default skeletons too |
+| `camera import-session FILE` | `registry import FILE`, which now also reads a session database |
+| `python -m posetrak.db.cli ...` | removed; `posetrak ...` |
+
+| Old option | Now | Commands |
+|---|---|---|
+| `--database` | the global `--session` (`-s`), before the command, or `$POSETRAK_SESSION_DB` | the commands that were under `wand` |
+| `--allow-live` | removed; the commands write to the session you give | the same commands, `trial sync set` |
+| `--capture-id` | `--capture` | those of the same commands that had it |
+| `--config-id` | `--sync-config` | `sync select`, `sync show`, `sync readout show`, `keep` |
+| `--sync` | `--sync-config` | `detect run`, `check`, `import-2d` |
+| `--shot` | `--capture` | `extrinsics import`, `sync list`, `pose list`, `capture add-video` |
+| `--session ID` after the command | `--session-id`, needed only when the database has several sessions | `session add-camera`; `capture create`, `list`, `import`; `extrinsics import`, `list`, `anchor-rig`, `reanchor`, `scene-marker` |
+| `--start`, `--end` | `--video-start`, `--video-end` (seconds into each video file) | `beacon calibrate` |
+| `--tag-size` | `--marker-size` | `beacon calibrate`, `calibrate-video` |
+| `--time-start`, `--time-end` | `--start`, `--end` | `marker-body calibrate`, `extrinsics box-video` |
+| `--start-time`, `--end-time` | `--start`, `--end` | `track run`, `run-persons` (the tracker program keeps its own) |
+| `--from-time`, `--to-time` | `--start`, `--end` | `extrinsics wand-video` |
+| `--dot-run` | `--detection-run` | `markers propose`, `range`, `progress`, `import`, `calibrate` |
+| `--dot-detection-run` | `--detection-run` | `track run`, `run-persons` |
+| `--segmentation` | `--seg-run` | `detect run` |
+| `--write` | `--store` | `extrinsics box-video`, `turned-camera` |
+
+- **`capture create` and `capture add-video` do what *New capture* and *Add videos* do.** Give the
+  files with `--video [CAMERA=]PATH`: the camera, the camera mode, the lens and the frame range are
+  read from the file and the registry, and a file that cannot be read is refused. The options
+  `--camera-instance`, `--file`, `--first-frame`, `--last-frame` and `--fps` are gone, and
+  `--extrinsics` is now the command `extrinsics use`. `capture create` also takes `--person` and
+  `--object`.
+- `sync` and `beacon` commands no longer ask for a copy of the session: they write to the one given.
+- `trial show` works again; it failed for every trial. `extrinsics set-floor-offset` now keeps the
+  new marker body in the session as well as in the registry.
+
 ## Other additions
 
 - `posetrak extrinsics refine` refines a capture's cameras (rotation, centre, focal length) from the

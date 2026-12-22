@@ -2,18 +2,16 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Pose commands: import, list."""
+"""Pose commands: list."""
 
 from __future__ import annotations
 
 import sqlite3
-import sys
 from pathlib import Path
 
 import click
 
 from posetrak.db.db import open_session, resolve_id_prefix
-from posetrak.db.import_pose_json import import_pose_json
 
 from posetrak.cli._output import print_table
 
@@ -44,23 +42,6 @@ def _resolve(conn, table: str, prefix: str | None) -> str | None:
         raise click.ClickException(str(exc)) from exc
 
 
-def _parse_camera_instances(values: tuple[str, ...] | None) -> str | dict[str, str] | None:
-    if not values:
-        return None
-    values = list(values)
-    if len(values) == 1 and "=" not in values[0]:
-        return values[0]
-    result: dict[str, str] = {}
-    for v in values:
-        if "=" not in v:
-            raise click.UsageError(f"--camera-instance value {v!r} is ambiguous.")
-        key, _, uuid = v.partition("=")
-        if not key or not uuid:
-            raise click.UsageError(f"Malformed --camera-instance value: {v!r}")
-        result[key] = uuid
-    return result
-
-
 # ---------------------------------------------------------------------------
 # pose group
 # ---------------------------------------------------------------------------
@@ -72,7 +53,7 @@ def pose_group() -> None:
 
 
 @pose_group.command("list")
-@click.option("--shot", default=None, metavar="UUID",
+@click.option("--capture", "shot", default=None, metavar="UUID",
               help="Only this capture (number, id or unique id prefix)")
 @click.pass_obj
 def pose_list(obj: dict, shot: str | None) -> None:
@@ -115,57 +96,3 @@ def pose_list(obj: dict, shot: str | None) -> None:
         columns=["id", "shot_id", "sync_config_id", "time_start_s", "time_end_s", "pose_model"],
         json_mode=obj["json_mode"],
     )
-
-
-@pose_group.command("import")
-@click.option("--shot", required=True, metavar="UUID", help="Capture number, id or unique id prefix")
-@click.option("--sync-config", required=True, metavar="UUID")
-@click.option("--pose-dir", required=True, metavar="DIR")
-@click.option("--camera-instance", multiple=True, metavar="SPEC")
-@click.option("--person-id", "person_ids", type=int, multiple=True, metavar="N",
-              help="Import only this person ID (repeatable). Default: import all persons.")
-@click.option("--time-start", type=float, default=None)
-@click.option("--time-end", type=float, default=None)
-@click.option("--pose-model", default="", metavar="S")
-@click.pass_obj
-def pose_import(
-    obj: dict,
-    shot: str,
-    sync_config: str,
-    pose_dir: str,
-    camera_instance: tuple[str, ...],
-    person_ids: tuple[int, ...],
-    time_start: float | None,
-    time_end: float | None,
-    pose_model: str,
-) -> None:
-    """Import 2-D pose observations from a pose directory."""
-    cam_inst = _parse_camera_instances(camera_instance)
-    if cam_inst is None:
-        raise click.UsageError("At least one --camera-instance is required.")
-
-    conn = _open_session_required(obj)
-    try:
-        shot_id = _resolve(conn, "captures", shot)
-        sync_config_id = _resolve(conn, "sync_configs", sync_config)
-        result = import_pose_json(
-            conn,
-            shot_id,
-            sync_config_id,
-            Path(pose_dir),
-            cam_inst,
-            person_ids=list(person_ids) if person_ids else None,
-            time_start=time_start,
-            time_end=time_end,
-            pose_model=pose_model or "",
-        )
-    except Exception as exc:  # noqa: BLE001
-        conn.close()
-        raise click.ClickException(f"Error importing poses: {exc}") from exc
-    finally:
-        conn.close()
-
-    click.echo(f"sequence_id: {result.sequence_id}")
-    click.echo(f"n_observations: {result.n_observations}")
-    if result.skipped_cameras:
-        click.echo(f"skipped cameras: {', '.join(sorted(result.skipped_cameras))}")

@@ -213,8 +213,8 @@ def test_import_with_parent_in_session_only(tmp_path: Path) -> None:
     """Regression: importing to both registry and session with --parent-id where parent
     exists only in the session DB must succeed (parent is copied to registry first)."""
     from posetrak.db.db import create_registry
-    from posetrak.db.cli import _cmd_skeleton_import
-    import argparse
+    from click.testing import CliRunner
+    from posetrak.cli.main import main
 
     reg_path = tmp_path / "reg.db"
     sess_path = tmp_path / "sess.db"
@@ -230,23 +230,12 @@ def test_import_with_parent_in_session_only(tmp_path: Path) -> None:
 
     child_yaml = _write_yaml(tmp_path, name="child.yaml", content="joints: [hip]\n")
 
-    args = argparse.Namespace(
-        file=str(child_yaml),
-        session_db=str(sess_path),
-        global_registry=True,
-        registry=str(reg_path),
-        name="child_skel",
-        person_label=None,
-        source=None,
-        parent_id=parent_id,
-        notes=None,
-    )
-
-    rc = _cmd_skeleton_import(args)
-    assert rc == 0, "import should succeed when parent exists only in session DB"
+    result = CliRunner().invoke(main, [
+        "--registry", str(reg_path), "--session", str(sess_path), "skeleton", "import", "--global",
+        "--file", str(child_yaml), "--name", "child_skel", "--parent-id", parent_id])
+    assert result.exit_code == 0, result.output
 
     # Verify child is in both DBs with correct parent_id
-    registry = create_registry.__wrapped__(reg_path) if hasattr(create_registry, "__wrapped__") else None
     import sqlite3 as _sqlite3
     reg_conn = _sqlite3.connect(str(reg_path))
     reg_conn.row_factory = _sqlite3.Row

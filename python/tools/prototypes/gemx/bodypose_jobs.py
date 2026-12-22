@@ -7,7 +7,7 @@
 A job holds, for every video frame of the trial with person boxes, the subjects' square boxes mapped into the
 undistorted image (Body Pose's [cx, cy, size] convention: 1.2 x max(height, width / 0.75), as in GEM's own
 ``square_crops``), plus the undistortion the run script applies. Boxes come from the product's mask box path: the
-``person_detections`` of a detection run made with ``detect run --segmentation``.
+``person_detections`` of a detection run made with ``detect run --seg-run``.
 
     python bodypose_jobs.py --db session.db --registry registry.db --root kp_eval_set_v1 --out-dir jobs
 """

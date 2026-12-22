@@ -268,8 +268,8 @@ def test_import_from_an_older_session_follows_the_merge(old: Host, kept: Host, s
     conn, _, _ = session
     extra = create_camera_mode(conn, old.model, width_px=1280, height_px=720, nominal_fps=240.0)
     _merge(old, kept)
-    result = CliRunner().invoke(main, ["--registry", str(old.path), "--session", str(tmp_path / "session.db"),
-                                       "camera", "import-session"])
+    result = CliRunner().invoke(main, ["--registry", str(old.path), "registry", "import",
+                                       str(tmp_path / "session.db")])
     assert result.exit_code == 0 and "WARNING" not in result.output, result.output
     assert _ids(old.conn, "camera_modes") == {kept.mode, extra} and _ids(old.conn, "camera_models") == {kept.model}
     assert old.conn.execute("PRAGMA foreign_key_check").fetchall() == []

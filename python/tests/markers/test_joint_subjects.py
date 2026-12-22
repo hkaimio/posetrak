@@ -4,19 +4,24 @@
 scores, and the rules of a run that tracks one. On the scene of the refit tests, with a person that
 has the slots p and q and an object, riding on the same bone, that has slots q and r."""
 
+import json
 import os
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import yaml
+from click.testing import CliRunner
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("cv2")
 pytest.importorskip("PySide6")
 
 from app.ui import dot_timeline, dot_timeline_subjects  # noqa: E402
-from posetrak.markers import placements, proposals, scores, truth  # noqa: E402
+from posetrak.cli import markers as cli_markers  # noqa: E402
+from posetrak.cli.main import main  # noqa: E402
+from posetrak.markers import calibrate, placements, proposals, scores, truth  # noqa: E402
 from posetrak.markers.joint import slot_keys  # noqa: E402
 from posetrak.markers.review import Edit, add_edit, load_edits, load_proposals, tracklet_rules  # noqa: E402
 from tests.db.deletion_session import row  # noqa: E402
@@ -192,3 +197,61 @@ def test_cameras_scored_by_worker_processes_give_the_proposals_of_a_serial_pass(
                                           max_costs=[120.0, 40.0], workers=3)
     assert InProcess.started == 1
     assert {(r.camera_id, r.tracklet_id): r for r in rows} == serial
+
+
+def _run(conn, *args):
+    result = CliRunner().invoke(main, ["--session", conn.execute("PRAGMA database_list").fetchone()[2], "--json",
+                                       "markers", *args])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_the_propose_command_stores_a_pass_and_progress_counts_its_decisions(joint, monkeypatch):
+    conn, _, person, held, before, _ = joint
+    record = json.loads(_run(conn, "propose", "--subject", "Ann", "--subject", "stick", "--detection-run", "dots",
+                             "--pose-run", "pose", "--start", "0", "--end", "6", "--max-cost", "120", "--max-cost", "40"))
+    assert record["proposal_set"] != before and record["placement_set"] == f"{person}, {held}"
+    stored = load_proposals(conn, "dots", record["proposal_set"])
+    assert len(stored) == record["tracklets"] == len(listed(SCENE)) + 2
+
+    monkeypatch.setattr(cli_markers, "RunClock", RunClock)
+    add_edit(conn, "trial", "dots", Edit("a", 1, "assign", "p"))
+    rows = [json.loads(line) for line in _run(conn, "progress", "--trial", "t", "--detection-run", "dots").splitlines()]
+    counts = {(r["range"], r["camera"]): (r["proposed"], r["decided"]) for r in rows}
+    assert set(counts) == {(name, cam) for name in "AB" for cam in "abc"}
+    assert counts["A", "a"][1] == 1 and counts["A", "b"][1] == 0
+
+
+def test_the_calibrate_command_stores_the_slots_where_the_dots_are(session, monkeypatch, tmp_path):
+    conn, _, _ = session
+    (tmp_path / "worn.marker-module.yaml").write_text(yaml.safe_dump({
+        "module": "worn", "requires_joints": ["bone"], "markers": [
+            {"name": "p", "parent_joint": "bone", "along": 0.5, "reach": 0.2},
+            {"name": "q", "parent_joint": "bone", "along": 0.0, "reach": 0.5}]}), encoding="utf-8")
+    monkeypatch.setenv("POSETRAK_CATALOG_DIR", str(tmp_path))
+    length = np.array([0.0, 0.1, 0.0])
+    pose = Pose()
+    pose.layout = SimpleNamespace(joints=[SimpleNamespace(name="bone", parent=None, bone_tip_offset=length)])
+
+    class Timing(RunClock.sync.__class__):
+        pass
+
+    def context(conn_, shot, run, pose_run, seg_run, label, modules):
+        assert (shot, run, pose_run) == ("capture", "dots", "pose")
+        return calibrate.CalibrationContext(conn_, shot, run, STATES, Timing(), {c: c for c in STATES},
+                                            calibrate._AnyMask(), pose, calibrate.slots_of(modules),
+                                            {"bone": (np.zeros(3), length)}, {"bone": np.eye(4)})
+
+    monkeypatch.setattr(calibrate, "open_context", context)
+    monkeypatch.setattr(calibrate, "default_workers", lambda: 1)  # the stand-ins are of this process
+    monkeypatch.setattr(calibrate, "frame_range", lambda sync, svid, t0, t1: (int(t0 * 50), int(t1 * 50)))
+    monkeypatch.setattr(calibrate, "collect_tracklets", lambda conn_, run, cam, lo, hi: {
+        i: dots(cam, TRUE[slot], lo, hi) for i, slot in enumerate(TRUE)})
+    monkeypatch.setattr(calibrate, "check_placements", lambda *a: {})  # a bone of 10 cm holds neither dot
+    record = json.loads(_run(conn, "calibrate", "--subject", "Ann", "--detection-run", "dots", "--pose-run", "pose",
+                             "--start", "0", "--end", "6", "--module", "worn", "--name", "first"))
+    head, rows = placements.load_set(conn, record["placement_set"])
+    assert (head.subject_id, head.name, head.origin) == ("person", "first", "calibrate")
+    assert {r.marker_name: r.source for r in rows} == {"p": "fitted", "q": "fitted"}
+    for r in rows:
+        assert np.allclose(r.offset, TRUE[r.marker_name], atol=2e-3)

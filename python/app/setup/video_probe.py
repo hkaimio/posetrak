@@ -114,6 +114,22 @@ def mode_matches(probe: VideoProbeResult, mode) -> bool:
     return True
 
 
+def default_mode(probe: VideoProbeResult | None, modes):
+    """The camera mode a new video gets unless the user chooses another.
+
+    Args:
+        probe: The video's probe; None when it is not known (yet).
+        modes: The ``camera_modes`` rows of the camera's model.
+
+    Returns:
+        The model's only mode, whatever the probe says, else the first one that matches the probe; None
+        when there is no such mode.
+    """
+    if len(modes) == 1:
+        return modes[0]
+    return next((m for m in modes if probe and mode_matches(probe, m)), None)
+
+
 def exiftool_available() -> bool:
     """Return ``True`` if both ``pyexiftool`` and the system ``exiftool``
     binary are available."""

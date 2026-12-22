@@ -1978,7 +1978,7 @@ CREATE TABLE IF NOT EXISTS sync_wand_analyses (
     qualification_sha256 TEXT NOT NULL -- SHA256 of canonical qualification_json; detects changed qualification contents
 );
 
--- The selected wand timing of a capture. Written by `posetrak wand select` and the timing dialog, and for a
+-- The selected wand timing of a capture. Written by `posetrak sync select` and the timing dialog, and for a
 -- ready result of a capture without a row by the capture daemon and `posetrak capture import`.
 -- Existing automatic legacy selection/readers do not consult this opt-in pointer.
 CREATE TABLE IF NOT EXISTS capture_sync_selections (

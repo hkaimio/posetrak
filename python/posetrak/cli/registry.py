@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import sqlite3
 import sys
@@ -26,7 +25,6 @@ from posetrak.db.db import (
     list_camera_instances,
     list_camera_models,
     list_camera_modes,
-    current_id,
     matching_ids,
     open_registry,
     resolve_id_prefix,
@@ -62,50 +60,6 @@ def _open_source(obj: dict) -> tuple[sqlite3.Connection, str]:
         except (FileNotFoundError, ValueError, sqlite3.DatabaseError) as exc:
             raise click.ClickException(f"Error opening session: {exc}") from exc
     return _open_registry(obj["registry"]), "registry"
-
-
-def _import_table(
-    src: sqlite3.Connection,
-    dst: sqlite3.Connection,
-    table: str,
-    *,
-    dry_run: bool,
-) -> tuple[int, int]:
-    """Copy rows from src table into dst using INSERT OR IGNORE.
-
-    Returns (imported, skipped) counts.  Columns present in src but absent
-    from dst are silently dropped so schema-version differences don't abort
-    the whole import. A row that dst has merged into another counts as skipped,
-    and a new row that refers to such a row refers to the kept one.
-    """
-    from posetrak.db.registry_items import follow_references
-
-    try:
-        src_rows = src.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608
-    except sqlite3.DatabaseError as exc:
-        raise click.ClickException(f"Cannot read {table} from session: {exc}") from exc
-
-    if not src_rows:
-        return 0, 0
-
-    src_cols = list(src_rows[0].keys())
-    dst_cols = {row[1] for row in dst.execute(f"PRAGMA table_info({table})")}
-    use_cols = [c for c in src_cols if c in dst_cols]
-
-    placeholders = ", ".join("?" for _ in use_cols)
-    col_names = ", ".join(use_cols)
-    insert_sql = f"INSERT OR IGNORE INTO {table} ({col_names}) VALUES ({placeholders})"  # noqa: S608
-
-    imported = skipped = 0
-    existing_ids = {r[0] for r in dst.execute(f"SELECT id FROM {table}")}  # noqa: S608
-    for row in src_rows:
-        if current_id(dst, table, row["id"]) in existing_ids:
-            skipped += 1
-            continue
-        if not dry_run:
-            dst.execute(insert_sql, tuple(follow_references(dst, table, {c: row[c] for c in use_cols}).values()))
-        imported += 1
-    return imported, skipped
 
 
 def _resolve(conn: sqlite3.Connection, table: str, prefix: str | None) -> str | None:
@@ -372,7 +326,7 @@ def registry_export(obj: dict, file: Path, models: tuple[str, ...], modes: tuple
 @click.pass_obj
 @_items_errors
 def registry_import(obj: dict, file: Path, dry_run: bool) -> None:
-    """Add the rows of a 'registry export' file, or the cameras of a capture.json, with their ids.
+    """Add the rows of a 'registry export' file, or the cameras of a capture.json or session DB, with their ids.
 
     A row the registry has is kept as it is. A row that the registry probably has
     under another id is added with a warning; 'registry merge' brings the two to
@@ -656,80 +610,6 @@ def camera_list(obj: dict, model_id: str) -> None:
         columns=["id", "label", "serial_number", "camera_model_id", "model"],
         json_mode=obj["json_mode"],
     )
-
-
-@camera_group.command("import-session")
-@click.option("--dry-run", is_flag=True, default=False,
-              help="Show what would be imported without writing anything.")
-@click.pass_obj
-def camera_import_session(obj: dict, dry_run: bool) -> None:
-    """Copy camera data from a session DB into the registry.
-
-    Rows merged into others in the registry are skipped.
-
-    Reads camera_models, camera_modes, camera_instances, and
-    intrinsics_calibrations from the session DB (--session required) and
-    inserts any rows not already present in the registry.  Existing rows
-    (matched by UUID) are left unchanged, so the command is safe to re-run
-    and handles the case where a model already exists but some of its modes
-    or calibrations are missing.
-    """
-    from posetrak.db.registry_items import snapshot_warnings
-
-    session_path = obj.get("session")
-    if not session_path:
-        raise click.ClickException("--session is required for 'camera import-session'.")
-
-    # Open source read-only to avoid running migrations on a potentially
-    # corrupted session DB.
-    try:
-        src = sqlite3.connect(f"file:{Path(session_path)}?mode=ro", uri=True)
-        src.row_factory = sqlite3.Row
-    except sqlite3.DatabaseError as exc:
-        raise click.ClickException(f"Cannot open session: {exc}") from exc
-
-    dst = _open_registry(obj["registry"])
-    with contextlib.suppress(sqlite3.DatabaseError):  # an unreadable table is reported below
-        for line in snapshot_warnings(dst, {t: [dict(r) for r in src.execute(f"SELECT * FROM {t}")] for t in (
-                "camera_models", "camera_modes", "camera_instances")}):
-            click.echo(f"  WARNING: {line}", err=True)
-
-    if dry_run:
-        click.echo("Dry run — nothing will be written.")
-    else:
-        # Disable FK checks for the import so we can insert camera_modes
-        # (which reference intrinsics_calibrations) before the calibrations
-        # themselves are inserted.
-        dst.execute("PRAGMA foreign_keys = OFF")
-
-    tables = [
-        "camera_models",
-        "camera_modes",
-        "camera_instances",
-        "intrinsics_calibrations",
-    ]
-    total_imported = 0
-    try:
-        for table in tables:
-            try:
-                n_imp, n_skip = _import_table(src, dst, table, dry_run=dry_run)
-            except click.ClickException as exc:
-                click.echo(f"  WARNING: {exc.format_message()}", err=True)
-                n_imp, n_skip = 0, 0
-            verb = "would import" if dry_run else "imported"
-            click.echo(
-                f"  {table:<30} {n_imp:>4} {verb},  {n_skip:>4} already present"
-            )
-            total_imported += n_imp
-        if not dry_run:
-            dst.commit()
-            dst.execute("PRAGMA foreign_keys = ON")
-    finally:
-        src.close()
-        dst.close()
-
-    if not dry_run and total_imported == 0:
-        click.echo("Nothing to import — registry is already up to date.")
 
 
 @camera_group.command("show")

@@ -175,7 +175,7 @@ def test_track_run_takes_the_skeleton_of_a_set_and_the_rules_of_named_sets(sessi
     assert dot.rules and {r.proposal_set for r in dot.rules} == {stored}
     dot = dot_inputs(conn, DotChoice("dots", "trial"))
     assert dot.edits_trial_id == "trial" and {r.origin for r in dot.rules} == {"edit"}
-    with pytest.raises(ValueError, match="--dot-detection-run"):
+    with pytest.raises(ValueError, match="--detection-run"):
         dot_inputs(conn, DotChoice(edits_trial="trial"))
 
 

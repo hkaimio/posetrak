@@ -33,7 +33,7 @@ def _track(path: Path, points: list[tuple[int, float, float]], *, header: str = 
 
 
 def _import(session_path: Path, capture_id: str, sync_id: str, *args: str):
-    return _invoke(["detect", "import-2d", "--capture", capture_id, "--sync", sync_id, *args], session_path)
+    return _invoke(["detect", "import-2d", "--capture", capture_id, "--sync-config", sync_id, *args], session_path)
 
 
 def _query(session_path: Path, sql: str, *params):

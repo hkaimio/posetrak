@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import subprocess
 
-import uvicorn
+import pytest
 from click.testing import CliRunner
-from fastapi.testclient import TestClient
 
-from pipeline.capture import cli
+uvicorn = pytest.importorskip("uvicorn")
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from pipeline.capture import cli  # noqa: E402
 
 
 def test_run_serves_the_web_ui_at_the_address_it_prints(tmp_path, monkeypatch):

@@ -300,6 +300,12 @@ With a static timing beacon, timing is quick: three stretches of 6 seconds are r
 timing made by `sync analyze` or the application now takes the place of one that was selected automatically. This
 needs a `sync-device` version with the quick analysis; with an older one whole videos are read as before.
 
+A timing now says in one sentence what to do about it, for example to survey the beacon again when its LEDs are
+no longer where the survey put them. `sync analyze` without `--target` uses the capture computer's beacon
+instead of the T-wand when no survey stored with the session fits, and selects a *Ready* result when the capture has no selected
+timing. A refused beacon survey names the LEDs that are off and keeps its report; `--accept-led-error` accepts one
+that is slightly over the limit.
+
 `posetrak extrinsics set-floor` chooses the floor of a stored wand result again from one or more
 of the times the wand lay still, without a new analysis. Results made before this update have to
 be analysed again first.

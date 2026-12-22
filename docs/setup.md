@@ -258,11 +258,27 @@ uv sync --group tools         # standalone utility scripts in python/tools/
 uv sync --group docs          # MkDocs + Material — to build this site locally
 ```
 
-Multiple groups can be combined:
+**`uv sync` removes what you do not name.** It makes the environment hold the base install and exactly the
+groups of this command, so name every group you use each time:
 
 ```bash
-uv sync --group dev --group segmentation
+uv sync --group dev --group segmentation --group capture
 ```
+
+`uv sync --inexact --group capture` adds a group and removes nothing.
+
+If every `posetrak` command then fails with `module 'onnxruntime' has no attribute 'get_available_providers'`,
+reinstall the package whose files are missing:
+
+```bash
+uv sync --group dev --group segmentation --group capture --reinstall-package onnxruntime-gpu
+```
+
+This happens in an environment that also holds the plain `onnxruntime` package. `rtmlib` asks for it, and it
+installs into the same folder as `onnxruntime-gpu`, so removing it empties the folder of both. The project's lock file
+never installs it, but an environment made before the lock file excluded it, or `pip install` or `uv pip install`
+run outside the repository folder, can have brought it in. `uv sync` removes it once; after the reinstall the problem does not
+come back.
 
 #### GPU acceleration for pose extraction
 
@@ -282,9 +298,8 @@ then works automatically — on Windows the code registers PyTorch's bundled
 
 **Non-NVIDIA / CPU-only:**
 
-Skip `--group segmentation`. The base `uv sync` installs CPU `onnxruntime`
-alongside `onnxruntime-gpu`; detection falls back to `CPUExecutionProvider`
-automatically.
+Skip `--group segmentation`. `onnxruntime-gpu` also runs on the CPU: detection falls
+back to `CPUExecutionProvider` automatically.
 
 **Version constraints:**
 

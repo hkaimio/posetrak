@@ -614,6 +614,7 @@ class WandQualification:
     excluded_intervals: int | None  # None when the record does not list them
     bundle: str | None  # analysis directory recorded at admission or import, if any
     camera_levels: dict | None = None  # camera id -> fine, coarse or none; None in older records
+    quick: frozenset[str] = frozenset()  # ids of the cameras timed from a few stretches of their videos
 
 
 def wand_qualification(session, config_id):
@@ -635,7 +636,13 @@ def wand_qualification(session, config_id):
         stored["manifest"].get("offline_admission", {}).get("bundle")
         or stored["manifest"].get("carried", {}).get("path"),
         record.get("camera_levels"),
+        _quick_cameras(record),
     )
+
+
+def _quick_cameras(record):
+    """The ids of the cameras of a qualification record that were timed from a few stretches."""
+    return frozenset(c for c, row in record["cameras"].items() if row.get("quick"))
 
 
 # Timing-level fields derived from the same evidence; a record stored without them still compares equal.
@@ -758,14 +765,22 @@ def select_wand_candidate(
     return config_id
 
 
-def _supersedes(session, new_id, old_id):
-    """Whether a timing covers every video of an older one, so that nothing timed before is lost."""
-    videos, stored = {}, {}
+def _supersedes(session, capture_id, new_id, old_id):
+    """Whether a timing covers every video of an older one and has no quick timing where that one was read
+    whole, so that nothing timed before is lost."""
+    quick, videos, stored = {}, {}, {}
     for key in (new_id, old_id):
         videos[key] = {r[0] for r in session.execute(
             "SELECT shot_video_id FROM sync_map_videos WHERE sync_config_id=?", (key,))}
+        try:
+            record = wand_qualification(session, key)
+        except ValueError:
+            record = None  # taken as whole
+        quick[key] = {v.video_id for v in list_wand_videos(session, capture_id)
+                      if record and v.camera_id in record.quick}
         stored[key] = (session.execute("SELECT rowid FROM sync_configs WHERE id=?", (key,)).fetchone() or (0,))[0]
-    return stored[new_id] > stored[old_id] and videos[old_id] <= videos[new_id]
+    return (stored[new_id] > stored[old_id] and videos[old_id] <= videos[new_id]
+            and not quick[new_id] & (videos[old_id] - quick[old_id]))
 
 
 def select_ready_timing(session, capture_id, config_id, bundle, *, selected_by):
@@ -794,13 +809,33 @@ def select_ready_timing(session, capture_id, config_id, bundle, *, selected_by):
         old = session.execute(
             "SELECT sync_config_id,selected_by FROM capture_sync_selections WHERE capture_id=?", (capture_id,)
         ).fetchone()
-        if old and (old[1] == "manual" or not _supersedes(session, config_id, old[0])):
+        if old and (old[1] == "manual" or not _supersedes(session, capture_id, config_id, old[0])):
             return False
         if not selects_itself(load_wand_analysis(session, config_id)["qualification"]):
             return False
         select_wand_candidate(session, capture_id, config_id, bundle, selected_by=selected_by,
                               accept_unknown_uncertainty=True, accept_excluded_intervals=True)
     return True
+
+
+def renew_selection(session, capture_id, config_id):
+    """Let a stored analysis take the place of the capture's automatic selection.
+
+    Args:
+        session: The session database.
+        capture_id: ``captures.id``.
+        config_id: ``sync_configs.id`` of the stored analysis.
+
+    Returns:
+        Whether it is the capture's selected timing now. A capture without a selection stays without one, and a
+        person's choice stays; otherwise as :func:`select_ready_timing`.
+    """
+    old = session.execute(
+        "SELECT sync_config_id,selected_by FROM capture_sync_selections WHERE capture_id=?", (capture_id,)).fetchone()
+    if old is None or old[0] == config_id:
+        return old is not None
+    return old[1] != "manual" and select_ready_timing(
+        session, capture_id, config_id, wand_qualification(session, config_id).bundle, selected_by=old[1])
 
 
 @dataclass(frozen=True)
@@ -814,11 +849,16 @@ class StoredTiming:
     selected: bool
     carried: bool  # came with a capture folder, analysed on another computer
     bundle: str | None  # its bundle folder on this computer, if recorded
+    words: str = ""  # the state as it is shown (posetrak.sync.qualification_text.timing_words)
 
 
 def stored_timings(session, capture_id):
     """The capture's stored wand analyses as ``StoredTiming``, oldest first."""
+    from posetrak.sync.qualification_text import timing_words
+
     selected = selected_wand_config_id(session, capture_id)
+    cameras, = session.execute(
+        "SELECT COUNT(DISTINCT camera_instance_id) FROM capture_videos WHERE shot_id=?", (capture_id,)).fetchone()
     result = []
     for key, name, raw in session.execute(
         "SELECT a.sync_config_id,c.name,a.manifest_json FROM sync_wand_analyses a "
@@ -831,7 +871,8 @@ def stored_timings(session, capture_id):
         except ValueError as error:
             record = WandQualification("unreadable", (str(error),), None, None)
         result.append(StoredTiming(key, name, record.status, record.reasons, key == selected,
-                                   "carried" in json.loads(raw), record.bundle))
+                                   "carried" in json.loads(raw), record.bundle,
+                                   timing_words(record.status, record.camera_levels, bool(record.quick), cameras)))
     return result
 
 

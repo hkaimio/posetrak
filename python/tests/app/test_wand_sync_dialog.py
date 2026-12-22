@@ -196,7 +196,7 @@ def test_stored_candidate_is_reported_with_shares_and_not_selected(
     (config,) = _configs(conn)
     text = dialog.status.text()
     assert f"Stored timing configuration {config.config_id}." in text
-    assert "Analysis never selects" in text and "Details…" in text
+    assert "The analysis does not select it" in text and "Details…" in text
     assert "Earlier analysis old1 not compared: old format" in text
     assert selected_wand_config_id(conn, "capture") is None
     assert not dialog.support.isHidden()

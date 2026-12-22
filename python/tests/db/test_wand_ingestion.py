@@ -926,6 +926,17 @@ def test_the_analysis_waits_while_paused_and_a_cancellation_ends_the_wait():
     assert results == [True]
 
 
+def test_the_words_say_that_a_timing_is_quick():
+    record = _stored("ready", ["fine", "fine", "coarse"])
+    record["summary"]["cameras"]["c1"]["quick"] = True
+    assert hook.view_line(hook.timing_view(record, False)) == "Ready · quick · 3 of 5 cameras"
+
+
+def test_a_video_read_once_counts_whole():
+    p = hook.Progress(["a", "b"])
+    assert p.update(dict(stage="decode", video_id="a", percent=80, passes=1)) == ("reading the videos", 40)
+
+
 def test_progress_counts_both_passes_of_every_video():
     p = hook.Progress(["a", "b"])
     assert p.update(dict(stage="decode", video_id="a", percent=80)) == ("reading the videos", 20)

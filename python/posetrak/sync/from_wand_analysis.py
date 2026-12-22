@@ -601,6 +601,10 @@ def _check_options(request, result, checks):
         require(isinstance(profile, str) and profile in checks["coverage_profiles"], "Unknown coverage profile")
         defaults.update(checks["coverage_profiles"][profile])
         defaults["coverage_profile"] = profile
+    if "quick" in supplied:
+        require(supplied["quick"] is True and profile is None
+                and all("quick" in v for v in result["videos"]), "Not a quick analysis")
+        defaults["quick"] = True
     require(set(supplied) <= set(defaults), "Unknown decoder options")
     defaults.update(supplied)
     require(result.get("options") == defaults, "Decoder options mismatch")

@@ -58,8 +58,26 @@ class CameraTiming:
         return self.video["camera_id"]
 
     @property
+    def quick(self):
+        return "quick" in self.video
+
+    @property
     def check_windows(self):
         return self.result["options"]["validation_windows"]
+
+
+def own_options(options, quick):
+    """Decoder options as those of one camera, which was read quickly or whole.
+
+    Args:
+        options: The options of a request or result. Those of several cameras name ``quick`` only when all
+            were read so; each video of a result has a ``quick`` entry when it was.
+        quick: Whether this camera was.
+
+    Returns:
+        The options, with ``quick`` set or absent.
+    """
+    return {k: v for k, v in options.items() if k != "quick"} | ({"quick": True} if quick else {})
 
 
 def camera_input(request, source, video_id):
@@ -101,18 +119,20 @@ def read_cameras(bundle, content=None):
     if "clock-validation.json" not in files:
         return []
     checked = json.loads((bundle / "clock-validation.json").read_text(encoding="utf-8"))
-    request, result = values["request"], values["result"]
+    result = values["result"]
     cameras = []
     for i, (video, refit) in enumerate(zip(result["videos"], checked["refit_result"]["videos"])):
         key = video["video_id"]
         source, checks = values["sources"][key], checked["domains"][key]
+        request = dict(values["request"], options=own_options(values["request"].get("options", {}), "quick" in video))
         digest = camera_input(request, source, key)
         cameras.append(CameraTiming(
             fingerprint([digest, video, refit, checks,
                          [files[f"video-{i:03d}/{name}.npz"]["sha256"] for name in ARRAYS]]),
             digest, bundle / f"video-{i:03d}",
             dict(request, videos=[v for v in request["videos"] if v["video_id"] == key]), source,
-            {k: v for k, v in result.items() if k != "videos"}, video, refit, checks, checked["method"]))
+            dict({k: v for k, v in result.items() if k != "videos"},
+                 options=own_options(result["options"], "quick" in video)), video, refit, checks, checked["method"]))
     return cameras
 
 
@@ -144,7 +164,8 @@ def register(session, capture_id, bundle, content=None):
         clocks = [dict(pts_segment=d["pts_segment"], **{k: (d["clock"] or {}).get(k) for k in ("rate", "offset_s")})
                   for d in c.video["domains"]]
         values = dict(
-            id=c.id, video_id=c.video_id, video_sha256=c.source["sha256"], mode="whole", status=c.video["status"],
+            id=c.id, video_id=c.video_id, video_sha256=c.source["sha256"], mode="quick" if c.quick else "whole",
+            status=c.video["status"],
             input_sha256=c.input_sha256, target_sha256=c.result["target_sha256"], camera_mode_id=c.source["mode_id"],
             intrinsics_calibration_id=c.source["camera_model"].get("id"),
             readout_ms=c.source["camera_model"].get("readout_ms"), options_json=json.dumps(c.result["options"]),
@@ -232,19 +253,21 @@ def combine(cameras, capture_id):
     windows = max(c.check_windows for c in cameras)
 
     def shared(c):
-        options = {k: v for k, v in c.result["options"].items() if k != "validation_windows"}
+        options = {k: v for k, v in c.result["options"].items() if k not in ("validation_windows", "quick")}
         return [options, c.method, c.request["target"], *(c.result.get(k) for k in (
             "schema", "algorithm", "target", "emission_group_id", "run_id", "timeline"))]
 
     if any(shared(c) != shared(first) for c in cameras):
         raise ValueError("The cameras were timed with different targets or options")
-    request = dict(first.request, options=dict(first.request.get("options", {}), validation_windows=windows),
+    quick = all(c.quick for c in cameras)
+    options = dict(own_options(first.request.get("options", {}), quick), validation_windows=windows)
+    request = dict(first.request, options=options,
                    videos=[c.request["videos"][0] for c in cameras])
     detectors = sorted({c.result["detector_fingerprint"] for c in cameras})
     # What differs between the cameras, such as the decoder's version, is in camera_timings only.
     common = {k: v for k, v in first.result.items()
               if k != "host_execution" and all(c.result.get(k) == v for c in cameras)}
-    common.update(options=dict(first.result["options"], validation_windows=windows),
+    common.update(options=dict(own_options(first.result["options"], quick), validation_windows=windows),
                   detector_fingerprint=detectors[0] if len(detectors) == 1 else fingerprint(detectors),
                   request_sha256=fingerprint(request))
     result = dict(common, videos=[c.video for c in cameras])
@@ -288,6 +311,42 @@ def write(combination, output):
         for name in ARRAYS:
             shutil.copyfile(c.folder / f"{name}.npz", folder / f"{name}.npz")
     staging.rename(output)
+
+
+def _checked_spans(camera):
+    """The (start, end) of a camera's check stretches on the beacon's clock, in seconds."""
+    clocks = {d["pts_segment"]: d["clock"] for d in camera.video["domains"] if d["clock"]}
+    return [tuple(w[k] * clock["rate"] + clock["offset_s"] for k in ("start_s", "end_s"))
+            for w in camera.video["windows"] if w["role"] == "validation" and (clock := clocks.get(w["pts_segment"]))]
+
+
+def check_moment(cameras, length_s=6.0):
+    """When another camera's quick timing should check its clock to be compared with these.
+
+    Args:
+        cameras: The ``CameraTiming`` of the capture's other cameras.
+        length_s: Length of its check stretch.
+
+    Returns:
+        The middle of the stretch, in seconds of the beacon's clock: where most of *cameras* have check footage,
+        and of such places the one nearest to the middle of the take. None without a camera to compare with.
+    """
+    spans = [s for c in cameras if (s := _checked_spans(c))]
+    if not spans:
+        return None
+    first, last = min(s[0][0] for s in spans), max(s[-1][1] for s in spans)
+    middles = [first + length_s / 2 + n * 0.5 for n in range(max(1, int((last - first - length_s) * 2) + 1))]
+
+    def shared(m):
+        return sum(max(0.0, min(b, m + length_s / 2) - max(a, m - length_s / 2)) for s in spans for a, b in s)
+
+    return max(middles, key=lambda m: (round(shared(m), 1), -abs(m - (first + last) / 2)))
+
+
+def quick_checks(cameras):
+    """The (start, end) of the check stretches of the quick ones among *cameras*, in seconds of their files."""
+    return [(w["start_s"], w["end_s"]) for c in cameras if c.quick
+            for w in c.video["windows"] if w["role"] == "validation"]
 
 
 def _span(camera):

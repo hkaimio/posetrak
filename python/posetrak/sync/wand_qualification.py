@@ -278,7 +278,8 @@ def qualify_wand_candidate(
                     blocked.append("missing:clock-validation.json/coarse_checks")
                 else:
                     notes.append(f"{cam}:domain{dom}:" + (
-                        "insufficient_calibration" if d["status"] == "not_found"
+                        video["quick"]["reason"] if video.get("quick", {}).get("reason")
+                        else "insufficient_calibration" if d["status"] == "not_found"
                         else "unresolved_clock_or_coarse_only"))
                 domain_outcomes.append(dict(pts_segment=dom, level=level,
                                             classification="coarse" if level == "coarse" else "no_timing",
@@ -409,8 +410,12 @@ def qualify_wand_candidate(
             observed_spans_s=spans[cam],
             domains=domain_outcomes,
         )
+        if "quick" in video:  # present only then: records without it compare equal
+            cameras[cam]["quick"] = True
         if level != "fine":
             notes.append(f"{cam}:{level}_timing")
+            if "quick" in video:
+                notes.append(f"{cam}:only_quick")
         elif not counts["observed"]:
             issues.append(f"{cam}:no_observed_support")
         for interval in wire["intervals"]:

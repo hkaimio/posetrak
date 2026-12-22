@@ -1,7 +1,7 @@
 # Offline wand synchronization demonstrator
 
 The `posetrak sync` command analyzes one finalized capture, qualifies its image-derived timing,
-and stores an immutable configuration. An analysis started here never selects its configuration. This headless
+and stores an immutable configuration. An analysis started here takes the place of an automatic selection, and otherwise selects nothing. This headless
 command lives in `python/posetrak/cli/sync.py`, alongside the other Click capture/session tools;
 its reusable orchestration is `posetrak.analysis.wand_demonstrator`. It changes no reader or wire
 semantics and requires no GUI or capture-control hardware.
@@ -31,6 +31,37 @@ to a new `<session>.wand-analyses/<time>` directory beside the session.
 ```sh
 posetrak -s /scratch/session.db sync analyze --capture CAPTURE
 ```
+
+### Quick and whole analysis
+
+`default_inputs(quick=True)`, which `sync analyze` uses without `--whole` and ingestion always, sets the decode
+option `quick` for a static target. `posetrak.analysis.quick_wand` then reads each video for the decoder's
+`sync_device.wand_quick`:
+
+1. The frame list comes from the packets, so every frame has its presentation time before anything is decoded. A
+   file whose packets do not state it (no or equal time stamps, damaged packets, another count than its header)
+   is read whole.
+2. 24 to 64 single key pictures over the video show where the target is; more are looked at, twice, while the
+   target has not been seen often enough to place its LEDs.
+3. Three stretches of 6 s are read: the first and the last of the video fit the clock, one between them checks
+   it. A stretch in which the LEDs are hidden is replaced, up to six in all.
+
+All cameras of a capture check their clocks at the same moment of the target's clock, because two cameras are
+compared only on frames both held out. The first camera that needs it decides, or the stored timings do. A whole
+analysis beside quick timings keeps its training windows out of that moment.
+
+A clock error shows in the check stretch or as contradicting frames in a stretch: a frame missing between the
+ends moves the check by one frame period, and one missing at an end makes the frames beyond it contradict. Frames
+outside the stretches are `outside_tested_envelope` in the evidence and get their time from the clock.
+
+A stretch is reached by a seek only in the camera modes of `JUMPED_MODES`. For these every key frame of a take was
+sought and its following frames compared with a read from the start, in order, time stamp and every byte. Add a
+mode only after the same comparison. Other videos are read once from start to end, and the same stretches used.
+
+Each camera's timing says in `camera_timings.mode` how it was read. A capture's timing may combine both kinds; the
+decode option `quick` of the combined request is set only if all its cameras are quick. `analyze` prefers a stored
+whole timing to a quick one, `_supersedes` refuses a timing that is quick where the selected one is whole, and
+`renew_selection` lets a new timing replace an automatic selection.
 
 Request and source JSON use the existing capture-wide native adapter contracts, described in
 [Reusable wand integration](../roadmap/features/wand-analysis-contract.md).
@@ -91,7 +122,7 @@ chosen; one file per camera is supported. Files are read completely, because the
 time range. A moving wand fits each camera's readout; for a static target the stored readout of each
 camera's mode is passed (see [Static targets](#static-targets-and-the-camera-readout)). The analysis
 directory is created beside the session and must be kept: selecting the result needs it. The
-result is listed under **Details…** of the Timing step; analysis never selects it. Cameras timed before are
+result is listed under **Details…** of the Timing step; it only takes the place of an automatic selection. Cameras timed before are
 not read again (see [One timing per camera](wand-capture-ingestion.md#one-timing-per-camera-and-one-per-capture)); their folders are in
 `cameras/` beside the analysis directory and must be kept too. An earlier analysis that was not
 compared is named in the result. To keep the application away from the user's registry, set

@@ -41,6 +41,11 @@ _CAMERA = {
                        "still be used.",
     "coarse_timing": "timed from the wand's code only, to about ±5–10 ms. Enough for most "
                      "movement; fast movement needs a fine clock.",
+    "beacon_not_seen_long_enough": "beacon not seen long enough for a quick timing.",
+    "beacon_not_still": "the beacon did not stay in one place.",
+    "only_quick": "only a few seconds of its video were read. To read the whole video: posetrak --session DB "
+                  "sync analyze --capture CAPTURE --whole --camera CAMERA, or in the main app the Timing step's "
+                  "“Find again from wand…”.",
     "none_timing": "has no timing and is left out. Make sure this camera sees the lit wand "
                    "steadily, face-on, for a few seconds.",
     "coarse_held_out_contradiction": "a check window reads a different wand time than its "
@@ -62,6 +67,22 @@ STATE_WORDS = {
 def state_word(status) -> str:
     """The displayed word for a stored qualification status; an unknown code is shown as it is."""
     return STATE_WORDS.get(status, status)
+
+
+def timing_words(status, levels, quick, cameras) -> str:
+    """The state of a capture's timing, how it was made and how complete it is: "Ready · quick · 3 of 5 cameras".
+
+    Args:
+        status: The stored qualification status.
+        levels: Camera id to timing level of the cameras in the timing, or None if not recorded.
+        quick: Whether a camera was timed from a few stretches of its video only.
+        cameras: How many cameras the capture has.
+
+    Returns:
+        The words, the same wherever a timing is shown.
+    """
+    count = "" if levels is None else f"{sum(v != 'none' for v in levels.values())} of {cameras} cameras"
+    return " · ".join(filter(None, [state_word(status), "quick" if quick else "", count]))
 
 
 # A camera's timing level (posetrak.sync.wand_qualification.LEVELS) in words.
@@ -102,6 +123,7 @@ def explain(reasons, camera_names) -> list[str]:
             camera = camera_names.get(parts[0], parts[0])
             rest = parts[2:] if parts[1].startswith("domain") else parts[1:]
             what = _CAMERA.get(rest[0])
+            what = what and what.replace("--camera CAMERA", f'--camera "{camera}"')
             text = f"{camera}: {what}" if what else f"{camera}: {':'.join(rest)}"
         else:
             text = code

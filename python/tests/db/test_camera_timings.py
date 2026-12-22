@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Each camera is timed once, and the capture's timing is put together from the stored cameras."""
 
+from dataclasses import replace
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -11,7 +13,7 @@ from click.testing import CliRunner
 from posetrak.analysis import wand_capture
 from posetrak.analysis import wand_demonstrator as service
 from posetrak.cli.main import main
-from posetrak.db.camera_timings import choose, read_cameras
+from posetrak.db.camera_timings import check_moment, choose, quick_checks, read_cameras
 from posetrak.db.capture_db import import_capture_db, open_capture_db, take_charge, write_capture_db
 from posetrak.db.capture_json import copy_timing
 from posetrak.db.db import create_session, open_session
@@ -20,8 +22,9 @@ from posetrak.db.sync_repository import same_timing
 from posetrak.db.trial_sync import (
     create_pinned_trial, set_trial_effective_config, trial_effective_config, trial_timing, trial_work_timings,
 )
+from posetrak.db import wand_analysis
 from posetrak.db.wand_analysis import (
-    list_wand_videos, load_wand_analysis, select_ready_timing, select_wand_candidate, selected_wand_config_id,
+    stored_timings, list_wand_videos, load_wand_analysis, renew_selection, select_ready_timing, select_wand_candidate, selected_wand_config_id,
     wand_qualification,
 )
 from posetrak.sync.wand_qualification import selects_itself
@@ -37,6 +40,7 @@ def rig(tmp_path, monkeypatch):
     """Make a session of *count* cameras; ``run(count)`` analyses the first of them."""
     monkeypatch.setattr(service, "_decoder_required", lambda: None)
     monkeypatch.setattr(service, "_validation", lambda src, dst, cancelled: shutil.copytree(src, dst))
+    monkeypatch.setattr(service, "quick_problem", lambda path, options: None)
 
     class Rig:
         fail = set()
@@ -58,10 +62,11 @@ def rig(tmp_path, monkeypatch):
                                 lambda *args, **kw: decoder(self.bundle, self.calls, self.fail)(*args, **kw))
             return self
 
-        def run(self, videos, name=None, select=True):
+        def run(self, videos, name=None, select=True, quick=False, **kwargs):
             chosen = [v for v in list_wand_videos(self.conn, "capture") if v.video_id in videos.split()]
-            request, sources = service.capture_inputs("capture", chosen, self.target, {})
-            result = service.analyze(self.conn, "capture", request=request, sources=sources,
+            request, sources = service.capture_inputs(
+                "capture", chosen, self.target, dict(quick=True) if quick else {})
+            result = service.analyze(self.conn, "capture", request=request, sources=sources, **kwargs,
                                      output=tmp_path / "runs" / (name or f"run{len(list(tmp_path.glob('runs/run*')))}"))
             self.conn.commit()
             key = result["sync_config_id"]
@@ -74,6 +79,16 @@ def rig(tmp_path, monkeypatch):
         def clocks(self, config):
             return dict(self.conn.execute(
                 "SELECT shot_video_id,payload_json FROM sync_clock_models WHERE sync_config_id=?", (config,)))
+
+        def options(self, config):
+            load_wand_analysis(self.conn, config)
+            bundle = Path(wand_qualification(self.conn, config).bundle)
+            return json.loads((bundle / "request.json").read_text(encoding="utf-8"))["options"]
+
+        def modes(self, config):
+            """``"quick"`` or ``"whole"`` of each camera of a timing."""
+            record = wand_qualification(self.conn, config)
+            return {c: "quick" if c in record.quick else "whole" for c in record.camera_levels}
 
         def selected(self):
             return selected_wand_config_id(self.conn, "capture")
@@ -364,3 +379,161 @@ def test_an_older_session_gets_the_table_and_who_chose_each_trials_timing(rig):
 ])
 def test_what_is_selected_without_asking(status, reasons, levels, by_itself):
     assert selects_itself(dict(status=status, reasons=reasons, camera_levels=levels)) is by_itself
+
+
+def test_a_whole_timing_takes_the_place_of_a_quick_one_and_stays(rig, monkeypatch):
+    rig.make(3)
+    first = rig.run("v0 v1 v2", quick=True)["sync_config_id"]
+    assert rig.selected() == first and rig.modes(first) == dict.fromkeys(("camera0", "camera1", "camera2"), "quick")
+    assert stored_timings(rig.conn, "capture")[0].words == "Ready · quick · 3 of 3 cameras"
+    assert "quick" in rig.options(first)
+
+    rig.calls.clear()
+    second = rig.run("v0 v1 v2", select=False, keep={"v0", "v2"})["sync_config_id"]
+    assert rig.calls == ["v1"] and rig.modes(second) == dict(camera0="quick", camera1="whole", camera2="quick")
+    assert "quick" not in rig.options(second)
+    assert renew_selection(rig.conn, "capture", second) and rig.selected() == second
+    assert dict(rig.conn.execute("SELECT mode,COUNT(*) FROM camera_timings GROUP BY mode")) == dict(quick=3, whole=1)
+
+    # Asked for a quick timing again, the camera timed whole keeps its own, and no quick one replaces it.
+    third = rig.run("v0 v1 v2", quick=True)["sync_config_id"]
+    assert rig.calls == ["v1"] and rig.modes(third)["camera1"] == "whole"
+    assert not renew_selection(rig.conn, "capture", first) and rig.selected() != first
+
+    # Also when the older timing's record says nothing of its cameras.
+    with monkeypatch.context() as patch:
+        plain = wand_analysis.wand_qualification
+        patch.setattr(wand_analysis, "wand_qualification", lambda conn, key: replace(
+            plain(conn, key), quick=frozenset(), camera_levels=None) if key == first else plain(conn, key))
+        assert not wand_analysis._supersedes(rig.conn, "capture", third, first)
+
+    whole = rig.run("v0 v1 v2")["sync_config_id"]
+    assert sorted(rig.calls) == ["v0", "v1", "v2"]
+    assert set(rig.modes(whole).values()) == {"whole"} and rig.selected() == whole
+    assert stored_timings(rig.conn, "capture")[-1].words == "Ready · 3 of 3 cameras"
+
+
+def test_a_persons_selection_and_a_missing_one_stay(rig):
+    rig.make(3)
+    first = rig.run("v0 v1 v2", quick=True, select=False)["sync_config_id"]
+    assert not renew_selection(rig.conn, "capture", first) and rig.selected() is None
+    select_wand_candidate(rig.conn, "capture", first, wand_qualification(rig.conn, first).bundle)
+    second = rig.run("v0 v1 v2")["sync_config_id"]
+    assert not renew_selection(rig.conn, "capture", second) and rig.selected() == first
+
+
+def test_a_camera_is_read_again_only_when_asked(rig):
+    rig.make(3)
+    rig.run("v0 v1 v2", quick=True)
+    rig.calls.clear()
+    rig.run("v0 v1 v2", quick=True)
+    assert rig.calls == []
+    again = rig.run("v0 v1 v2", quick=True, again={"v1"})
+    assert rig.calls == ["v1"] and again["qualification"]["status"] == "ready"
+    # The same result is the same timing, now with the files just made.
+    bundles = dict(rig.conn.execute("SELECT video_id,bundle FROM camera_timings"))
+    assert len(bundles) == 3 and "run2" in bundles["v1"] and "run2" not in bundles["v0"]
+
+
+def test_a_video_that_cannot_be_read_quickly_is_read_whole(rig, monkeypatch):
+    rig.make(3)
+    monkeypatch.setattr(service, "quick_problem", lambda path, options: "it is 20 s long" if "v1" in str(path) else None)
+    notes = []
+    config = rig.run("v0 v1 v2", quick=True, progress=notes.append)["sync_config_id"]
+    assert rig.modes(config) == dict(camera0="quick", camera1="whole", camera2="quick")
+    assert [n["message"] for n in notes if n["stage"] == "whole_instead"] == ["read whole: it is 20 s long"]
+
+
+@pytest.mark.parametrize("stopped_at", ["v0", "v1", "v2"])
+def test_an_interrupted_quick_analysis_continues_with_the_cameras_left(rig, monkeypatch, stopped_at):
+    rig.make(3)
+    decode = decoder(rig.bundle, rig.calls)
+    stops = [stopped_at]
+
+    def stop(request, **kw):
+        if request["videos"][0]["video_id"] in stops:
+            raise InterruptedError("stopped")
+        decode(request, **kw)
+
+    monkeypatch.setattr(wand_capture, "analyze_reusable_wand_capture", stop)
+    with pytest.raises(InterruptedError):
+        rig.run("v0 v1 v2", "stopped", quick=True, workers=1)
+    rig.conn.commit()
+    stored = {v for v, in rig.conn.execute("SELECT video_id FROM camera_timings")}
+    assert stored <= set(rig.calls) and stopped_at not in stored and rig.selected() is None
+    stops.clear()
+    config = rig.run("v0 v1 v2", "continued", quick=True)["sync_config_id"]
+    assert sorted(rig.calls) == ["v0", "v1", "v2"] and rig.selected() == config
+
+
+def test_an_analysis_stopped_while_checking_the_clocks_reads_nothing_twice(rig, monkeypatch):
+    rig.make(3)
+    check = service._validation
+
+    def stop(*args):
+        raise InterruptedError("stopped")
+
+    monkeypatch.setattr(service, "_validation", stop)
+    with pytest.raises(InterruptedError):
+        rig.run("v0 v1 v2", "stopped", quick=True)
+    rig.conn.commit()
+    assert rig.conn.execute("SELECT COUNT(*) FROM camera_timings").fetchone()[0] == 0 and rig.selected() is None
+    monkeypatch.setattr(service, "_validation", check)
+    config = rig.run("v0 v1 v2", "continued", quick=True)["sync_config_id"]
+    assert sorted(rig.calls) == ["v0", "v1", "v2"] and rig.selected() == config
+
+
+def test_cameras_check_where_the_stored_ones_did(rig):
+    cameras = read_cameras(rig.make(3).bundle)
+    [(start, end)] = [(w["start_s"], w["end_s"]) for w in cameras[0].video["windows"] if w["role"] == "validation"]
+    clock = cameras[0].video["domains"][0]["clock"]
+    low, high = (t * clock["rate"] + clock["offset_s"] for t in (start, end))
+    assert low < check_moment(cameras, length_s=1.0) < high
+    assert check_moment([]) is None and quick_checks(cameras) == []
+
+
+def test_the_command_line_reads_whole_or_again_what_it_is_told_to(rig, tmp_path, monkeypatch):
+    rig.make(3)
+    target = tmp_path / "target.json"
+    target.write_text(json.dumps(dict(target=rig.target)), encoding="utf-8")
+    plain = service.capture_inputs
+    monkeypatch.setattr(service, "is_static", lambda target: False)
+    monkeypatch.setattr(service, "capture_inputs", lambda capture, videos, target, options, quick=False: plain(
+        capture, videos, target, dict(options, quick=True) if quick else options))
+    labels = dict(rig.conn.execute("SELECT id,label FROM camera_instances"))
+
+    def sync(*args):
+        done = CliRunner().invoke(main, ["--session", str(rig.db), "sync", *args, "--capture", "capture"])
+        assert done.exit_code == 0, (done.output, done.exception)
+        return done.output
+
+    analyze = ("analyze", "--target", str(target), "--check-windows", "8", "--output")
+    assert "Ready · quick · 3 of 3 cameras" in sync(*analyze, str(tmp_path / "a/1"))
+    first, = rig.conn.execute("SELECT sync_config_id FROM sync_wand_analyses").fetchone()
+    select_ready_timing(rig.conn, "capture", first, wand_qualification(rig.conn, first).bundle, selected_by="daemon")
+    rig.conn.commit()
+    shown = sync("show")
+    assert "Ready · quick · 3 of 3 cameras" in shown and shown.count("timed quickly") == 3
+    rig.calls.clear()
+    sync(*analyze, str(tmp_path / "a/2"), "--whole", "--camera", labels["camera1"])
+    assert rig.calls == ["v1"] and rig.modes(rig.selected()) == dict(camera0="quick", camera1="whole", camera2="quick")
+    sync(*analyze, str(tmp_path / "a/3"), "--again", "--camera", labels["camera0"])
+    assert rig.calls == ["v1", "v0"]
+    refused = CliRunner().invoke(main, ["--session", str(rig.db), "sync", "analyze", "--capture", "capture", "--whole",
+                                        "--bundle", str(rig.bundle)])
+    assert refused.exit_code == 2 and "--whole" in refused.output
+
+
+def test_stored_timings_survive_the_table_that_takes_quick_ones(rig):
+    rig.make(2).run("v0 v1")
+    before = rig.conn.execute("SELECT * FROM camera_timings ORDER BY id").fetchall()
+    text, = rig.conn.execute("SELECT sql FROM sqlite_master WHERE name='camera_timings'").fetchone()
+    old = text.replace("'whole', 'quick'", "'whole'").replace("TABLE camera_timings", "TABLE old_timings", 1)
+    assert old.count("'whole'") >= 1 and "old_timings" in old
+    rig.conn.executescript(f"{old}; INSERT INTO old_timings SELECT * FROM camera_timings; DROP TABLE camera_timings;"
+                           "ALTER TABLE old_timings RENAME TO camera_timings; PRAGMA user_version = 110;")
+    rig.conn.close()
+    rig.conn = open_session(rig.db)
+    assert rig.conn.execute("SELECT * FROM camera_timings ORDER BY id").fetchall() == before and len(before) == 2
+    rig.conn.execute("UPDATE camera_timings SET mode='quick'")
+    assert rig.conn.execute("SELECT 1 FROM sqlite_master WHERE name='idx_camera_timings_input'").fetchone()

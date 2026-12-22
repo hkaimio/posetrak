@@ -226,6 +226,13 @@ when neither the trial nor the capture has a default of its own.
 - Exporting a capture that uses a wand result of another capture also exports that capture.
   An export of everything carries every calibration, also those no capture uses.
 
+- **A capture moves between computers with all its work.** `posetrak capture write-folder --capture N`
+  writes everything about it (trials, calibrations, timings, detections, edits, tracking runs) to
+  `capture.db` in its capture folder; `posetrak capture import FOLDER` takes it in, also again after
+  work on both computers. What changed on both stays as it is here and is listed; `--use-folder ID`
+  takes the folder's version. A missing or damaged video no longer stops the import of such a
+  folder. See [Capture folder format](capture-folder-format.md#capturedb).
+
 ## The application
 
 ### Starting and sessions

@@ -482,7 +482,11 @@ files are collected or added by hand afterwards.
 
 The controller mirrors each capture to `capture.json` in its capture folder, and
 `posetrak capture import` rebuilds the capture from it with the same ids on
-another computer (`docs/capture-folder-format.md`).
+another computer (`docs/capture-folder-format.md`). `posetrak capture write-folder`
+writes everything about the capture to `capture.db` in the same folder: a session
+database with that one capture. Importing it compares each row with what it was when
+it last arrived, which `capture_import_rows` records as a hash per row, so that edits
+on both computers can be told apart (`posetrak/db/capture_db.py`).
 
 ### `PoseObservationSequence` is the atomic tracking input
 A single run of `posetrak track` consumes exactly one sequence.  All relationships required

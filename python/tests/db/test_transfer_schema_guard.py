@@ -42,6 +42,7 @@ OMITTED_TABLES = frozenset({"trial_sync_config_pointers", "control_endpoints", "
 
 COLUMN_EXCEPTIONS = {
     ("camera_mode_readouts", "sync_config_id"): "Provenance of a readout, possibly of another session; the table is not transferred.",
+    ("capture_import_rows", "source_session_id"): "The session on another computer that the capture came from.",
     ("capture_bookmarks", "topic_id"): "A topic slug within the plan's content_json, not a row ID.",
     ("capture_plans", "derived_from"): "Provenance of an edited plan, not followed: the plan it was edited from need not travel.",
     ("capture_persons", "default_calibration_id"): "Back-reference to a result that travels with its trial.",

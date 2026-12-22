@@ -107,6 +107,7 @@ CHILDREN = (
     ("capture_segmentation_hints", "capture_id", "captures", "id"),
     ("capture_events", "capture_id", "captures", "id"),
     ("capture_bookmarks", "capture_id", "captures", "id"),
+    ("capture_import_rows", "capture_id", "captures", "id"),
     ("tracker_config_stages", "tracker_config_id", "tracker_configs", "id"),
     ("sync_map_policies", "sync_config_id", "sync_configs", "id"),
     ("sync_map_videos", "sync_config_id", "sync_configs", "id"),
@@ -225,6 +226,8 @@ JSON_PARENTS = (
     # The lenses of a refined calibration and of the one it was refined from.
     ("extrinsic_refinements", "cameras_json", (None, "lens_id"), "intrinsics_calibrations"),
     ("extrinsic_refinements", "cameras_json", (None, "base_lens_id"), "intrinsics_calibrations"),
+    # Translations of a video's frame ledger that the time map uses.
+    ("sync_map_videos", "metadata_json", ("_ledger_translation_ids", None), "sync_index_translations"),
 )
 
 
@@ -237,6 +240,35 @@ CHOICES = (
     ("capture_sync_selections", "capture_id", "captures"),
     ("trial_sync_config_pointers", "trial_id", "trials"),
 )
+
+# What a transfer of one whole capture takes besides CHILDREN: all its work and the choices made
+# for it. Scene markers belong to the session; those that a carried calibration placed come with it.
+CAPTURE_CHILDREN = (
+    ("trials", "capture_id", "captures", "id"),
+    ("detection_runs", "shot_id", "captures", "id"),
+    ("pose_observation_sequences", "shot_id", "captures", "id"),
+    ("tracking_runs", "observation_sequence_id", "pose_observation_sequences", "id"),
+    ("extrinsic_calibrations", "source_capture_id", "captures", "id"),
+    ("scene_marker_bodies", "source_extrinsic_calibration_id", "extrinsic_calibrations", "id"),
+    ("camera_mode_readouts", "camera_mode_id", "camera_modes", "id"),
+) + tuple((*choice, "id") for choice in CHOICES)
+
+
+def _outside_capture(conn, capture_id):
+    """What a transfer of one capture leaves out, as table -> ids: the other captures, and work that is
+    not finished (running jobs, segmentation revisions open for editing)."""
+    def ids(sql, *values):
+        return {tuple(r) if len(r) > 1 else r[0] for r in conn.execute(sql, values)}
+
+    return {
+        "captures": ids("SELECT id FROM captures WHERE id<>?", capture_id),
+        "detection_runs": ids("SELECT id FROM detection_runs WHERE status='running'"),
+        "tracking_runs": ids("SELECT id FROM tracking_runs WHERE status='running'"),
+        "seg_mask_revisions": ids("SELECT seg_quality_run_id,revision FROM seg_mask_revisions "
+                                  "WHERE closed_at IS NULL"),
+        "seg_quality_runs": ids("SELECT seg_quality_run_id FROM seg_mask_revisions GROUP BY 1 "
+                                "HAVING COUNT(closed_at)=0"),
+    }
 
 
 def _foreign_keys(conn, table):
@@ -288,10 +320,12 @@ def _json_ids(text, path):
 
 
 class _Closure:
-    def __init__(self, conn, *, table_copy=False, skip=frozenset()):
+    def __init__(self, conn, *, table_copy=False, skip=frozenset(), outside=None):
         self.conn = conn
         self.table_copy = table_copy
         self.skip = skip
+        self.outside = outside or {}  # table -> ids of rows that stay behind with all that refers to them
+        self.outside_at = {}
         self.schema = {}
         self.stored = {}
         self.rows = {}
@@ -319,6 +353,21 @@ class _Closure:
             )
         return self.schema[table][0]
 
+    def _is_outside(self, table, row):
+        """Whether a row is, or belongs to, one that is left out."""
+        if table not in self.outside_at:
+            columns = self.columns(table)
+            refs = [(fields[0], parent) for fields, parent, _ in self.references(table) if len(fields) == 1]
+            refs += [(field, parent) for child, field, parent in SOFT_PARENTS if child == table]
+            refs.append(("id", table))
+            at = [((columns.index(f),), self.outside[p]) for f, p in refs if p in self.outside and f in columns]
+            if table in ("seg_mask_revisions", "seg_masks"):
+                pair = (columns.index("seg_quality_run_id"), columns.index("revision"))
+                at.append((pair, self.outside["seg_mask_revisions"]))
+            self.outside_at[table] = at
+        return any((row[at[0]] if len(at) == 1 else tuple(row[i] for i in at)) in ids
+                   for at, ids in self.outside_at[table])
+
     def add(self, table, predicate="1", values=(), *, required=False):
         """Take the matching rows; returns whether there are any."""
         columns = self.columns(table)
@@ -332,6 +381,8 @@ class _Closure:
                     raise
                 self.unreadable[table] = error
                 found = ()
+            if self.outside:
+                found = [row for row in found if not self._is_outside(table, row)]
             self.rows.setdefault(table, set()).update(found)
             self.fetched[key] = bool(found)
         if required and not self.fetched[key]:
@@ -363,6 +414,8 @@ class _Closure:
 
     def refer(self, child, parent, fields, values):
         """Follow one reference of ``child``; a table copy records a missing target."""
+        if fields == ("id",) and values[0] in self.outside.get(parent, ()):
+            return
         if parent not in self.available and not self.table_copy:
             self.columns(parent)  # raises
         predicate = " AND ".join(f'"{c}"=?' for c in fields)
@@ -579,11 +632,12 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
 
 
 def _build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=False,
-                table_copy=False):
+                table_copy=False, only_capture=None):
     """Resolve semantic children and relational parents until no row is added.
 
     A table copy takes the captures, trials, runs and sequences of ``roots`` as
     they are; a policy transfer widens each capture to everything in its scope.
+    ``only_capture`` makes a table copy of everything about that capture and of no other.
     """
     from .db import SESSION_SCHEMA_VERSION
 
@@ -591,9 +645,13 @@ def _build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=Fa
     if not table_copy and version != SESSION_SCHEMA_VERSION:
         raise TransferError("Unsupported source schema version", code="schema_mismatch")
     graph = _Closure(conn, table_copy=table_copy,
-                     skip=frozenset(skip_tables) if table_copy else frozenset())
+                     skip=frozenset(skip_tables) if table_copy else frozenset(),
+                     outside=_outside_capture(conn, only_capture) if only_capture else None)
     children = CHILDREN
-    if table_copy:
+    if only_capture:
+        children = tuple(c for c in CHILDREN if c[:2] != ("scene_marker_bodies", "session_id"))
+        children += CAPTURE_CHILDREN
+    elif table_copy:
         children += (("session_cameras", "session_id", "mocap_sessions", "id"),)
         if scope not in {"full", "detection-only"}:
             children = tuple(c for c in children if c[0] not in DETECTION_CHILDREN)
@@ -681,7 +739,7 @@ def _build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=Fa
                         code="incomplete_skip",
                         table=table,
                     )
-        for table, column, owner in CHOICES:
+        for table, column, owner in () if only_capture else CHOICES:
             ids = graph.values(owner, "id")
             if table in graph.available and table not in graph.skip and ids:
                 marks = ",".join("?" * len(ids))
@@ -790,13 +848,13 @@ def validate_destination(conn, plan, *, registry=False):
 
 
 def build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=False,
-               table_copy=False):
+               table_copy=False, only_capture=None):
     """Hold one read snapshot and preserve the caller's existing transaction."""
     conn.execute("SAVEPOINT posetrak_transfer_read")
     try:
         return _build_plan(
             conn, roots, scope, skip_tables=skip_tables, include_cache=include_cache,
-            table_copy=table_copy,
+            table_copy=table_copy, only_capture=only_capture,
         )
     finally:
         try:

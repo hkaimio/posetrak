@@ -74,7 +74,8 @@ CREATE TABLE IF NOT EXISTS extrinsic_calibrations (
     -- transfer. NULL for an imported file and where it was not recorded
     source_capture_id    TEXT,
     -- that capture's label when the calibration was made, which names it when the capture is not
-    -- in this database; NULL when source_capture_id is NULL
+    -- in this database, with its number in front ("12 Wand") in a calibration that came in a capture
+    -- folder without that capture; NULL when source_capture_id is NULL
     source_capture_label TEXT,
     -- start of the footage used, seconds on the shared time of the source capture; NULL when the
     -- whole take or single frames were used, or it was not recorded
@@ -301,10 +302,10 @@ CREATE TABLE IF NOT EXISTS capture_objects (
 -- registers files copied off the cameras. Other tables' shot_video_id columns reference
 -- capture_videos(id) (historical naming).
 CREATE TABLE IF NOT EXISTS capture_videos (
-    id                        TEXT PRIMARY KEY, -- UUID; other tables refer to it as shot_video_id
+    id                        TEXT PRIMARY KEY, -- UUID, calculated from shot_id and sha256 when the hash is known as the video is added (posetrak.db.db.video_id_for), else random; other tables refer to it as shot_video_id
     shot_id                   TEXT NOT NULL REFERENCES captures(id), -- the capture the video belongs to (historical column name)
     camera_instance_id        TEXT NOT NULL, -- references registry: camera_instances(id); the camera that recorded the video
-    file_path                 TEXT NOT NULL, -- path of the file; relative paths are resolved against the registry's project_root
+    file_path                 TEXT NOT NULL, -- path of the file; relative paths are resolved against the registry's project_root, in the capture.db of a capture folder against that folder
     first_video_frame         INTEGER NOT NULL, -- index of the first frame of the file that belongs to the capture, 0-based
     last_video_frame          INTEGER NOT NULL, -- index of the last frame that belongs to the capture, inclusive
     actual_fps                REAL NOT NULL, -- frames per second the video was recorded at (119.88 for a nominal 120)
@@ -1626,6 +1627,21 @@ CREATE TABLE IF NOT EXISTS capture_bookmarks (
     topic_id       TEXT -- the topic's id within plan_id's content_json (the button pressed); NULL for a plain bookmark. Its label is the bookmark's visible name; note adds to it
 );
 CREATE INDEX IF NOT EXISTS idx_capture_bookmarks_capture ON capture_bookmarks (capture_id);
+
+-- What the rows of a capture looked like when they last arrived in a capture folder's capture.db: one row per
+-- imported row that a person can change or delete. Comparing it with the row here and the row in the folder
+-- tells which side changed since. Written by `posetrak capture import` (posetrak.db.capture_db); kept when
+-- the row itself is deleted, so that a deleted row does not come back. A capture.db carries it, which tells
+-- the computer it is moved back to what the other one had received.
+CREATE TABLE IF NOT EXISTS capture_import_rows (
+    capture_id        TEXT NOT NULL REFERENCES captures(id), -- captures.id of the imported capture
+    source_session_id TEXT NOT NULL, -- mocap_sessions.id of the session the folder was written from, on the other computer; not a row of this database
+    table_name        TEXT NOT NULL, -- table of the imported row, such as 'trials'
+    row_key           TEXT NOT NULL, -- primary key of that row; several columns are joined with ':'
+    content_sha256    TEXT NOT NULL, -- SHA-256 of the row's content as it arrived (posetrak.db.capture_db.content_sha256): without paths, the session and other values that belong to one computer
+    import_number     INTEGER NOT NULL, -- 1, 2, ... in the order the two computers imported the capture from each other; the higher of two records of a row is the newer
+    PRIMARY KEY (capture_id, source_session_id, table_name, row_key)
+);
 
 -- Policy-bearing configurations are deliberately distinct from legacy anchor configs.
 CREATE TABLE IF NOT EXISTS sync_map_policies (

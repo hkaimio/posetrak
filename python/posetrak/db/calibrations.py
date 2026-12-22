@@ -275,22 +275,48 @@ def keep_origin(conn: sqlite3.Connection, capture_id: str) -> None:
     for found in calibrations_of_capture(conn, capture_id):
         if found.source_capture_id != capture_id:
             continue
-        conn.execute(
-            "UPDATE extrinsic_calibrations SET source_capture_id = ?, source_capture_label = ?,"
-            " source_start_s = ?, source_end_s = ?, floor = ?, provisional = ? WHERE id = ?",
-            (capture_id, found.source_capture, found.start_s, found.end_s, found.floor,
-             found.provisional, found.calibration_id))
-        record = conn.execute(
-            "SELECT diagnostics_json FROM wand_extrinsic_candidates"
-            " WHERE extrinsic_calibration_id = ?", (found.calibration_id,)).fetchone()
-        if record is None:
-            continue
-        for label, fit in held_out_px(_solve(record[0])).items():
-            conn.execute(
-                "UPDATE extrinsic_entries SET fit_px = ? WHERE fit_px IS NULL"
-                " AND extrinsic_calibration_id = ? AND camera_instance_id IN"
-                " (SELECT id FROM camera_instances WHERE label = ?)",
-                (fit, found.calibration_id, label))
+        _write_origin(conn, conn, found, found.source_capture)
+
+
+def _write_origin(source: sqlite3.Connection, target: sqlite3.Connection, found: Calibration,
+                  source_label: str | None) -> None:
+    """Write what *source* knows of a calibration's origin onto its row in *target*."""
+    target.execute(
+        "UPDATE extrinsic_calibrations SET source_capture_id = ?, source_capture_label = ?,"
+        " source_start_s = ?, source_end_s = ?, floor = ?, provisional = ? WHERE id = ?",
+        (found.source_capture_id, source_label, found.start_s, found.end_s, found.floor,
+         found.provisional, found.calibration_id))
+    record = source.execute(
+        "SELECT diagnostics_json FROM wand_extrinsic_candidates"
+        " WHERE extrinsic_calibration_id = ?", (found.calibration_id,)).fetchone()
+    if record is None:
+        return
+    for label, fit in held_out_px(_solve(record[0])).items():
+        target.execute(
+            "UPDATE extrinsic_entries SET fit_px = ? WHERE fit_px IS NULL"
+            " AND extrinsic_calibration_id = ? AND camera_instance_id IN"
+            " (SELECT id FROM camera_instances WHERE label = ?)",
+            (fit, found.calibration_id, label))
+
+
+def note_other_origins(source: sqlite3.Connection, target: sqlite3.Connection, capture_id: str) -> None:
+    """Write onto the calibrations copied with one capture where the others came from.
+
+    A calibration calculated from another capture is copied without that capture. Its row in
+    *target* gets that capture's number and name as the label, and what is otherwise read from
+    the capture and its wand solve. The caller commits.
+
+    Args:
+        source: The session the calibrations were copied from.
+        target: The database holding the copies.
+        capture_id: ``captures.id`` of the capture that was copied.
+    """
+    for key, in target.execute("SELECT id FROM extrinsic_calibrations").fetchall():
+        found = _read(source, capture_id, "e.id = ?", (key,))[0]
+        row = source.execute("SELECT capture_number, label FROM captures WHERE id = ? AND id <> ?",
+                             (found.source_capture_id, capture_id)).fetchone()
+        if row is not None:
+            _write_origin(source, target, found, " ".join(str(v) for v in row if v not in (None, "")))
 
 
 @dataclass(frozen=True)

@@ -23,7 +23,7 @@ _log = logging.getLogger(__name__)
 
 import numpy as np
 
-from posetrak.db.db import current_id, generate_id, known_as
+from posetrak.db.db import current_id, generate_id, known_as, new_video_id
 
 
 # ---------------------------------------------------------------------------
@@ -224,14 +224,15 @@ class DBContext:
 
         *sha256* is the file's content hash when the caller has checked it;
         None leaves it to the file check of the wand analysis. *video_id* keeps
-        an id given elsewhere; None makes a new one.
+        an id given elsewhere; None calculates it from *sha256*, or makes a random
+        one without a hash.
 
         Raises ValueError for a file with an unsupported picture orientation.
         """
         from posetrak.analysis.native_video import file_view
 
         file_view(path)
-        video_id = video_id or generate_id()
+        video_id = video_id or new_video_id(self._conn, shot_id, sha256)
         self._conn.execute(
             "INSERT INTO capture_videos "
             "(id, shot_id, camera_instance_id, file_path, "

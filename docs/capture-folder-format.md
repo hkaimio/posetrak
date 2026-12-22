@@ -1,12 +1,13 @@
 # Capture folder format
 
 A capture folder is what the capture daemon copies a capture's videos into, and the unit that moves a
-capture from the computer at the rig to another one. Every computer builds its own session rows from it;
-session databases themselves are not copied.
+capture from the computer at the rig to another one, and back. Every computer keeps its own session
+database and takes the capture into it from the folder.
 
 ```
 capture-034/
   manifest.json              which files are expected from which camera (the copy contract)
+  capture.db                 everything about the capture, as a session database (see below)
   capture.json               the capture's ids, name, comments, camera events and camera rows
   gopro13_01/100GOPRO/GX010123.MP4
   gopro13_01/100GOPRO/GX010123.MP4.json   copy sidecar: size, sha256, camera_info
@@ -74,7 +75,69 @@ stored. Written by `posetrak.db.capture_json`.
 Credentials and network names live in registry-only tables (`registry_private_schema.sql`) and are never
 written.
 
-## Import
+## capture.db
+
+A session database (`session_schema.sql`, version in `PRAGMA user_version`) that holds exactly one capture.
+`posetrak capture write-folder --capture N` writes it and brings `capture.json` and `timing/` up to date.
+It is written beside the old file as `capture.db.partial` and takes its name in one step, so a reader never
+sees half of it; if a program has the old one open, Windows refuses that and the old file stays. Nobody
+works in it. Written and read by `posetrak.db.capture_db`.
+
+| In it | Not in it |
+|---|---|
+| the capture, its videos, camera events and bookmarks | other captures and what belongs to them |
+| its trials, persons, props with their geometry, skeletons and tracker configurations | props, cameras and lenses the capture does not use |
+| the modes, lenses, readouts and camera calibration it uses | the undistortion maps of a lens (calculated from the lens) |
+| detections, masks, track and dot assignments, keypoint edits, tracking runs | picture caches; detection and tracking runs that are still running, masks open for editing |
+| its timings and which one is selected | passwords and network names, local settings |
+
+Paths of files inside the folder are stored relative to it, so the folder can be moved; a video outside it
+keeps its full path. A camera calibration made from another capture comes without that capture:
+`source_capture_label` names it with its number ("40 Wand dance").
+
+### Importing it, also again
+
+Each item keeps its id. The import remembers what each item looked like when it arrived
+(`capture_import_rows`), also in the direction back, and compares:
+
+| Here, since the last import | In the folder | Result |
+|---|---|---|
+| unchanged | changed | the folder's version is taken |
+| changed | unchanged | the version here stays |
+| changed | changed differently | the version here stays, and it is listed: `Trial 'Ikkyo 2': name differs … [--use-folder ID]` |
+| deleted | still there | stays deleted |
+| still there | deleted | stays, and is listed |
+| never there | new | added |
+
+- `posetrak capture import FOLDER --use-folder ID` takes the folder's version of a listed item, `--use-folder
+  all` that of every difference this import finds. A difference is listed as one only the first time; the ID
+  still works later. `--dry-run` lists without writing.
+- When the capture then moves back, the version that was kept is newer there and is taken.
+- Results (timings, detections, tracking runs) never change after they are made: they are only added, and of
+  their own rows only the name and notes are compared. A mask revision is added when the ones before it are
+  the same here; masks edited on both computers are listed, and those here stay.
+- An item that cannot be added, because it refers to something deleted here or its name is taken, never
+  stops the others: it is listed, or added under a numbered name.
+- A timing a person selected in the folder is selected here too, unless a person selected another one here.
+  Otherwise a Ready one is selected when the capture has none.
+- Camera, lens, skeleton and configuration rows are added where the session lacks them and never changed.
+  They keep the ids the folder has, also where the registry has merged them into others
+  (see [Moving cameras between computers](user-guide/moving-cameras.md)); the registry is not written.
+- A video that is missing or whose content is not the recorded one is listed and stops nothing.
+
+Afterwards `capture.json` and `manifest.json` add what was put into the folder since `capture.db` was
+written: videos, camera events, bookmarks and timings.
+
+**Versions.** An older `capture.db` is upgraded in a temporary copy. One of a newer Posetrak is not read:
+the videos, camera events, bookmarks and timings come from `capture.json`, and the import says to update
+Posetrak to get the trials and calibrations. Importing again after the update brings them.
+
+**Video ids.** The id of a video whose hash is known when it is added is calculated from the capture's id
+and the hash (`posetrak.db.db.video_id_for`), so the same file added on two computers is one video. A video
+added in the application before its hash is known has a random id; the import recognises its content and
+lists it instead of adding it twice.
+
+## Import without capture.db
 
 `posetrak capture import FOLDER` registers the videos of `manifest.json`. When `capture.json` is present it
 also:

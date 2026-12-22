@@ -39,6 +39,7 @@ from posetrak.sync.fine_correction import BLOCK_S, correct, read_runs, step_word
 from posetrak.sync.from_analysis import fingerprint
 
 SEEN_S = 1.0  # so much readable beacon in the range, also in pieces, is enough
+THREADS_ALONGSIDE = 4  # dot detection beside it gets 8 % slower with these, 14 % with all of 24
 REACH_BLOCKS = 5  # with less, the beacon is looked for this far before and after the range
 
 FINE, OUTSIDE, HIDDEN, UNEVEN, CONTRADICTION, NOT_READ, NO_CLOCK, NO_VIDEO, FAILED = (
@@ -389,13 +390,14 @@ def _read_worker(task, event, messages):
         messages.put(("done", task["index"], {}))
 
 
-def _read(session, wanted, workers, cancelled, progress):
+def _read(session, wanted, workers, threads, cancelled, progress):
     """Read blocks and store each as soon as it is there.
 
     Args:
         session: The session; each block is committed, unless the caller has a transaction open.
         wanted: ``[(camera, {block: its frames})]``.
         workers: How many cameras are read at once.
+        threads: The most threads they use together.
         cancelled: Whether to stop.
         progress: Receives ``dict(stage="fine", camera, video_id, blocks_done, blocks)`` events.
 
@@ -413,7 +415,7 @@ def _read(session, wanted, workers, cancelled, progress):
         return {}
     decoder, commits, errors = json.dumps(decoder_identity()), not session.in_transaction, {}
     workers = min(workers, len(wanted))
-    threads = max(1, min(24, os.cpu_count() or 1) // workers)
+    threads = max(1, min(threads, os.cpu_count() or 1) // workers)
     tasks = [dict(index=i, path=camera.path, bundle=camera.bundle, timing_id=camera.timing_id,
                   pts_segment=camera.model["pts_segment"],
                   blocks=[(n, [int(f) for f in frames]) for n, frames in sorted(blocks.items())],
@@ -512,7 +514,7 @@ def fine_stretches(session, capture_id):
     return {k: v for k, v in found.items() if v}
 
 
-def refine_range(session, capture_id, start_s, end_s, *, config_id=None, workers=3, cancelled=lambda: False,
+def refine_range(session, capture_id, start_s, end_s, *, config_id=None, workers=3, threads=24, cancelled=lambda: False,
                  progress=lambda event: None):
     """Time a range finely, reading only what no earlier range has read, and store it.
 
@@ -524,6 +526,7 @@ def refine_range(session, capture_id, start_s, end_s, *, config_id=None, workers
         end_s: Its end.
         config_id: The timing, or a version of it; None takes the capture's.
         workers: How many cameras are read at once.
+        threads: The most threads they use together.
         cancelled: Whether to stop.
         progress: As in :func:`_read`.
 
@@ -552,7 +555,7 @@ def refine_range(session, capture_id, start_s, end_s, *, config_id=None, workers
                        if n not in blocks and len(f := camera.frames(n))}
             if missing and camera.video_id not in errors:
                 wanted.append((camera, missing))
-        errors.update(_read(session, wanted, workers, cancelled, progress))
+        errors.update(_read(session, wanted, workers, threads, cancelled, progress))
         for camera, _ in wanted:
             stored[camera.video_id] = _Blocks(session, camera)
         frames_read += sum(len(f) for c, blocks in wanted for n, f in blocks.items() if n in stored[c.video_id])
@@ -584,7 +587,8 @@ def start_alongside(session_path, capture_id, start_s, end_s, config_id, *, say=
     def work():
         try:
             with contextlib.closing(open_session(Path(session_path))) as session:
-                timing_for_work(session, capture_id, start_s, end_s, config_id, say=say, workers=1, **options)
+                timing_for_work(session, capture_id, start_s, end_s, config_id, say=say, workers=1,
+                                threads=THREADS_ALONGSIDE, **options)
         except InterruptedError:
             pass
         except Exception as error:  # the session cannot be opened

@@ -87,7 +87,11 @@ def test_dot_detection_starts_it_and_does_not_need_it(seeded_session_db_path, ca
     assert started and started[0][1] == capture_id and started[0][4] == sync_id
 
 
-def test_the_thread_beside_other_work_has_its_own_connection(refined, seeded_session_db_path, sync_id):
-    said = []
+def test_the_thread_beside_other_work_has_its_own_connection_and_few_threads(
+        refined, seeded_session_db_path, sync_id, monkeypatch):
+    said, used, refine = [], [], fine.refine_range
+    monkeypatch.setattr(fine, "refine_range", lambda *args, **options: used.append(
+        (options["workers"], options["threads"])) or refine(*args, **options))
     fine.start_alongside(seeded_session_db_path, "c", 1, 2, sync_id, say=said.append).join(20)
     assert refined == [(1, 2, sync_id)] and said == ["Timing: fine"]
+    assert used == [(1, fine.THREADS_ALONGSIDE)]

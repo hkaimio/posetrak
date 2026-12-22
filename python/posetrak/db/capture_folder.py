@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -171,7 +172,8 @@ def _instance(conns: list[sqlite3.Connection], camera: str, by_id: bool) -> tupl
 def plan_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Connection | None,
                 videos: list[FolderVideo], modes: dict[str, str] | None = None,
                 progress=lambda text: None, lenses: dict[Path, str] | None = None,
-                taken: set[Path] | None = None) -> list[PlannedVideo]:
+                taken: set[Path] | None = None,
+                sha256_of: Callable[..., str] | None = None) -> list[PlannedVideo]:
     """Resolve each video's camera, mode and lens, and check its file against its sidecar.
 
     A camera instance is looked up in the session, then in the registry. A mode
@@ -190,6 +192,7 @@ def plan_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Conn
         progress: Called with a line of text before each file is hashed.
         lenses: Video file -> intrinsics_calibrations.id it was recorded with (from capture.json).
         taken: Files that may not be added again; None for every video of the session.
+        sha256_of: As in :func:`plan_chosen_videos`.
 
     Returns:
         One planned video per input video.
@@ -242,7 +245,7 @@ def plan_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Conn
     for v, instance_id, label, mode_id, lens_id, probe in resolved:
         expected = (v.sidecar or {}).get("sha256")
         progress(f"Checking {v.path} ({v.path.stat().st_size / 1e9:.1f} GB)")
-        sha = verified_sha256(v.path, expected)
+        sha = (sha256_of or verified_sha256)(v.path, expected)
         if expected is not None and sha != expected:
             problems.append(f"{v.camera}: {v.path} has SHA-256 {sha}, its sidecar says {expected}: "
                             "the copy differs from the camera's file")
@@ -256,7 +259,8 @@ def plan_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Conn
 
 def plan_chosen_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Connection | None,
                        files: list[tuple[str | None, Path]], modes: dict[str, str] | None = None,
-                       capture_id: str | None = None, progress=lambda text: None) -> list[PlannedVideo]:
+                       capture_id: str | None = None, progress=lambda text: None,
+                       sha256_of: Callable[..., str] | None = None) -> list[PlannedVideo]:
     """Resolve and check video files a user picked, with the defaults of the New capture wizard.
 
     A file without a camera gets the one whose serial number the file states. The camera mode is the one
@@ -271,6 +275,8 @@ def plan_chosen_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlit
         modes: camera label or instance id -> camera_modes.id, chosen by the caller.
         capture_id: The capture the files are added to; None for a new one.
         progress: Called with a line of text before each file is hashed.
+        sha256_of: Hashes a file, as :func:`~posetrak.db.video_hashes.verified_sha256`, which None stands for;
+            for a caller that shows how far it is or can stop it.
 
     Returns:
         One planned video per file, for :func:`register_videos`.
@@ -312,7 +318,7 @@ def plan_chosen_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlit
         raise FolderProblem("\n".join(problems))
     taken = {Path(r[0]).resolve() for r in conn.execute(
         "SELECT file_path FROM capture_videos WHERE shot_id = ?", (capture_id,))}
-    return plan_videos(ctx, conn, registry, videos, modes, progress, taken=taken)
+    return plan_videos(ctx, conn, registry, videos, modes, progress, taken=taken, sha256_of=sha256_of)
 
 
 def _unknown_camera(v: FolderVideo, conns: list[sqlite3.Connection]) -> str:

@@ -11,7 +11,6 @@ Adds the commands to the ``capture`` group of ``posetrak.cli.session``; the work
 from __future__ import annotations
 
 import contextlib
-import datetime
 import json
 import os
 import sqlite3
@@ -53,10 +52,6 @@ def _opened(obj: dict, capture: str | None) -> Iterator[_Open]:
             registry.close()
 
 
-def _clock(at: float | None) -> str:
-    return f"{datetime.datetime.fromtimestamp(at):%H:%M:%S}" if at else "?"
-
-
 def print_missing(cameras: list, number: int) -> None:
     """Print the cameras of a capture that lack a video, and the commands that help.
 
@@ -67,12 +62,12 @@ def print_missing(cameras: list, number: int) -> None:
     from posetrak.db.missing_videos import CameraState
 
     for c in cameras:
-        if c.state is CameraState.VIDEO and not c.files:
+        if c.state is CameraState.VIDEO and not c.lacks_file:
             continue
-        recorded = f", recorded {_clock(c.start[0])}-{_clock(c.stop[1])}" if c.start and c.stop else ""
+        recorded = f", {c.recorded}" if c.recorded else ""
         reason = f": {c.reason}" if c.reason and c.state is not CameraState.SKIPPED else ""
         click.echo(f"  {c.label}: {c.state.word}{recorded}{reason}")
-    if any(c.is_missing or (c.state is CameraState.VIDEO and c.files) for c in cameras):
+    if any(c.lacks_file for c in cameras):
         click.echo(f"Look for them with: posetrak capture find-videos --capture {number} FOLDER; add one with: "
                    f"posetrak capture add-video --capture {number} --camera LABEL --file PATH; or: "
                    f"posetrak capture skip-camera --capture {number} --camera LABEL", err=True)
@@ -90,13 +85,13 @@ def capture_missing(obj: dict, capture: str | None) -> None:
     expected, but its video can be added at any time. In a capture that was not
     made by the daemon a video is missing only when its file is gone.
     """
-    from posetrak.db.missing_videos import CameraState, capture_cameras, summary
+    from posetrak.db.missing_videos import capture_cameras, summary
 
     with _opened(obj, capture) as at:
         found = [(key, number, capture_cameras(at.conn, key, at.registry)) for key, number in at.conn.execute(
             "SELECT id, capture_number FROM captures WHERE ? IN (id, '') ORDER BY capture_number", (at.capture_id,))]
     if capture is None:
-        found = [f for f in found if any(c.is_missing or (c.state is CameraState.VIDEO and c.files) for c in f[2])]
+        found = [f for f in found if any(c.lacks_file for c in f[2])]
     if obj["json_mode"]:
         click.echo(json.dumps([{"capture_id": key, "number": number, "summary": summary(cameras),
                                 "cameras": [c.view() for c in cameras]} for key, number, cameras in found]))

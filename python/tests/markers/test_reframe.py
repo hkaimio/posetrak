@@ -5,7 +5,9 @@
 import numpy as np
 import pytest
 import yaml
+from click.testing import CliRunner
 
+from posetrak.cli.main import main
 from posetrak.db.db import create_session
 from posetrak.db.manage_marker_body import insert_marker_body
 from posetrak.db.manage_skeleton import import_skeleton_str
@@ -139,4 +141,26 @@ def test_reframe_in_session_blade_frame(tmp_path):
         conn.execute("SELECT yaml_content FROM marker_body_definitions WHERE id=?", (res.body_id,)).fetchone()[0])["markers"]}
     assert np.isclose(new["d0"]["center"][1], 0.01)
     assert np.allclose(np.array(new["d1"]["center"])[[0, 2]], 0) and np.allclose(np.array(new["d0"]["center"])[[0, 2]], 0)
+    conn.close()
+
+
+def test_the_command_stores_the_new_body_and_switches_the_object(tmp_path):
+    path = tmp_path / "session.db"
+    conn = create_session(path)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    row(conn, "mocap_sessions", id="s", recorded_at="2026-01-01")
+    row(conn, "captures", id="capture", session_id="s", capture_number=1)
+    body = insert_marker_body(conn, BODY, name="stick")
+    row(conn, "capture_objects", id="thing", capture_id="capture", name="stick", marker_body_definition_id=body)
+    base = import_skeleton_str(conn, SKELETON, name="stick")
+    conn.commit()
+    result = CliRunner().invoke(main, [
+        "--session", str(path), "marker-body", "reframe", body[:8], "--name", "moved", "--planes", "a,b",
+        "--axis", "d0,d1", "--skeleton", base[:8], "--object", "thing"])
+    assert result.exit_code == 0, result.output
+    new, content = conn.execute("SELECT id, yaml_content FROM marker_body_definitions WHERE name = 'moved'").fetchone()
+    assert new != body and f"marker_body_id: {new}" in result.output and f"skeleton {base} -> " in result.output
+    assert conn.execute("SELECT marker_body_definition_id FROM capture_objects").fetchone()[0] == new
+    f = frame_from_planes(A, B, [0.1, 0.2, 0.3], [0.3, 0.4, 0.3]).frame
+    assert np.allclose(yaml.safe_load(content)["markers"][2]["center"], f.point([0.1, 0.2, 0.3]))
     conn.close()

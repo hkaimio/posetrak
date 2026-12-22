@@ -741,7 +741,10 @@ def test_refinement_refuses_changed_ledger_identity(field, expected):
         _require_equivalent_ledgers(first, second, "video")
 
 
-def test_cancelled_refinement_publishes_nothing(stored_fixture, tmp_path, monkeypatch):
+def test_refinement_publishes_one_configuration_and_nothing_when_cancelled(stored_fixture, tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from posetrak.cli.main import main
+    from posetrak.db.trial_sync import trial_effective_config
     from posetrak.analysis import wand_capture, wand_refinement
     from posetrak.db import wand_analysis
     from posetrak.db.sync_repository import SyncConfigRepository
@@ -786,6 +789,22 @@ def test_cancelled_refinement_publishes_nothing(stored_fixture, tmp_path, monkey
 
     run(lambda: False)
     assert tables()["sync_configs"] == before["sync_configs"] + 1
+
+    # the command, by the capture's number and by a trial, which it can also switch to the result
+    (tmp_path / "request.json").write_text(json.dumps(q), encoding="utf-8")
+    (tmp_path / "sources.json").write_text(json.dumps(args["sources"]), encoding="utf-8")
+    conn.execute("INSERT INTO trials(id,capture_id,time_start_s,time_end_s) VALUES ('trial','capture',?,?)",
+                 (min(times), max(times)))
+    conn.commit()
+    command = ["--session", conn.execute("PRAGMA database_list").fetchone()[2], "sync", "refine",
+               "--parent", parent_id[:8], "--request", str(tmp_path / "request.json"),
+               "--sources", str(tmp_path / "sources.json"), "--output", str(tmp_path / "refined")]
+    for number, where in enumerate((["--capture", "1", "--start", str(min(times)), "--end", str(max(times))],
+                                    ["--trial", "trial", "--set-effective"]), 2):
+        result = CliRunner().invoke(main, command + where)
+        assert result.exit_code == 0, result.output
+        assert tables()["sync_configs"] == before["sync_configs"] + number
+    assert trial_effective_config(conn, "trial") == json.loads(result.output.splitlines()[-1])["sync_config_id"]
 
 
 def test_a_changed_lens_refuses_admission_but_not_a_carried_result(stored_fixture):

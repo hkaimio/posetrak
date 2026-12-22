@@ -10,10 +10,14 @@ import json
 
 import numpy as np
 import pytest
+import yaml
+from click.testing import CliRunner
 
+from posetrak.cli.main import main
 from posetrak.db.db import create_session, generate_id, open_session
 from posetrak.db.manage_person import create_person, set_default_skeleton
-from posetrak.subject import calibrations
+from posetrak.db.manage_skeleton import import_skeleton_str
+from posetrak.subject import calibrations, keypoint_errors
 from posetrak.subject.check import JOINTS, RATE_HZ, check_trial, measure_parts
 from tests.db.deletion_session import row
 
@@ -187,3 +191,44 @@ def test_a_version_100_session_is_upgraded(tmp_path):
     conn = open_session(path)
     columns = {r["name"] for r in conn.execute("PRAGMA table_info(trials)")}
     assert "role" in columns and conn.execute("SELECT count(*) FROM subject_calibrations").fetchone()[0] == 0
+
+
+def test_the_command_prints_the_missing_parts_and_stores_the_check(tmp_path):
+    conn, insert, projections = _session(tmp_path)
+    person = _add_person(conn, insert, projections, "A")
+    conn.commit()
+    result = CliRunner().invoke(main, ["--session", str(tmp_path / "session.db"), "subject", "check-trial", "calib"])
+    assert result.exit_code == 0, result.output
+    assert "no turn" in result.output
+    stored = calibrations.latest_results(conn, "trial", person)["check"]
+    assert f"stored as {stored['id']}" in result.output
+
+
+def test_fit_keypoints_writes_a_skeleton_moved_by_the_bias_of_the_detections(tmp_path, monkeypatch):
+    conn, insert, projections = _session(tmp_path)
+    _add_person(conn, insert, projections, "A")
+    monkeypatch.setattr(keypoint_errors, "MIN_SAMPLES", 20)
+    flat = np.zeros(1)
+    still = {j: p[0] for j, p in _body(1, flat, flat + np.pi / 2, flat).items()}
+    offsets = {JOINTS[j][0]: still[j].copy() for j in ("l_shoulder", "r_shoulder", "l_hip", "r_hip")}
+    offsets["LeftArm"][0] += 0.02  # the marker is 2 cm beside where the keypoint is seen
+    skeleton = import_skeleton_str(conn, yaml.safe_dump({
+        "name": "statue", "joints": [{"name": "root", "type": "root", "parent": None, "offset": [0, 0, 0]}],
+        "markers": [{"name": n, "parent": "root", "offset": [float(v) for v in o], "landmark": f"soma77:{n}"}
+                    for n, o in offsets.items()]}), name="statue")
+    sequence = conn.execute("SELECT id FROM pose_observation_sequences").fetchone()[0]
+    conn.execute("UPDATE pose_observation_sequences SET pixels_are_undistorted = 1")
+    insert("tracking_runs", id="dots-only", observation_sequence_id=sequence, skeleton_id=skeleton,
+           extrinsic_calibration_id="extrinsic")
+    for step in range(3 * SECOND):
+        insert("tracking_results", run_id="dots-only", person_id=0, tracker_step=step, timestamp_s=step / RATE_HZ,
+               state=np.zeros(12).tobytes(), is_smoothed=0)
+    conn.commit()
+    result = CliRunner().invoke(main, ["--session", str(tmp_path / "session.db"), "subject", "fit-keypoints",
+                                       "--reference", "dots-only", "--skip", "0", "--name", "fitted"])
+    assert result.exit_code == 0, result.output
+    content = conn.execute("SELECT yaml_content FROM skeletons WHERE name = 'statue (fitted)' AND parent_id = ?",
+                           (skeleton,)).fetchone()[0]
+    moved = {m["name"]: m["offset"] for m in yaml.safe_load(content)["markers"]}
+    assert np.allclose(moved["LeftArm"], still["l_shoulder"], atol=1e-3)
+    assert np.allclose(moved["RightLeg"], still["r_hip"], atol=1e-3)

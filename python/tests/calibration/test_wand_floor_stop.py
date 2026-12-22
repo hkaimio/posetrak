@@ -16,7 +16,7 @@ from click.testing import CliRunner
 from posetrak.calibration import wand_extrinsics as service
 from posetrak.calibration.wand_ground_frame import GROUND_REFERENCE_SCHEMA, GroundFrameRefusal
 from posetrak.cli.main import main
-from posetrak.db.db import create_mocap_session, create_session, open_session
+from posetrak.db.db import create_mocap_session, create_registry, create_session, open_session
 from posetrak.db.trial_export import (AnchorSpec, ExportScope, export_trials,
                                       open_source_readonly, prepare_transfer)
 from posetrak.db.wand_candidates import list_wand_candidates, store_wand_candidate
@@ -532,3 +532,42 @@ def test_a_camera_outside_every_interval_of_a_period_is_not_averaged(analyze, ed
     assert sorted(floor["corners"]) == sorted(floor["frames"]) == ["cam-0", "cam-1"]
     assert _heights(review["cameras"]) == pytest.approx(
         _heights(grounded.diagnostics["ground_frame"]["cameras"]), abs=1e-6)
+
+
+def test_the_wand_video_command_stores_an_unapplied_candidate(analyze, tmp_path):
+    create_registry(tmp_path / "registry.db").close()
+    analyze.session.execute("INSERT INTO sync_configs(id,shot_id,created_by) VALUES('sync','cap1','test')")
+    analyze.session.commit()
+    args = ["--session", str(tmp_path / "session.db"), "--registry", str(tmp_path / "registry.db"), "extrinsics",
+            "wand-video", "--capture", "1", "--sync-config", "sync", "--marker-body", "body"]
+    count = "SELECT count(*) FROM wand_extrinsic_candidates"
+
+    dry = CliRunner().invoke(main, args)
+    assert dry.exit_code == 0 and "pass --store" in dry.output, dry.output
+    assert analyze.session.execute(count).fetchone()[0] == 0
+
+    stored = CliRunner().invoke(main, [*args, "--ground-stop", "time:2.0", "--store"])
+    assert stored.exit_code == 0, stored.output
+    candidate = analyze.session.execute("SELECT extrinsic_calibration_id FROM wand_extrinsic_candidates").fetchone()[0]
+    assert f"Unapplied candidate: {candidate}" in stored.output and "Ground camera cam-0: height=1.550m" in stored.output
+    assert analyze.session.execute("SELECT extrinsic_calibration_id FROM captures").fetchone()[0] is None
+
+
+def test_the_floor_offset_command_makes_a_new_revision_of_the_body(tmp_path):
+    session = create_session(tmp_path / "session.db")
+    create_registry(tmp_path / "registry.db").close()
+    session.execute("INSERT INTO marker_body_definitions(id,name,yaml_content,created_at)"
+                    " VALUES('body','wand','name: wand','2026-01-01')")
+    session.commit()
+    result = CliRunner().invoke(main, [
+        "--session", str(tmp_path / "session.db"), "--registry", str(tmp_path / "registry.db"), "extrinsics",
+        "set-floor-offset", "--marker-body", "body", "--join-body", "0,0.1,0", "--leg-axis-body", "0,-1,0",
+        "--hat-axis-body", "1,0,0", "--join-to-floor-m", "0.25", "--uncertainty-m", "0.002", "--method", "tape"])
+    assert result.exit_code == 0, result.output
+    rows = dict(session.execute("SELECT id, yaml_content FROM marker_body_definitions").fetchall())
+    assert rows.pop("body") == "name: wand"
+    [(new, content)] = rows.items()
+    assert new in result.output
+    ground = yaml.safe_load(content)["ground_reference"]
+    assert (ground["join_to_floor_m"], ground["join_body_xyz_m"], ground["method"]) == (0.25, [0.0, 0.1, 0.0], "tape")
+    session.close()

@@ -26,6 +26,33 @@ SPARSE_REJECTION_MAX_SHARE = 0.02
 SPARSE_REJECTION_MAX_PER_SECOND = 12
 
 
+# Two cameras are compared from this many shared check frames over this many seconds, and may differ this much.
+COMPARED_FRAMES, COMPARED_SPAN_S, COMPARED_LIMIT_MS = 30, 3.0, 2.0
+
+
+def _too_little(pair):
+    """Whether two cameras share too few check frames to compare them, and none that disagrees."""
+    return ((pair["matched_held_out_observed_frames"] < COMPARED_FRAMES or pair["span_s"] < COMPARED_SPAN_S)
+            and (pair["maximum_ms"] or 0) <= COMPARED_LIMIT_MS)
+
+
+def selects_itself(qualification):
+    """Whether a timing can become the capture's without a person deciding.
+
+    Args:
+        qualification: The stored qualification record.
+
+    Returns:
+        True when it is ready, or when its only notes are that its two cameras share no moment to compare
+        them at, or that a camera has no fine timing.
+    """
+    if qualification.get("status") != "partial":
+        return qualification.get("status") == "ready"
+    levels = qualification.get("camera_levels") or {}
+    return all(code == "not_compared" or levels.get(code.split(":")[0], "fine") != "fine"
+               for code in qualification["reasons"])
+
+
 def _intersect(left, right):
     result = []
     i = j = 0
@@ -77,8 +104,9 @@ def qualify_wand_candidate(
     Each camera gets a level (``LEVELS``). A camera with no time in the map is
     reported, not fatal: the capture is selectable when at least two cameras
     have a time, the fine cameras form one comparison graph and share an
-    observed span, and no clock in the map is contradicted. A clock the checks
-    contradict blocks selection, since the map would hand its times to consumers.
+    observed span (two that share too little to compare are noted instead), and no clock
+    in the map is contradicted. A clock the checks contradict blocks selection, since the
+    map would hand its times to consumers.
 
     Args:
         candidate: The immutable diagnostic candidate.
@@ -394,14 +422,19 @@ def qualify_wand_candidate(
     if sum(levels.get(c, "none") != "none" for c in requested) < MIN_TIMED_CAMERAS:
         issues.append("fewer_than_two_timed_cameras")
     pairs, connected = _comparison_graph(fine_cameras, samples)
+    # Two cameras with too little footage in common cannot contradict each other either.
+    not_compared = len(fine_cameras) == 2 and _too_little(pairs[0])
     refit_pairs = None
     refit_connected = None
     if checked is not None:
         refit_samples = _refit_samples(clock_validation, indexes, samples, shift)
         refit_pairs, refit_connected = _comparison_graph(fine_cameras, refit_samples)
-        if not refit_connected:
+        not_compared = not_compared and _too_little(refit_pairs[0])
+        if not refit_connected and not not_compared:
             issues.append("held_out_refit_comparison_graph_disconnected")
-    if not connected:
+    if not_compared:
+        notes.append("not_compared")
+    elif not connected:
         issues.append("held_out_comparison_graph_disconnected")
     sets = list(combinations(fine_cameras, 2)) + (
         [tuple(fine_cameras)] if len(fine_cameras) > 2 else []
@@ -423,7 +456,7 @@ def qualify_wand_candidate(
         (r["observed_spans_s"] for r in common if r["cameras"] == fine_cameras),
         spans[fine_cameras[0]] if len(fine_cameras) == 1 else [],
     )
-    if fine_cameras and not full_common:
+    if fine_cameras and not full_common and not not_compared:
         issues.append("no_common_observed_span")
     if len(epochs) != 1 or len(references) != 1:
         issues.append("incompatible_emission_epoch_or_reference")
@@ -489,7 +522,7 @@ def _comparison_graph(requested, samples):
                 maximum = float(delta.max())
                 span = float(np.ptp(left[ok, 0]))
         connected = (
-            count >= 30 and span >= 3 and maximum is not None and maximum <= 2.0 + 1e-12
+            count >= COMPARED_FRAMES and span >= COMPARED_SPAN_S and maximum <= COMPARED_LIMIT_MS + 1e-12
         )
         if connected:
             adj[a].add(b)

@@ -9,7 +9,7 @@ from uuid import uuid4
 from posetrak.sync.policy_frames import shared_range
 
 from .db import generate_id
-from .sync_repository import POLICY, SyncConfigRepository, resolve_config_id
+from .sync_repository import POLICY, SyncConfigRepository, equivalent_config_ids, resolve_config_id, same_timing
 from .wand_analysis import _transaction, selected_wand_config_id
 
 
@@ -84,12 +84,13 @@ def last_tracked_skeleton(session, capture_id, person_id, person_name):
 
 
 def trial_config_choices(session, capture_id):
-    """The configurations a new trial can use: the capture selection and its descendants.
+    """The configurations a new trial can use: the capture selection and its descendants, also those of
+    versions with fewer cameras.
 
     Empty when the capture has no selection.
     """
     selected = selected_wand_config_id(session, capture_id)
-    choices, accepted = [], set()
+    choices, accepted = [], set(equivalent_config_ids(session, selected))
     # Oldest first, so a parent is seen before the maps derived from it.
     for config in SyncConfigRepository(session).list_capture_configs(capture_id):
         if config.config_id == selected or (
@@ -135,18 +136,36 @@ def create_pinned_trial(session, capture_id, name, start_s, end_s, sync_config_i
         session.execute(
             "INSERT INTO trials (id, capture_id, name, time_start_s, time_end_s) "
             "VALUES (?, ?, ?, ?, ?)", (trial_id, capture_id, name, start_s, end_s))
-        set_trial_effective_config(session, trial_id, sync_config_id, reason)
+        default = reason is None and same_timing(session, sync_config_id, selected_wand_config_id(session, capture_id))
+        set_trial_effective_config(session, trial_id, sync_config_id, reason,
+                                   selected_by="automatic" if default else "manual")
     session.commit()
     return trial_id
 
 
 def trial_effective_config(session, trial_id):
+    """The timing a trial is pinned to, or None.
+
+    A pin that no person made follows the capture's selected timing to a version that only adds cameras: the
+    clocks are the same, and the cameras that came late can be used too. A person's pin stays where it is.
+    """
     row = session.execute(
-        "SELECT h.sync_config_id FROM trial_sync_config_pointers p "
+        "SELECT h.sync_config_id,h.selected_by,t.capture_id FROM trial_sync_config_pointers p "
         "JOIN trial_sync_config_history h ON h.id=p.history_id AND h.trial_id=p.trial_id "
-        "WHERE p.trial_id=?", (trial_id,)
+        "JOIN trials t ON t.id=p.trial_id WHERE p.trial_id=?", (trial_id,)
     ).fetchone()
-    return resolve_config_id(session, row[0]) if row else None
+    if row is None:
+        return None
+    selected = selected_wand_config_id(session, row[2]) if row[1] == "automatic" else None
+    if same_timing(session, row[0], selected):
+        return _fullest(session, [row[0], selected])
+    return resolve_config_id(session, row[0])
+
+
+def _fullest(session, configs):
+    """Of versions of one timing, the one with the most videos, the first of equals."""
+    return resolve_config_id(session, max(configs, key=lambda c: session.execute(
+        "SELECT COUNT(*) FROM sync_map_videos WHERE sync_config_id=?", (c,)).fetchone()[0]))
 
 
 def trial_config_history(session, trial_id):
@@ -156,8 +175,8 @@ def trial_config_history(session, trial_id):
     ).fetchall()
 
 
-def set_trial_effective_config(session, trial_id, sync_config_id, reason=None):
-    """Append a selection and move the pointer atomically."""
+def set_trial_effective_config(session, trial_id, sync_config_id, reason=None, selected_by="manual"):
+    """Append a selection and move the pointer atomically; *selected_by* is as in :func:`_append_history`."""
     with _transaction(session, "set_trial_effective_config"):
         trial = session.execute(
             "SELECT capture_id FROM trials WHERE id=?", (trial_id,)
@@ -180,7 +199,7 @@ def set_trial_effective_config(session, trial_id, sync_config_id, reason=None):
             ).fetchone()
             if owner is None or owner[0] != capture:
                 raise ValueError("Synchronization config must belong to the trial capture")
-            if resolve_config_id(session, candidate) == resolve_config_id(session, selection[0]):
+            if same_timing(session, candidate, selection[0]):
                 break
             seen.add(candidate)
             if owner[1] != "policy-time-map-v2":
@@ -192,16 +211,19 @@ def set_trial_effective_config(session, trial_id, sync_config_id, reason=None):
         else:
             raise ValueError("Synchronization config lineage contains a cycle")
 
-        return _append_history(session, trial_id, sync_config_id, reason)
+        return _append_history(session, trial_id, sync_config_id, reason, selected_by)
 
 
-def _append_history(session, trial_id, sync_config_id, reason):
-    """Append a history row and move the trial's pointer to it; the caller has checked the timing."""
+def _append_history(session, trial_id, sync_config_id, reason, selected_by="automatic"):
+    """Append a history row and move the trial's pointer to it; the caller has checked the timing.
+
+    *selected_by* says who chose it: ``manual`` for a person, ``automatic`` for the program.
+    """
     entry = uuid4().hex
     session.execute(
-        "INSERT INTO trial_sync_config_history(id,trial_id,sync_config_id,set_at,reason) "
-        "VALUES (?,?,?,?,?)",
-        (entry, trial_id, sync_config_id, datetime.now(timezone.utc).isoformat(), reason),
+        "INSERT INTO trial_sync_config_history(id,trial_id,sync_config_id,set_at,reason,selected_by) "
+        "VALUES (?,?,?,?,?,?)",
+        (entry, trial_id, sync_config_id, datetime.now(timezone.utc).isoformat(), reason, selected_by),
     )
     session.execute(
         "INSERT INTO trial_sync_config_pointers(trial_id,history_id) VALUES (?,?) "
@@ -239,14 +261,16 @@ def default_trial_timing(session, capture_id):
 
 
 def trial_work_timings(session, trial_id):
-    """{timing: [names of the trial's runs on it]}: the timings of the trial's detection runs, each resolved to
-    the representative of its identical timings, in the order the trial first used them."""
+    """{timing: [names of the trial's runs on it]}: the timings of the trial's detection runs, in the order the
+    trial first used them. Versions that only add cameras to each other are one timing, named by the fullest
+    of them."""
     out = {}
     for name, config in session.execute(
             "SELECT name, sync_config_id FROM detection_runs WHERE trial_id=? AND sync_config_id IS NOT NULL "
             "ORDER BY created_at, id", (trial_id,)):
-        out.setdefault(resolve_config_id(session, config), []).append(name or "unnamed run")
-    return out
+        key = next((k for k in out if same_timing(session, k, config)), config)
+        out.setdefault(key, []).append((config, name or "unnamed run"))
+    return {_fullest(session, [c for c, _ in runs]): [name for _, name in runs] for runs in out.values()}
 
 
 def trial_timing(session, trial_id):
@@ -272,7 +296,7 @@ def trial_timing(session, trial_id):
 
 def choose_trial_timing(session, trial_id, sync_config_id, reason="Chosen by the user"):
     """Pin the trial to a timing its own runs are on (or the capture's), whatever the capture's selection is."""
-    _append_history(session, trial_id, resolve_config_id(session, sync_config_id), reason)
+    _append_history(session, trial_id, resolve_config_id(session, sync_config_id), reason, "manual")
     session.commit()
 
 
@@ -298,7 +322,7 @@ def pin_trial_timing(session, trial_id, sync_config_id=None):
     if config_id is None:
         return None
     try:
-        set_trial_effective_config(session, trial_id, config_id, "Pinned at the trial's first run")
+        set_trial_effective_config(session, trial_id, config_id, "Pinned at the trial's first run", "automatic")
     except ValueError:
         return None
     return resolve_config_id(session, config_id)

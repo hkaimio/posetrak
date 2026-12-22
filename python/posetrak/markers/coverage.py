@@ -150,6 +150,7 @@ def _resolved(conn: sqlite3.Connection, config_id: str | None) -> str | None:
 def dot_candidates(conn: sqlite3.Connection, capture_id: str, sync_id: str | None = None) -> list[Candidate]:
     """The complete dot runs of the capture; with *sync_id*, those on that timing."""
     from posetrak.db.run_names import detection_run_kind
+    from posetrak.db.sync_repository import same_timing
 
     out = []
     for r in conn.execute("SELECT id, name, created_at, detector_type, config_json, sync_config_id FROM detection_runs"
@@ -158,7 +159,7 @@ def dot_candidates(conn: sqlite3.Connection, capture_id: str, sync_id: str | Non
         if detection_run_kind(r["detector_type"], r["config_json"]) != "Dots":
             continue
         run_sync = _resolved(conn, r["sync_config_id"])
-        if sync_id is not None and run_sync != _resolved(conn, sync_id):
+        if sync_id is not None and not same_timing(conn, run_sync, sync_id):
             continue
         out.append(Candidate(r["id"], r["name"] or f"Dots {r['created_at'][:10]}", r["created_at"] or "",
                              dot_spans(conn, r["id"]), run_sync))
@@ -171,6 +172,7 @@ def pose_candidates(conn: sqlite3.Connection, capture_id: str, subject_id: str,
     The newest first, calibration poses after the others."""
     from posetrak.db.manage_subject import subject_id_for_sequence
     from posetrak.db.run_names import tracking_run_names
+    from posetrak.db.sync_repository import same_timing
 
     names = tracking_run_names(conn)
     out = []
@@ -186,7 +188,7 @@ def pose_candidates(conn: sqlite3.Connection, capture_id: str, subject_id: str,
         if subject_id not in owners:
             continue
         run_sync = _resolved(conn, r["sync_config_id"])
-        if sync_id is not None and run_sync is not None and run_sync != _resolved(conn, sync_id):
+        if sync_id is not None and run_sync is not None and not same_timing(conn, run_sync, sync_id):
             continue
         out.append(Candidate(r["id"], names.get(r["id"], "Person tracking"), r["ran_at"] or "",
                              pose_spans(conn, r["id"]), run_sync,

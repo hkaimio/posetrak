@@ -18,7 +18,7 @@ from posetrak.db.wand_analysis import selected_wand_config_id, select_wand_candi
 from posetrak.sync.from_analysis import fingerprint
 from posetrak.sync.from_wand_analysis import compile_wand_candidate, camera_model
 from posetrak.sync.wand_clock_validation import binding
-from .wand_fixture import make_interval_bundle
+from .wand_fixture import decoder, make_interval_bundle
 from .test_wand_analysis import seed, write_bundle
 
 
@@ -48,10 +48,15 @@ def rig(tmp_path, monkeypatch):
         result["emission_group_id"] = request["emission_group_id"]
         # A decoder reports the options it ran with.
         result["options"].update(request["options"])
-        result["videos"] = [
-            dict(v, camera_model=camera_model(rv["camera_model"]))
-            for v, rv in zip(result["videos"], request["videos"])
-        ]
+        wanted = {rv["video_id"]: rv for rv in request["videos"]}
+        proof = args["clock_validation"]["manifest"]
+        for document in (result, proof["refit_result"]):
+            document["videos"] = [
+                dict(v, camera_model=camera_model(wanted[v["video_id"]]["camera_model"]))
+                for v in document["videos"] if v["video_id"] in wanted]
+        for table in (args["indexes"], args["evidence"], args["clock_validation"]["evidence"], proof["domains"]):
+            for video_id in table.keys() - wanted.keys():
+                del table[video_id]
         args["sources"] = prepared["sources"]
         candidate = compile_wand_candidate(
             request,
@@ -61,7 +66,6 @@ def rig(tmp_path, monkeypatch):
             evidence=args["evidence"],
             capture_id=capture,
         )
-        proof = args["clock_validation"]["manifest"]
         proof["binding"] = binding(
             candidate,
             request,
@@ -73,8 +77,6 @@ def rig(tmp_path, monkeypatch):
         proof["refit_result"]["request_sha256"] = result["request_sha256"]
         proof["refit_result"]["emission_group_id"] = result["emission_group_id"]
         proof["refit_result"]["options"].update(request["options"])
-        for v, rv in zip(proof["refit_result"]["videos"], request["videos"]):
-            v["camera_model"] = camera_model(rv["camera_model"])
         output = folder / "bundle"
         write_bundle(output, candidate, request, result, args)
         return output
@@ -157,10 +159,10 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
         monkeypatch.setattr(hook.demo, "_decoder_required", absent)
     if case == "lens":
         with sqlite3.connect(db) as conn:
-            conn.execute("UPDATE capture_videos SET intrinsics_calibration_id=NULL WHERE id!='v0'")
-    if case == "few":  # the other two are on their way
+            conn.execute("UPDATE capture_videos SET intrinsics_calibration_id=NULL")
+    if case == "few":  # they are on their way
         with sqlite3.connect(db) as conn:
-            conn.execute("DELETE FROM capture_videos WHERE id!='v0'")
+            conn.execute("DELETE FROM capture_videos")
     if case == "static":  # a static target, and the mode has no readout
         document = json.loads(target.read_text())
         document["target"]["static"] = True
@@ -168,10 +170,10 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
     if case in ("missing", "mode"):
         with sqlite3.connect(db) as conn:
             if case == "missing":
-                for path, in conn.execute("SELECT file_path FROM capture_videos WHERE id!='v0'"):
+                for path, in conn.execute("SELECT file_path FROM capture_videos"):
                     Path(path).unlink()
             if case == "mode":
-                conn.execute("UPDATE capture_videos SET verify_status='mode_mismatch' WHERE id!='v0'")
+                conn.execute("UPDATE capture_videos SET verify_status='mode_mismatch'")
     if case == "growing":
 
         def grow(seconds):
@@ -204,13 +206,13 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
         assert view["can_retry"] and view["attention"] and view["reason"]
         assert view["word"] == ("Waiting for videos" if case == "few" else "Not timed")
         if case in ("few", "missing", "mode", "lens"):
-            assert view["reason"].startswith("1 of 3 cameras can be timed")
-            assert [bool(c["reason"]) for c in view["cameras"]] == [False, True, True]
+            assert view["reason"].startswith("0 of 3 cameras can be timed")
+            assert all(c["reason"] for c in view["cameras"])
         if case == "static":
             assert "has no readout" in job.records["capture"]["reason"]
         if case == "lens":
             reason = job.records["capture"]["reason"]
-            assert "camera1, camera2: no lens calibration" in reason
+            assert "camera0, camera1, camera2: no lens calibration" in reason
             assert "capture set-intrinsics 1 CAMERA CALIBRATION" in reason
             assert "calib default CALIBRATION" in reason
         await job.close()
@@ -614,7 +616,7 @@ def test_the_analysis_writes_no_path_longer_than_its_budget(rig, tmp_path, monke
         # The names the native analysis stages its files under before it renames the folder.
         stage = Path(tempfile.mkdtemp(prefix="." + output.name + "-partial-", dir=output.parent))
         made = bundle(dict(request=request, sources=sources), stage, capture_id)
-        (made / "clock-validation.json").rename(tmp_path / "proof.json")
+        (made / "clock-validation.json").replace(tmp_path / "proof.json")
         proofs = {p.parent.name: p.read_bytes() for p in made.glob("*/clock-validation-evidence.npz")}
         for name, data in proofs.items():
             (tmp_path / f"{name}.npz").write_bytes(data)
@@ -669,7 +671,7 @@ def test_the_analysis_writes_no_path_longer_than_its_budget(rig, tmp_path, monke
     run(go())
     note()
     longest = max(written, key=len)
-    assert longest.endswith("clock-validation-evidence.npz") and "/.validated-" in longest
+    assert longest.endswith("clock-validation-evidence.npz") and any("/.validated-" in p for p in written)
     assert len(longest) <= hook.WORK_PATH_BUDGET, (len(longest), longest)
     # A session path of 100 characters leaves room below Windows' limit of 259.
     assert 100 + len(".wand-ingestion/") + hook.WORK_PATH_BUDGET < 260
@@ -713,6 +715,133 @@ def test_the_cameras_that_arrived_are_bound_and_the_others_named(rig, present, t
     assert len(reasons) == total and [r is None for r in reasons.values()] == [i < present for i in range(total)]
     if present < total:
         assert reasons[f"cam{total - 1}"] == "copying failed: no card"
+
+
+def _analyse_here(db):
+    """A runner that does the analysis in this process."""
+    async def worker(capture, prepared, folder, cancel, progress):
+        import multiprocessing as mp
+        import queue
+
+        await asyncio.to_thread(hook._child, db, capture, prepared, folder, 1, None,
+                                mp.get_context("spawn").Event(), queue.Queue())
+        return hook.demo.read_json(folder / "worker-result.json")["bundle"]
+
+    return worker
+
+
+@pytest.fixture
+def cameras(rig, tmp_path, monkeypatch):
+    """A daemon session whose cameras are read by the stand-in decoder: ``(job factory, state)``."""
+    import shutil
+    import types
+
+    from posetrak.analysis import wand_capture
+
+    db, target, requested, bundle = rig
+    state = types.SimpleNamespace(calls=[], fail=set(), stop=set(), stored=[], db=db, requested=requested)
+    decoded = bundle(hook.prepare(db, "capture", requested, target, 0), tmp_path)
+
+    def decode(request, **kw):
+        if request["videos"][0]["video_id"] in state.stop:
+            raise InterruptedError("stopped")
+        decoder(decoded, state.calls, state.fail)(request, **kw)
+
+    monkeypatch.setattr(wand_capture, "analyze_reusable_wand_capture", decode)
+    monkeypatch.setattr(hook.demo, "_index_recordings", lambda *a: {})
+    monkeypatch.setattr(hook.demo, "_validation", lambda source, destination, cancelled: shutil.copytree(source, destination))
+    return lambda: hook.WandIngestion(db, EventBus(), target=target, runner=_analyse_here(db), settling_s=0,
+                                      on_stored=state.stored.append), state
+
+
+def _view(job):
+    return job.view()["captures"]["capture"]["view"]
+
+
+def test_cameras_arriving_one_by_one_are_each_read_once(cameras):
+    make, state = cameras
+
+    async def go():
+        job = make()
+        job.start()
+        for n, line in ((1, "1 of 3 cameras timed"), (2, "Ready, see notes · 2 of 3 cameras"),
+                        (3, "Ready, see notes · 3 of 3 cameras")):
+            with sqlite3.connect(state.db) as conn:
+                conn.execute("PRAGMA foreign_keys=OFF")
+                conn.execute("UPDATE capture_videos SET shot_id=IIF(id<?,'capture','elsewhere')", (f"v{n}",))
+            job.enqueue("capture", state.requested)
+            await job.wait()
+            assert hook.view_line(_view(job)) == line
+        assert state.calls == ["v0", "v1", "v2"]
+        await job.close()
+
+    run(go())
+
+
+def test_a_failed_camera_waits_for_a_retry_and_is_named(cameras):
+    make, state = cameras
+
+    async def go():
+        job = make()
+        job.start()
+        state.fail = {"v2"}
+        job.enqueue("capture", state.requested)
+        await job.wait()
+        assert sorted(state.calls) == ["v0", "v1", "v2", "v2"]
+        view = _view(job)
+        assert view["count"] == "2 of 3 cameras" and view["can_retry"] and view["attention"]
+        assert view["cameras"][2]["state"] == "left out" and "no LEDs found" in view["cameras"][2]["reason"]
+        job.enqueue("capture", state.requested)  # by itself it is not tried a third time
+        await job.wait()
+        assert len(state.calls) == 4 and "no LEDs found" in _view(job)["cameras"][2]["reason"]
+        state.fail = set()
+        job.retry("capture")
+        await job.wait()
+        assert state.calls[4:] == ["v2"] and _view(job)["count"] == "3 of 3 cameras"
+        assert not _view(job)["can_retry"]
+        await job.close()
+
+    run(go())
+
+
+def test_when_every_camera_fails_only_a_retry_tries_again(cameras):
+    make, state = cameras
+
+    async def go():
+        job = make()
+        job.start()
+        state.fail = {"v0", "v1", "v2"}
+        job.enqueue("capture", state.requested)
+        await job.wait()
+        assert len(state.calls) == 6 and _view(job)["word"] == "Not timed" and _view(job)["can_retry"]
+        job.enqueue("capture", state.requested)
+        await job.wait()
+        assert len(state.calls) == 6
+        await job.close()
+
+    run(go())
+
+
+def test_a_stopped_analysis_keeps_its_finished_cameras(cameras):
+    make, state = cameras
+
+    async def go():
+        job = make()
+        job.start()
+        state.stop = {"v2"}
+        job.enqueue("capture", state.requested)
+        await job.wait()
+        assert _view(job)["word"] == "Not timed"
+        with sqlite3.connect(state.db) as conn:
+            assert [r[0] for r in conn.execute("SELECT video_id FROM camera_timings ORDER BY video_id")] == ["v0", "v1"]
+        assert state.stored == ["capture"]  # they are in the capture folder too
+        state.stop = set()
+        job.retry("capture")
+        await job.wait()
+        assert state.calls == ["v0", "v1", "v2"] and _view(job)["count"] == "3 of 3 cameras"
+        await job.close()
+
+    run(go())
 
 
 def _record(**values):

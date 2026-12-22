@@ -10,7 +10,7 @@ from posetrak.sync.from_analysis import fingerprint
 from posetrak.sync.from_wand_analysis import compile_wand_candidate
 
 
-def make_bundle(tmp_path, *, chain=True, contradictory=False, disconnected=False):
+def make_bundle(tmp_path, *, chain=True, contradictory=False, disconnected=False, count=3):
     request, result, args = base_bundle.__wrapped__()
     q = deepcopy(request)
     r = deepcopy(result)
@@ -19,7 +19,7 @@ def make_bundle(tmp_path, *, chain=True, contradictory=False, disconnected=False
     sources = {}
     indexes = {}
     evidence = {}
-    for i in range(3):
+    for i in range(count):
         vid = f"v{i}"
         cam = f"camera{i}"
         path = tmp_path / (vid + ".bin")
@@ -89,22 +89,29 @@ def make_bundle(tmp_path, *, chain=True, contradictory=False, disconnected=False
     return candidate, q, r, args
 
 
-def make_interval_bundle(tmp_path):
+def make_interval_bundle(tmp_path, *, rejected=(15, 75), count=3, shift=None, contradicted=()):
+    """A checked analysis of 10 s videos at 10 frames/s, whose last 4 s are the check footage.
+
+    *rejected* names one training and one check frame that contradict their clock (partial result), or is
+    empty (ready result). *shift* maps a video id to seconds its clock is moved by, and *contradicted* names
+    the videos whose code reads another time than their clock.
+    """
     from posetrak.sync.wand_clock_validation import SCHEMA, METHOD, binding
 
-    c, q, r, args = make_bundle(tmp_path, contradictory=True)
+    rejected = np.array(rejected, int)
+    c, q, r, args = make_bundle(tmp_path, contradictory=True, count=count)
     for v in r["videos"]:
         vid = v["video_id"]
         n = np.arange(100)
         phase = np.full((100, 2), 0.2)
-        phase[[15, 75]] = [2.0, 0.0]
+        phase[rejected] = [2.0, 0.0]
         accepted = np.ones((100, 2), bool)
         accepted[4] = False
         reliable = accepted.copy()
-        reliable[[15, 75]] = False
+        reliable[rejected] = False
         codes = np.ones(100, np.int64)
         codes[4] = 0
-        codes[[15, 75]] = 2
+        codes[rejected] = 2
         args["evidence"][vid] = dict(
             domain0_ordinals=n,
             domain0_domains=np.zeros(100, np.int64),
@@ -118,7 +125,12 @@ def make_interval_bundle(tmp_path):
         v["windows"][0].update(end_s=6.0)
         v["windows"][1].update(start_s=6.0, end_s=10.0)
         d = v["domains"][0]
-        d["validation"].update(shape_accepted_frames=40, span_s=3.9)
+        d["validation"].update(
+            shape_accepted_frames=40, span_s=3.9, bank_contradiction_frames=int((rejected >= 60).sum()))
+        moved = (shift or {}).get(vid, 0.0)
+        d["clock"]["offset_s"] += moved
+        d["clock"]["response"]["offset_ms"] += moved * 1000
+        d["candidate_clock"] = deepcopy(d["clock"])
         update_domain_evidence(d, args["evidence"][vid])
     c = compile_wand_candidate(q, r, **args, capture_id="capture")
     alternate = deepcopy(r)
@@ -150,7 +162,8 @@ def make_interval_bundle(tmp_path):
                         locked=True,
                         camera_rate=clock["rate"],
                         camera_offset_ms=clock["offset_s"] * 1000
-                        + w["start_s"] * clock["rate"] * 1000,
+                        + w["start_s"] * clock["rate"] * 1000
+                        + (500 if vid in contradicted else 0),
                         used_symbols=30,
                         agreement=1.0,
                         margin=0.2,
@@ -159,7 +172,7 @@ def make_interval_bundle(tmp_path):
                 )
             )
         domains[vid] = {
-            "0": dict(excluded_training_ordinals=[15], coarse_checks=checks)
+            "0": dict(excluded_training_ordinals=[int(n) for n in rejected if n < 60], coarse_checks=checks)
         }
     hashes = {v["video_id"]: "a" * 64 for v in r["videos"]}
     manifest = dict(
@@ -174,6 +187,35 @@ def make_interval_bundle(tmp_path):
         manifest=manifest, evidence=alternate_evidence, trace_file_sha256=hashes
     )
     return c, q, r, args
+
+
+def decoder(bundle, calls=None, fail=()):
+    """A stand-in for ``analyze_reusable_wand_capture`` that takes each camera from a checked bundle.
+
+    *calls* receives the video ids it reads; those in *fail* raise.
+    """
+    from dataclasses import replace
+    from posetrak.db.camera_timings import combine, read_cameras, write
+    from posetrak.sync.from_wand_analysis import camera_model
+
+    def decode(request, *, sources, output, capture_id, **_):
+        [video] = request["videos"]
+        if calls is not None:
+            calls.append(video["video_id"])
+        if video["video_id"] in fail:
+            raise RuntimeError("no LEDs found")
+        c = next(c for c in read_cameras(bundle) if c.video_id == video["video_id"])
+        result = dict(c.result, options=dict(c.result["options"], **request["options"]),
+                      emission_group_id=request["emission_group_id"], run_id=request["run_id"])
+        target = dict(request["target"], **{k: sorted(request["target"][k], key=lambda v: v["id"])
+                                            for k in ("markers", "banks")})
+        target.setdefault("provenance", "unspecified")
+        result.update(target=target, target_sha256=fingerprint(target))
+        model = dict(camera_model=camera_model(video["camera_model"]))
+        write(combine([replace(c, request=request, source=sources[c.video_id], result=result,
+                               video=dict(c.video, **model), refit=dict(c.refit, **model))], capture_id), output)
+
+    return decode
 
 
 def update_domain_evidence(domain, ev):

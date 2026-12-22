@@ -39,16 +39,23 @@ hardware sync signal. The same video also gives camera positions (see
   counts, needs fine. A timing can be selected when at least two cameras have one at some
   level; the dialog and the timing list name each camera's level. Camera positions from the
   wand use fine cameras only.
-- **Cameras left out:** the capture computer times the cameras whose videos have arrived, from two up, and
+- **One timing per camera:** each camera is timed once, from its own video, and the capture's timing is put
+  together from the cameras that are done. A video that arrives later adds its camera without reading the
+  others again, and their clocks stay exactly as they were. After a stop or a failure the analysis goes on
+  with the cameras that are missing, also on another computer. On the command line,
+  `posetrak -s DB sync analyze --capture 40` times what is not timed yet, `--camera LABEL` only that camera.
+- **Cameras left out:** the capture computer times the cameras whose videos have arrived, and
   the state says how many: *Ready · 3 of 5 cameras*. The phone page and `posetrak sync show` name every
-  camera that was left out and why. When its video arrives, or after you have fixed the reason, press
+  camera that was left out and why: no video yet, its timing failed, its video is of another take, or it
+  does not agree with the others. When its video arrives, or after you have fixed the reason, press
   **Retry** on the phone page. With two cameras a disagreement does not show which of them is wrong; a
   third camera does.
 - **Configuration states:** ready, partial, needs attention, and what each one allows.
-- **Selecting a configuration:** a *Ready* timing is selected by itself when the capture has no selected
-  timing, after the capture computer's analysis and by `posetrak capture import`, whose output says so.
-  *Ready, see notes* and *Needs a look* are never selected by themselves, and a selection you have is
-  never replaced. To select one yourself: `posetrak -s DB sync select --capture 40`; for
+- **Selecting a configuration:** a *Ready* timing is selected by itself, after the capture computer's
+  analysis and by `posetrak capture import`, whose output says so. A newer one with more cameras takes over a
+  timing that was selected by itself, never one you selected: then *A newer timing is available* is shown.
+  *Ready, see notes* is selected by itself only when its one note is that its two cameras could not be
+  compared or that a camera has no fine timing; *Needs a look* never is. To select one yourself: `posetrak -s DB sync select --capture 40`; for
   *Ready, see notes* the command names the two acknowledgements it needs.
 - **Shared time does not start at zero:** it is read from the LED code, and counts seconds since the wand
   or beacon started its code. A one-minute capture filmed when the wand had been running for
@@ -57,6 +64,8 @@ hardware sync signal. The same video also gives camera positions (see
   restarting the wand lie one after another on the same timeline. The code repeats after about
   69.9 minutes, and the count then starts again from zero. Only differences of shared times carry a
   meaning; for the position in one video use the per-camera times.
+- **Several versions of one timing:** versions that only add cameras are the same timing. Detections and
+  tracking runs made on an earlier one are used as they are, and a trial does not ask which to use.
 - **Per-trial history:** a trial may switch to a better configuration later; earlier tracking
   runs stay tied to the configuration they were run with.
 - **What the numbers mean and do not mean:** offsets and residuals are internal consistency;

@@ -8,6 +8,9 @@ _CAPTURE = {
     "fewer_than_two_timed_cameras":
         "Fewer than two cameras have a timing. Record a take where at least two cameras see "
         "the lit wand steadily.",
+    "not_compared":
+        "The two cameras are not compared with each other: too little footage shows the beacon "
+        "to both at once.",
     # The two "three" codes are in records stored when a timing needed three cameras.
     "at_least_three_requested_cameras_required":
         "Fewer than three cameras were analysed. Analyse at least three together.",

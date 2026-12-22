@@ -38,7 +38,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 32
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 107
+SESSION_SCHEMA_VERSION: Final[int] = 108
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -78,6 +78,22 @@ def generate_id() -> str:
         A lowercase UUID-4 string, e.g. ``"550e8400-e29b-41d4-a716-446655440000"``.
     """
     return str(uuid.uuid4())
+
+
+def video_id_for(capture_id: str, sha256: str) -> str:
+    """The ``capture_videos.id`` of a file in a capture.
+
+    The same file added to the same capture on two computers gets the same id, so that nothing has
+    to be merged when the capture moves between them.
+
+    Args:
+        capture_id: ``captures.id``.
+        sha256: SHA-256 of the file's content, hexadecimal.
+
+    Returns:
+        A UUID calculated from the two.
+    """
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"posetrak:capture-video:{capture_id}:{sha256.lower()}"))
 
 
 # ---------------------------------------------------------------------------
@@ -1364,6 +1380,19 @@ def _migrate_session_v106_to_v107(conn: sqlite3.Connection) -> None:
         ("selected_by", "TEXT NOT NULL DEFAULT 'manual' CHECK (selected_by IN ('manual', 'daemon', 'import'))")
     ])
     _set_schema_version(conn, 107)
+    conn.commit()
+
+
+def _migrate_session_v107_to_v108(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 107 to 108.
+
+    v108 adds capture_import_rows. See 062_capture_import_rows.sql.
+
+    Args:
+        conn: Open session connection at schema version 107.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "062_capture_import_rows.sql").read_text(encoding="utf-8"))
+    _set_schema_version(conn, 108)
     conn.commit()
 
 
@@ -3703,6 +3732,9 @@ def open_session(
         actual = 106
     if actual == 106:
         _migrate_session_v106_to_v107(conn)
+        actual = 107
+    if actual == 107:
+        _migrate_session_v107_to_v108(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 
@@ -4353,6 +4385,24 @@ def create_capture(
 create_shot = create_capture
 
 
+def new_video_id(session: sqlite3.Connection, capture_id: str, sha256: str | None) -> str:
+    """The ID for a video that is being added to a capture.
+
+    Args:
+        session: The session database.
+        capture_id: ``captures.id``.
+        sha256: SHA-256 of the file, or None when it is not known.
+
+    Returns:
+        :func:`video_id_for`; a random ID without a hash, or for a second file of the same content.
+    """
+    if sha256 is None:
+        return generate_id()
+    video_id = video_id_for(capture_id, sha256)
+    taken = session.execute("SELECT 1 FROM capture_videos WHERE id = ?", (video_id,)).fetchone()
+    return generate_id() if taken else video_id
+
+
 def add_capture_video(
     session: sqlite3.Connection,
     capture_id: str,
@@ -4361,6 +4411,7 @@ def add_capture_video(
     first_frame: int,
     last_frame: int,
     fps: float,
+    sha256: str | None = None,
 ) -> str:
     """Insert a capture_videos row and return its ID.
 
@@ -4386,6 +4437,9 @@ def add_capture_video(
         Index of the last video frame in the file (inclusive).
     fps:
         Actual recorded frames per second.
+    sha256:
+        SHA-256 of the file, stored with it; the video's ID is then :func:`video_id_for`. None
+        leaves the hash to be filled in later and gives a random ID.
 
     Returns
     -------
@@ -4395,15 +4449,15 @@ def add_capture_video(
     from posetrak.analysis.native_video import file_view
 
     file_view(file_path)  # refuses an unsupported orientation
-    video_id = generate_id()
+    video_id = new_video_id(session, capture_id, sha256)
     with session:
         session.execute(
             "INSERT INTO capture_videos "
             "(id, shot_id, camera_instance_id, file_path, "
-            "first_video_frame, last_video_frame, actual_fps) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "first_video_frame, last_video_frame, actual_fps, sha256) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (video_id, capture_id, camera_instance_id, file_path,
-             first_frame, last_frame, fps),
+             first_frame, last_frame, fps, sha256),
         )
     return video_id
 

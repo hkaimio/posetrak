@@ -140,7 +140,7 @@ def register_video(
     chosen, status, notes = _choose_mode(facts, modes, expected_mode_id, names, read_error)
 
     copy_camera_rows(session, registry, session_id, camera_instance_id, chosen, label=label)
-    video_id = add_capture_video(session, capture_id, camera_instance_id, path.as_posix(), 0, frames - 1, fps)
+    video_id = add_capture_video(session, capture_id, camera_instance_id, path.as_posix(), 0, frames - 1, fps, sha256)
     calibration = None
     if chosen is not None:
         row = registry.execute(
@@ -150,13 +150,12 @@ def register_video(
     with session:
         session.execute(
             "UPDATE capture_videos SET camera_mode_id = ?, intrinsics_calibration_id = ?, collected_at = ?, "
-            "source_path = ?, sha256 = ?, verify_status = ?, verify_notes = ? WHERE id = ?",
+            "source_path = ?, verify_status = ?, verify_notes = ? WHERE id = ?",
             (
                 chosen,
                 calibration,
                 collected_at or (datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds") if source_path else None),
                 source_path,
-                sha256,
                 str(status),
                 notes or None,
                 video_id,

@@ -37,6 +37,8 @@ NOT_REFERENCE_COLUMNS = {
     ("camera_mode_readouts", "sync_config_id"),
     # A slug within the plan's topic list, not a row.
     ("capture_bookmarks", "topic_id"),
+    # The session of another computer that a capture folder came from.
+    ("capture_import_rows", "source_session_id"),
 }
 # Referred rows that a deletion always leaves.
 KEPT_PARENTS = {"extrinsic_calibrations"}

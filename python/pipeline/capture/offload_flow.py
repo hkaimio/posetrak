@@ -146,6 +146,7 @@ class CaptureOffloader:
         self._capture_id: str | None = None
         self._last_publish = 0.0
         self._incomplete: list[manifest.IncompleteCapture] = []
+        self._videos: dict[str, Any] | None = None
 
     # -- state ---------------------------------------------------------------
 
@@ -166,6 +167,8 @@ class CaptureOffloader:
             "capture_id": self._capture_id,
             "cameras": {label: p.view() for label, p in self._progress.items()},
             "incomplete": [c.view() for c in self._incomplete],
+            #: how the cameras of the capture copied last, else of the session's last one, stand
+            "videos": self._videos,
         }
 
     def _publish(self) -> None:
@@ -183,8 +186,17 @@ class CaptureOffloader:
         if self.destination is None:
             self._incomplete = []
             return
+        # Imported here: it needs the packages of the application, which a rig without copying does not have.
+        from posetrak.db.missing_videos import capture_cameras, summary
+
         try:
             self._incomplete = manifest.find_incomplete(self.destination, self._session, self._session_id)
+            row = self._session.execute(
+                "SELECT id, capture_number FROM captures WHERE session_id = ? "
+                "ORDER BY id = ? DESC, capture_number DESC LIMIT 1", (self._session_id, self._capture_id or "")).fetchone()
+            cameras = capture_cameras(self._session, row[0], folder=manifest.capture_dir(self.destination, row[1])) if row else []
+            self._videos = {"capture_id": row[0], "number": row[1], "summary": summary(cameras),
+                            "cameras": [c.view() for c in cameras]} if cameras else None
         except (OSError, sqlite3.Error):
             logger.exception("could not look for incomplete captures")
 
@@ -368,7 +380,8 @@ class CaptureOffloader:
                 self._on_alert(target.label, "offload_failed", f"{target.label}: {progress.error}", True)
                 return
             if only is None:
-                manifest.record(root, target.label, target.camera_instance_id, target.mode_id, [f.path for f in files])
+                manifest.record(root, target.label, target.camera_instance_id, target.mode_id, [f.path for f in files],
+                                {f.path: f.size for f in files if f.size is not None})
             progress.files = len(files)
             progress.bytes_total = sum(f.size or 0 for f in files)
             self._publish()

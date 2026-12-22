@@ -127,7 +127,10 @@ SPECIAL = frozenset({"mocap_sessions", "capture_subjects", "seg_mask_revisions",
 LEFT_OUT = frozenset({"settings", "control_endpoints", "run_progress", "frame_cache_entries"})
 
 #: Values that belong to one computer or say when a row was written: not compared.
-_LOCAL = frozenset({"session_id", "capture_number", "file_path", "verify_status", "verify_notes", "updated_at"})
+_LOCAL = frozenset({"session_id", "capture_number", "file_path", "verify_status", "verify_notes", "updated_at",
+                    "collected_at", "source_path"})
+#: ``capture_videos.verify_notes`` of a file that an import found damaged.
+DAMAGED = "the file's content is not the recorded video's (SHA-256 differs)"
 _WORDS = {
     "captures": "capture", "capture_videos": "video", "capture_events": "camera event",
     "capture_bookmarks": "bookmark", "capture_persons": "person", "capture_objects": "prop",
@@ -873,7 +876,7 @@ class _Import:
                 self.progress(f"checking {path}")
                 self.intact[row["id"]] = verified_sha256(path, row["sha256"]) == row["sha256"]
             if not self.intact[row["id"]]:
-                status, notes = "unreadable", "the file's content is not the recorded video's (SHA-256 differs)"
+                status, notes = "unreadable", DAMAGED
                 self.merge.missing_videos.append(f"{path} is damaged or incomplete: {notes}")
             else:
                 status, notes = row["verify_status"], row["verify_notes"]

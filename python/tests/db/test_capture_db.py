@@ -400,6 +400,8 @@ def test_the_commands_write_and_read_the_folder(laptop, folder, pc):
         assert result.exit_code == 0, result.output
         return result.output
 
+    (folder / FILE_NAME).unlink()
+    (folder / "manifest.json").write_text('{"cameras": {}}', encoding="utf-8")
     assert "Wrote" in cli(laptop, "write-folder", "--capture", 1)
     assert (folder / "capture.json").is_file()
     assert pc.sql("SELECT COUNT(*) FROM captures") == [(0,)]

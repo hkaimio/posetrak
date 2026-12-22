@@ -1643,6 +1643,20 @@ CREATE TABLE IF NOT EXISTS capture_import_rows (
     PRIMARY KEY (capture_id, source_session_id, table_name, row_key)
 );
 
+-- Whether the capture.db in a capture's folder is up to date: one row per capture that has a folder. Written by
+-- posetrak.db.folder_writer and, when a recording starts, by the capture daemon. A capture.db holds one row,
+-- with only capture_id and file_id: file_id is that file's own name.
+CREATE TABLE IF NOT EXISTS capture_folder_writes (
+    capture_id     TEXT PRIMARY KEY REFERENCES captures(id), -- captures.id of the capture in the folder
+    folder         TEXT, -- absolute path of the capture folder on this computer, used while no video of the capture is in one; NULL where only the videos tell it
+    file_id        TEXT, -- the capture.db this session last wrote or imported: file_id of the row in that file, or 'SIZE:MTIME_NS' (bytes, nanoseconds) for a file without one. Another file in the folder has work that is not in this session and is not replaced. NULL: none yet
+    writing_id     TEXT, -- file_id of a write that was started and has not ended, or was interrupted; NULL: none
+    content_sha256 TEXT, -- SHA-256 of what the capture's rows looked like at the last complete write (posetrak.db.folder_writer.capture_state_sha256); the capture has changed since when it differs. NULL: must be written
+    written_at     TEXT, -- UTC time of the last complete write, ISO 8601; NULL: never
+    duration_s     REAL, -- how long that write took, seconds; a long one is not repeated after every change
+    error          TEXT -- why the last write failed, a sentence for the user; NULL: it did not
+);
+
 -- Policy-bearing configurations are deliberately distinct from legacy anchor configs.
 CREATE TABLE IF NOT EXISTS sync_map_policies (
     sync_config_id TEXT PRIMARY KEY REFERENCES sync_configs(id), -- owning sync_configs.id

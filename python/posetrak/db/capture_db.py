@@ -40,6 +40,7 @@ import os
 import re
 import sqlite3
 import tempfile
+import uuid
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field, replace
 from functools import cache
@@ -115,7 +116,8 @@ RESULTS: dict[str, tuple[tuple[str, ...], str | None]] = {
 SHARED = REGISTRY_TABLES | {"camera_mode_readouts"}
 #: Handled by a step of their own.
 SPECIAL = frozenset({"mocap_sessions", "capture_subjects", "seg_mask_revisions", "seg_masks",
-                     "capture_sync_selections", "capture_import_rows", *INDEX_TABLES})
+                     "capture_sync_selections", "capture_import_rows", "capture_folder_writes",
+                     *INDEX_TABLES})
 #: Not part of a capture folder.
 LEFT_OUT = frozenset({"settings", "control_endpoints", "run_progress", "frame_cache_entries"})
 
@@ -207,7 +209,29 @@ def capture_folder_of(session: sqlite3.Connection, capture_id: str) -> Path | No
     return None
 
 
-def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path) -> Path:
+def capture_db_id(folder: Path) -> str | None:
+    """What tells a folder's ``capture.db`` from an earlier or later one.
+
+    Args:
+        folder: The capture folder.
+
+    Returns:
+        ``file_id`` of the file's ``capture_folder_writes`` row; size and modification time of a file
+        without one, also of one that cannot be read; None if the folder has no ``capture.db``.
+    """
+    path = Path(folder) / FILE_NAME
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    with contextlib.suppress(sqlite3.Error), contextlib.closing(open_source_readonly(path)) as conn:
+        for name, in conn.execute("SELECT file_id FROM capture_folder_writes"):
+            return name
+    return f"{stat.st_size}:{stat.st_mtime_ns}"
+
+
+def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path, *, file_id: str | None = None,
+                     cancelled: Callable[[], bool] = lambda: False) -> Path:
     """Write ``capture.db`` of one capture into its folder, replacing an older one in one step.
 
     The session is only read, in one snapshot. Running jobs and segmentation revisions that are
@@ -217,6 +241,8 @@ def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path)
         session: The session holding the capture; without an open transaction.
         capture_id: ``captures.id``.
         folder: The capture folder. Paths of files inside it are stored relative to it.
+        file_id: The new file's :func:`capture_db_id`; None makes one.
+        cancelled: Asked many times a second; once it says True, the write stops and the old file stays.
 
     Returns:
         The file written.
@@ -224,6 +250,7 @@ def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path)
     Raises:
         ValueError: If the session has no such capture, or its rows cannot be copied.
         OSError: If the file cannot be written, or a program has the old one open.
+        InterruptedError: If it was cancelled.
     """
     folder = Path(folder).resolve()
     if session.execute("SELECT 1 FROM captures WHERE id = ?", (capture_id,)).fetchone() is None:
@@ -237,6 +264,8 @@ def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path)
             # A failed write is thrown away whole, so no journal: it would double the disk space and the time.
             # It also makes the result one file that can be copied at any moment, without a log beside it.
             copy.execute("PRAGMA journal_mode = OFF")
+            for conn in (session, copy):
+                conn.set_progress_handler(cancelled, 10_000)  # virtual machine steps
             session.execute("BEGIN")
             try:
                 plan = build_plan(session, (RootSelection("captures", (capture_id,)),), "full",
@@ -254,9 +283,18 @@ def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path)
             for table, column in (("capture_videos", "file_path"), ("video_source_locations", "path")):
                 for key, path in copy.execute(f"SELECT id, {column} FROM {table}").fetchall():
                     copy.execute(f"UPDATE {table} SET {column} = ? WHERE id = ?", (_relative(path, folder), key))
+            copy.execute("INSERT INTO capture_folder_writes (capture_id, file_id) VALUES (?, ?)",
+                         (capture_id, file_id or str(uuid.uuid4())))
             copy.commit()
+        if cancelled():
+            raise InterruptedError("the write was cancelled")
         os.replace(partial, target)
+    except (ValueError, sqlite3.Error) as exc:
+        if cancelled():
+            raise InterruptedError("the write was cancelled") from exc
+        raise
     finally:
+        session.set_progress_handler(None, 0)
         _remove(partial)
     return target
 
@@ -475,7 +513,21 @@ class _Import:
             "content_sha256, import_number) VALUES (?, ?, ?, ?, ?, ?)",
             [(self.merge.capture_id, self.other_session, table, key, sha, self.import_number)
              for table, key, sha in self.received])
+        self._folder_known()
         return self.merge
+
+    def _folder_known(self):
+        """Note that the session has the folder's work now, so that its capture.db may be replaced. A folder other
+        than the one the videos are in is not written to."""
+        capture = self.merge.capture_id
+        at = capture_folder_of(self.session, capture)
+        self.session.execute(
+            "INSERT INTO capture_folder_writes (capture_id) VALUES (?) ON CONFLICT DO NOTHING", (capture,))
+        self.session.execute("UPDATE capture_folder_writes SET content_sha256 = NULL WHERE capture_id = ?", (capture,))
+        if at is None or at.resolve() == self.folder:
+            self.session.execute("UPDATE capture_folder_writes SET folder = ?, file_id = ?, writing_id = NULL, "
+                                 "error = NULL WHERE capture_id = ?",
+                                 (self.folder.as_posix(), capture_db_id(self.folder), capture))
 
     # -- helpers
 

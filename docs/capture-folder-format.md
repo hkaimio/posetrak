@@ -78,7 +78,8 @@ written.
 ## capture.db
 
 A session database (`session_schema.sql`, version in `PRAGMA user_version`) that holds exactly one capture.
-`posetrak capture write-folder --capture N` writes it and brings `capture.json` and `timing/` up to date.
+It is written by itself (see [below](#when-it-is-written)) or with `posetrak capture write-folder --capture N`,
+which also brings `capture.json` and `timing/` up to date.
 It is written beside the old file as `capture.db.partial` and takes its name in one step, so a reader never
 sees half of it; if a program has the old one open, Windows refuses that and the old file stays. Nobody
 works in it. Written and read by `posetrak.db.capture_db`.
@@ -94,6 +95,30 @@ works in it. Written and read by `posetrak.db.capture_db`.
 Paths of files inside the folder are stored relative to it, so the folder can be moved; a video outside it
 keeps its full path. A camera calibration made from another capture comes without that capture:
 `source_capture_label` names it with its number ("40 Wand dance").
+
+### When it is written
+
+| Written by | When |
+|---|---|
+| capture daemon | after STOP, after a video is copied, when a timing is finished, and before it stops |
+| main application | one minute after the last change, after a finished run, before the session is closed |
+| either | when it opens a session whose folder is behind, for example after a crash |
+
+- **Nothing is written while a take is recording**, except `capture.json`. The daemon holds the lock file
+  `<session>.recording` meanwhile, and a write in progress stops.
+- A capture whose last write took more than 10 seconds is written only on closing and with **Write now**.
+- One program writes at a time (lock file `<session>.folder-writer`). Both locks end with the program that holds
+  them, also when it is killed; the files stay and mean nothing.
+- The writer is a program of its own with low priority (`python -m posetrak.db.folder_writer SESSION`). It
+  compares a hash of the capture's rows with the one of the last write (`capture_folder_writes`), so it does not
+  matter which program changed something, and nothing is written when nothing changed.
+- A failed write leaves the old file and is tried again after five minutes.
+- A `capture.db` that this session neither wrote nor imported is **not replaced**: it can hold work from another
+  computer. The message says to import the folder first. Nothing is imported by itself.
+
+The capture page and the phone show the state: "Folder up to date · 14:32", "Folder: changes not written yet",
+"Folder could not be written: reason". `posetrak capture show N` prints the same. The application's **Show folder**
+writes what is missing first.
 
 ### Importing it, also again
 

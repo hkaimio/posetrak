@@ -23,6 +23,7 @@ import time
 import threading
 
 from posetrak.analysis import wand_demonstrator as demo
+from posetrak.db.file_lock import FileLock
 from posetrak.db.wand_analysis import (
     _bindings,
     _hash,
@@ -327,35 +328,15 @@ def view_line(view):
 @contextmanager
 def _analysis_lease(path, cancelled):
     """OS-released lease also bounds overlap with an orphan after daemon death."""
-    with Path(path).open("a+b") as lock:
-        if lock.tell() == 0:
-            lock.write(b"0")
-            lock.flush()
-        acquired = False
-        while not acquired:
-            if cancelled():
-                raise InterruptedError("Cancelled while waiting for analysis lease")
-            lock.seek(0)
-            try:
-                if os.name == "nt":
-                    import msvcrt
-
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                acquired = True
-            except OSError:
-                time.sleep(0.05)
-        try:
-            yield
-        finally:
-            lock.seek(0)
-            if os.name == "nt":
-                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    lock = FileLock(path)
+    while not lock.acquire():
+        if cancelled():
+            raise InterruptedError("Cancelled while waiting for analysis lease")
+        time.sleep(0.05)
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def _child(

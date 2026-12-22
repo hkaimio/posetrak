@@ -473,7 +473,10 @@ def capture_show(obj: dict, capture_id: str) -> None:
     """Show details for one capture, including its video files.
 
     The capture is its number in the session, its id or a unique prefix of the id.
+    folder says whether the capture.db in its capture folder is up to date.
     """
+    from posetrak.db.folder_writer import folder_state
+
     conn = _open_session_required(obj)
     try:
         resolved = _resolve(conn, "captures", capture_id)
@@ -495,6 +498,7 @@ def capture_show(obj: dict, capture_id: str) -> None:
             """,
             (resolved,),
         ).fetchall()
+        folder = folder_state(conn, resolved)
     except sqlite3.Error as exc:
         conn.close()
         raise click.ClickException(str(exc)) from exc
@@ -520,6 +524,7 @@ def capture_show(obj: dict, capture_id: str) -> None:
         "label": row[3] or "",
         "extrinsic_calibration_id": row[4] or "",
         "notes": row[5] or "",
+        "folder": folder.view() if obj["json_mode"] else folder.text,
     }
 
     if json_mode:
@@ -986,21 +991,33 @@ def capture_write_folder(obj: dict, capture: str, folder: Path | None) -> None:
     calibrations, timings, detections, edits and tracking runs, and brings
     FOLDER/capture.json and FOLDER/timing/ up to date. Runs that are still
     running are left out. Read it on the other computer with 'capture import'.
+
+    The application and the capture daemon do this by themselves when a
+    capture has changed; 'capture show' says whether the folder is up to
+    date. A capture.db with work from another computer that is not in the
+    session yet is not replaced: import the folder first.
     """
-    from posetrak.db import capture_db, capture_json
+    from posetrak.db import capture_db, capture_json, folder_writer
 
     conn = _open_session_required(obj)
     registry = None
     try:
         capture_id = _resolve(conn, "captures", capture)
-        folder = folder or capture_db.capture_folder_of(conn, capture_id)
+        own = folder_writer.folder_state(conn, capture_id).folder
+        folder = folder or own
         if folder is None:
             raise click.ClickException("The capture's videos are not in a capture folder; pass --folder.")
+        if folder_writer.is_recording(obj["session"]):
+            raise click.ClickException("A take is being recorded into this session; write the folder after it.")
         if obj.get("registry") and Path(obj["registry"]).is_file():
             registry = _open_registry(obj)
-        path = capture_db.write_capture_db(conn, capture_id, folder)
-        capture_json.copy_timing(conn, capture_id, folder)
-        capture_json.write(folder, capture_json.build(conn, capture_id, folder, registry))
+        with folder_writer.only_writer(obj["session"]):
+            if own is None or folder.resolve() == own.resolve():
+                path = folder_writer.write_folder(conn, capture_id, folder, registry)
+            else:  # a copy somewhere else, which is not kept up to date
+                path = capture_db.write_capture_db(conn, capture_id, folder)
+                capture_json.copy_timing(conn, capture_id, folder)
+                capture_json.write(folder, capture_json.build(conn, capture_id, folder, registry))
     except (ValueError, OSError, sqlite3.Error) as exc:
         raise click.ClickException(f"The capture folder was not written: {exc}") from exc
     finally:

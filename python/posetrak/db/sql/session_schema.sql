@@ -2002,7 +2002,7 @@ CREATE TABLE IF NOT EXISTS camera_timings (
     id                        TEXT PRIMARY KEY, -- SHA-256 over the inputs, the result and the evidence files, so the same timing has the same id on every computer
     video_id                  TEXT NOT NULL REFERENCES capture_videos(id), -- the video that was timed
     video_sha256              TEXT NOT NULL, -- SHA-256 of the file that was read
-    mode                      TEXT NOT NULL CHECK (mode IN ('whole')), -- how much of the video was read: 'whole' = the analysis of the whole take
+    mode                      TEXT NOT NULL CHECK (mode IN ('whole', 'quick')), -- how much of the video was read: 'whole' = every frame; 'quick' = single pictures and a few short stretches, whose frames alone are in the evidence files
     status                    TEXT NOT NULL CHECK (status IN ('fine_decoded', 'ambiguous', 'coarse_only', 'not_found')), -- what the decoder found: a fine clock, contradicting ones, the slow code only, or nothing
     input_sha256              TEXT NOT NULL, -- SHA-256 over everything the result depends on (video, target, options, camera mode, lens, readout), not the decoder version; a video with a usable row of the same value is not decoded again
     target_sha256             TEXT NOT NULL, -- fingerprint of the wand or beacon target

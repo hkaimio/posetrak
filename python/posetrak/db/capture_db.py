@@ -956,7 +956,7 @@ class _Import:
         if chosen is None and here is None:
             chosen = first if first in ready else next(iter(ready), None)
         elif chosen is None and here["selected_by"] != "manual" and first in ready \
-                and _supersedes(self.session, first, here["sync_config_id"]):
+                and _supersedes(self.session, capture, first, here["sync_config_id"]):
             chosen = first
         if chosen in stored:
             try:

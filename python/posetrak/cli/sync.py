@@ -72,6 +72,12 @@ def session_database(function):
                    "the capture, a stored beacon target or the bundled T-wand target).")
 @click.option("--check-windows", type=click.IntRange(1), default=None,
               help="Without --request: held-out check windows per camera (default: automatic).")
+@click.option("--whole", is_flag=True,
+              help="Without --request: read whole videos, of the cameras named with --camera or of all. Takes much "
+                   "longer; for a camera whose quick timing failed or needs a look.")
+@click.option("--again", is_flag=True,
+              help="Without --request: read the cameras named with --camera, or all, although they are timed, "
+                   "for example with a newer decoder.")
 @click.option("--workers", type=click.IntRange(1, 4), default=3, show_default=True)
 @click.option("--resource-cap", type=click.IntRange(1, 24))
 @click.option("--cache", type=click.Path(path_type=Path))
@@ -88,6 +94,8 @@ def analyze(
     sources,
     target,
     check_windows,
+    whole,
+    again,
     workers,
     resource_cap,
     cache,
@@ -99,6 +107,10 @@ def analyze(
     same command goes on with the cameras that are missing. A camera that failed or does not
     agree with the others is left out of the timing and named.
 
+    With a target that stays still, such as a beacon, a camera is timed quickly: from a few
+    pictures and three short stretches of its video. --whole reads every frame instead. A
+    camera read whole before keeps that timing.
+
     With neither --bundle nor --request and --sources, the capture's videos are
     analyzed as the "Create wand sync" dialog does by default: every video with
     a camera mode, lens and file, automatic check windows, and without --target
@@ -106,15 +118,20 @@ def analyze(
     with the session (beacon calibrate) whose markers are seen, else the bundled
     T-wand target. A video without a recorded file hash is hashed first.
     Use --bundle to reuse retained numeric artifacts instead of decoding videos.
-    Analysis never selects. Progress is JSONL on stderr; final output follows --json.
+    A timing that was selected automatically is replaced by a better one; a capture without a
+    selected timing stays so, and a timing you selected is never replaced. Progress is
+    JSONL on stderr; final output follows --json.
     """
-    if (target or check_windows or cameras) and (bundle or request or sources):
-        raise click.UsageError("--camera, --target and --check-windows replace --request/--sources and --bundle")
+    if (target or check_windows or cameras or whole or again) and (bundle or request or sources):
+        raise click.UsageError("--camera, --target, --check-windows, --whole and --again replace "
+                               "--request/--sources and --bundle")
     request = service.read_request(request) if request else None
     sources = service.read_json(sources) if sources else None
     output = output or service.default_output(database)
+    reread = kept = frozenset()
     with service.connect(database) as conn:
         from posetrak.db.db import resolve_id_prefix
+        from posetrak.db.wand_analysis import renew_selection, selected_wand_config_id
 
         capture_id = resolve_id_prefix(conn, "captures", capture_id)
         if bundle is None and request is None and sources is None:
@@ -129,12 +146,17 @@ def analyze(
             static = service.is_static(service.read_target(target)[0])
             _prepare_videos(conn, database, capture_id, static)
             request, sources = service.default_inputs(
-                conn, capture_id, target_path=target, validation_windows=check_windows)
+                conn, capture_id, target_path=target, validation_windows=check_windows, quick=not whole)
+            wanted = {resolve_camera_instance(conn, c): c for c in cameras}
             if cameras:
-                sources = _only(conn, capture_id, sources, {resolve_camera_instance(conn, c): c for c in cameras})
+                sources = _only(conn, capture_id, sources, wanted)
                 request["videos"] = [v for v in request["videos"] if v["video_id"] in sources]
-            click.echo(f"Timing {len(sources)} camera(s), those timed before without reading their videos, "
-                       f"into {output}", err=True)
+                kept = frozenset(k for k, s in sources.items() if s["camera_id"] not in wanted)
+            if again:
+                reread = frozenset(sources) - kept
+            click.echo(f"Timing {len(sources)} camera(s), "
+                       + (f"{len(reread)} of them again" if again else "those timed before without reading their videos")
+                       + f", into {output}", err=True)
         result = service.analyze(
             conn,
             capture_id,
@@ -147,7 +169,11 @@ def analyze(
             cache=cache,
             progress=lambda e: click.echo(json.dumps(e), err=True),
             first_pass_dir=first_pass_dir(database),
+            again=reread,
+            keep=kept,
         )
+        renew_selection(conn, capture_id, result["sync_config_id"])
+        result["selected_sync_config_id"] = selected_wand_config_id(conn, capture_id)
     click.echo(
         json.dumps(result)
         if ctx.obj.get("json_mode")
@@ -181,9 +207,9 @@ def _only(conn, capture_id, sources, cameras):
 
 def _camera_lines(conn, capture_id):
     """One dict per camera of the capture: its label and, when it is timed, its newest stored timing."""
-    return [dict(camera=label, status=status, created_at=created, timings=count) for label, status, created, count
-            in conn.execute(
-                "SELECT c.label,t.status,MAX(t.created_at),COUNT(t.id) FROM capture_videos v "
+    return [dict(camera=label, status=status, mode=mode, created_at=created, timings=count)
+            for label, status, mode, created, count in conn.execute(
+                "SELECT c.label,t.status,t.mode,MAX(t.created_at),COUNT(t.id) FROM capture_videos v "
                 "JOIN camera_instances c ON c.id=v.camera_instance_id LEFT JOIN camera_timings t ON t.video_id=v.id "
                 "WHERE v.shot_id=? GROUP BY c.id ORDER BY c.label", (capture_id,))]
 
@@ -217,9 +243,7 @@ def _prepare_videos(conn, database, capture_id, static=False):
 
 def _timing_line(timing):
     """One line on a ``StoredTiming``: id, name, state in words, selected, where it was analysed."""
-    from posetrak.sync.qualification_text import state_word
-
-    return (f"  {timing.config_id[:8]}  {timing.name or 'unnamed'}: {state_word(timing.status)}"
+    return (f"  {timing.config_id[:8]}  {timing.name or 'unnamed'}: {timing.words}"
             + (", selected" if timing.selected else "")
             + (" (analysed on the capture computer)" if timing.carried else "")
             + (f"; {timing.reasons[0]}" if timing.status == "unreadable" else ""))
@@ -331,7 +355,8 @@ def summary(ctx, database, config_id, capture_id, state_root):
                 click.echo(_timing_line(timing))
             for line in _camera_lines(conn, capture_id):
                 state_text = "not timed" if line["status"] is None else (
-                    f"timed {line['created_at'][:16].replace('T', ' ')} UTC"
+                    f"timed {'quickly ' if line['mode'] == 'quick' else ''}"
+                    f"{line['created_at'][:16].replace('T', ' ')} UTC"
                     + ("" if line["status"] == "fine_decoded" else f", without fine timing ({line['status']})"))
                 click.echo(f"  camera {line['camera']}: {state_text}")
             if analysed_here or not stored:

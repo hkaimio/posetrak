@@ -295,6 +295,11 @@ the other videos again (`posetrak sync analyze --capture N`, or `--camera LABEL`
 newer timing takes the place of one that was selected automatically, never of one you selected. See
 [the guide](user-guide/wand-sync.md#concepts).
 
+With a static timing beacon, timing is quick: three stretches of 6 seconds are read instead of the whole video.
+`posetrak sync analyze --whole` reads whole videos, and `--again` times a camera again although it is timed. A
+timing made by `sync analyze` or the application now takes the place of one that was selected automatically. This
+needs a `sync-device` version with the quick analysis; with an older one whole videos are read as before.
+
 `posetrak extrinsics set-floor` chooses the floor of a stored wand result again from one or more
 of the times the wand lay still, without a new analysis. Results made before this update have to
 be analysed again first.

@@ -28,7 +28,7 @@ from posetrak.analysis import wand_demonstrator, wand_refinement
 from posetrak.analysis.wand_first_pass import first_pass_dir
 from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
 from posetrak.db.wand_analysis import wand_qualification
-from posetrak.sync.qualification_text import LEVEL_WORDS, explain, level_lines, state_word
+from posetrak.sync.qualification_text import LEVEL_WORDS, explain, level_lines, timing_words
 from posetrak.db.calibrations import replaces_another
 from posetrak.db.wand_candidates import apply_wand_candidate, list_wand_candidates
 from posetrak.sync.policy_frames import camera_timing, shared_range
@@ -433,13 +433,18 @@ class SolutionsDialog(QDialog):
             self._qualifications[config_id] = value
         return self._qualifications[config_id]
 
+    def _words(self, record):
+        cameras, = self._conn.execute("SELECT COUNT(DISTINCT camera_instance_id) FROM capture_videos WHERE shot_id=?",
+                                      (self._capture_id,)).fetchone()
+        return timing_words(record.status, record.camera_levels, bool(record.quick), cameras)
+
     def _reload_configs(self, highlight=None):
         current = self.current_config()
         self._configs = SyncConfigRepository(self._conn).list_capture_configs(self._capture_id)
         rows = []
         for config in self._configs:
             record, refusal = self._qualification(config.config_id)
-            state = refusal or (state_word(record.status) if record else "unknown (none stored)")
+            state = refusal or (self._words(record) if record else "unknown (none stored)")
             rows.append((config.config_id[:8], _kind(config),
                          (config.parent_config_id or "")[:8], state,
                          "selected" if config.selected else ""))
@@ -470,7 +475,7 @@ class SolutionsDialog(QDialog):
             excluded = ("unknown" if record.excluded_intervals is None
                         else record.excluded_intervals)
             text = "\n".join([
-                f"Qualification: {state_word(record.status)}; excluded intervals: {excluded}",
+                f"Qualification: {self._words(record)}; excluded intervals: {excluded}",
                 *level_lines(record.camera_levels, camera_names(self._conn)),
                 *explain(record.reasons, camera_names(self._conn))])
         self.qualification_label.setText(text)

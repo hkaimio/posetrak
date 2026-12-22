@@ -26,7 +26,7 @@ from posetrak.analysis.wand_capture import MEMORY_SHARE, worker_memory_bytes, wo
 from posetrak.analysis.wand_first_pass import first_pass_dir
 from posetrak.analysis import wand_targets
 from posetrak.data.wand import TARGET_PATH
-from posetrak.db.wand_analysis import list_wand_videos
+from posetrak.db.wand_analysis import list_wand_videos, renew_selection, selected_wand_config_id
 from posetrak.sync.qualification_text import explain, level_lines, state_word
 
 _WORKERS = 3  # camera files decoded at once when memory allows; the service default
@@ -85,6 +85,8 @@ class _AnalysisJob(BackgroundJob):
                 output=self.output, workers=self._workers,
                 cancelled=self.isInterruptionRequested, progress=self.event.emit,
                 first_pass_dir=first_pass_dir(self._session_path))
+            renew_selection(conn, self._capture_id, result["sync_config_id"])
+            result["selected_sync_config_id"] = selected_wand_config_id(conn, self._capture_id)
         self.finished.emit(result)
 
 
@@ -530,7 +532,7 @@ class CreateWandSyncDialog(QDialog):
             lines.append("This configuration is the capture's selection.")
         else:
             lines.append(
-                "Analysis never selects a configuration. The capture's selection is "
+                "The analysis does not select it. The capture's selection is "
                 f"{selected or 'none'}. To use {key[:8]}, open “Details…” in the Timing "
                 "step of the capture page, highlight it and press Select.")
         self.status.setText("\n".join(lines))

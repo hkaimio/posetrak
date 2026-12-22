@@ -68,9 +68,11 @@ def compute_clock_validation(
         vid = video["video_id"]
         tr = traces[vid]
         old = evidence[vid]
-        altered = dict(tr, available=tr["available"].copy())
         domains[vid] = {}
         out_evidence[vid] = {}
+        if not tr:  # the target was not found: there is no reading to check
+            continue
+        altered = dict(tr, available=tr["available"].copy())
         if not np.array_equal(tr["bank_ids"], np.array([b[0] for b in target.banks])):
             raise ValueError("Numeric trace bank identity mismatch")
         for d in video["domains"]:

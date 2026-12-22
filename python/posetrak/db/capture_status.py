@@ -14,7 +14,9 @@ from enum import Enum
 
 from posetrak.db.calibrations import calibration_for_capture
 from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
+from posetrak.db.wand_analysis import wand_qualification
 from posetrak.db.wand_candidates import list_wand_candidates
+from posetrak.sync.qualification_text import timing_words
 
 # Time map format written before the current one; no reader accepts it.
 OLD_POLICY = "policy-time-map-v1"
@@ -48,6 +50,7 @@ class TimingStatus:
     selected: bool = True
     cameras_timed: int = 0  # cameras of the capture the timing covers
     cameras: int = 0        # cameras of the capture
+    words: str = ""  # a wand timing's state as it is shown everywhere; empty for a record that cannot be read
 
 
 @dataclass(frozen=True)
@@ -134,7 +137,12 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
     selected = conn.execute(
         "SELECT 1 FROM capture_sync_selections WHERE capture_id = ? AND sync_config_id = ?",
         (capture_id, config_id)).fetchone() is not None
-    return TimingStatus(TimingKind.WAND, config_id, fmt, support, selected, timed, cameras)
+    try:
+        record = wand_qualification(conn, config_id)
+    except ValueError:
+        record = None
+    words = "" if record is None else timing_words(record.status, record.camera_levels, bool(record.quick), cameras)
+    return TimingStatus(TimingKind.WAND, config_id, fmt, support, selected, timed, cameras, words)
 
 
 def _calibration_in_use(conn: sqlite3.Connection, capture_id: str):

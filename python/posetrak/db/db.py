@@ -1453,13 +1453,26 @@ def _migrate_session_v109_to_v110(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def _migrate_session_v110_to_v112(conn: sqlite3.Connection) -> None:
-    """Migrate a session database from schema version 110 to 112.
+def _migrate_session_v110_to_v111(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 110 to 111.
+
+    v111 lets camera_timings hold quick timings. See 065_quick_camera_timings.sql.
+
+    Args:
+        conn: Open session connection at schema version 110.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "065_quick_camera_timings.sql").read_text(encoding="utf-8"))
+    _set_schema_version(conn, 111)
+    conn.commit()
+
+
+def _migrate_session_v111_to_v112(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 111 to 112.
 
     v112 adds capture_events.skipped_at and the trigger that clears it. See 066_capture_event_skips.sql.
 
     Args:
-        conn: Open session connection at schema version 110.
+        conn: Open session connection at schema version 111.
     """
     _add_missing_columns(conn, "capture_events", [("skipped_at", "TEXT")])
     conn.executescript((_DB_DIR / "migrations" / "066_capture_event_skips.sql").read_text(encoding="utf-8"))
@@ -3815,7 +3828,10 @@ def open_session(
         _migrate_session_v109_to_v110(conn)
         actual = 110
     if actual == 110:
-        _migrate_session_v110_to_v112(conn)
+        _migrate_session_v110_to_v111(conn)
+        actual = 111
+    if actual == 111:
+        _migrate_session_v111_to_v112(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

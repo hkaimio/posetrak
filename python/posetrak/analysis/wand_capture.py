@@ -17,6 +17,7 @@ import time
 
 from .decoder_configuration import DecoderConfiguration, opencv_thread_budget
 from .native_source import source_hash
+from .quick_wand import QuickFrames, analyze_quick_wand_video
 from .video_index import PassRecorder
 from .reusable_wand import NativeWandFrames, NativeWandMarkers, analyze_reusable_wand_video, _decoder_api, decoder_identity
 
@@ -113,9 +114,10 @@ def _worker(task, event, messages):
         folder = Path(task['folder']); folder.mkdir()
         def progress(value):
             messages.put(('progress', task['index'], value))
+        quick = task['options'].get('quick', False)
         def decoded(video_id, done, expected):
             progress(dict(stage='decode', video_id=video_id, frames_done=done, frames_expected=expected,
-                          percent=min(100, 100*done//expected) if expected else None))
+                          percent=min(100, 100*done//expected) if expected else None, passes=1 if quick else 2))
         recorder = PassRecorder() if task['frame_index'] else None
         frames = NativeWandFrames({video['video_id']: task['path']}, decoder_config=config, cancelled=cancelled,
                                   recorder=recorder, on_progress=decoded)
@@ -125,9 +127,18 @@ def _worker(task, event, messages):
         if cache and cache.exists():
             markers.load(cache)
         with opencv_thread_budget(config):
-            analysis = analyze_reusable_wand_video(video, target, guarded, markers,
-                options=task['options'], cancelled=cancelled, progress=progress,
-                first_pass_dir=task['first_pass_dir'])
+            if quick:
+                before = authenticate(task['path'], video['source_sha256'], cancelled)
+                frames = QuickFrames(task['path'], video['video_id'], video['source_sha256'], decoder_config=config,
+                                     cancelled=cancelled, on_progress=decoded)
+                analysis = analyze_quick_wand_video(video, target, frames, markers, options=task['options'],
+                                                    cancelled=cancelled, progress=progress, moment=task['moment'])
+                if authenticate(task['path'], video['source_sha256'], cancelled) != before:
+                    raise ValueError('Wand source replaced during the analysis')
+            else:
+                analysis = analyze_reusable_wand_video(video, target, guarded, markers,
+                    options=task['options'], cancelled=cancelled, progress=progress,
+                    first_pass_dir=task['first_pass_dir'], clear_of=task['clear_of'])
         if cancelled():
             raise InterruptedError('Wand worker cancelled')
         if recorder is not None:
@@ -216,7 +227,7 @@ def _run_workers(tasks, workers, cancelled, progress):
 def analyze_reusable_wand_capture(request, *, sources, output, capture_id, workers=3,
                                   resource_cap=None, cache=None, cancelled=lambda: False,
                                   progress=lambda event: None, first_pass_dir=None,
-                                  frame_index_dir=None, pause=None):
+                                  frame_index_dir=None, pause=None, moment=None, clear_of=()):
     """Authenticate finalized host sources and publish one diagnostic-only directory.
 
     `sources` binds each video to its hash, camera/chapter, mode and intrinsics.
@@ -229,6 +240,10 @@ def analyze_reusable_wand_capture(request, *, sources, output, capture_id, worke
     stores it as the video's index. Progress events of stage ``decode`` carry
     ``frames_done``, ``frames_expected`` and ``percent`` (None if unknown).
     ``pause`` is a multiprocessing event that holds the workers between frames while it is set.
+    ``moment`` is the shared check moment of quick analyses
+    (:func:`~posetrak.analysis.quick_wand.analyze_quick_wand_video`); ``clear_of`` lists (start, end) in file
+    seconds in which a whole analysis should check its clock, not fit it, because cameras timed quickly are
+    compared there.
     """
     started = time.monotonic();decoder,models,contract = _decoder_api()
     from posetrak.sync.from_wand_analysis import compile_wand_candidate
@@ -277,7 +292,7 @@ def analyze_reusable_wand_capture(request, *, sources, output, capture_id, worke
                 cache=str(Path(cache)/f'{key}.json') if cache else None,
                 first_pass_dir=str(first_pass_dir) if first_pass_dir else None,
                 frame_index=str(Path(frame_index_dir)/f'video-{i:03}.npz') if frame_index_dir else None,
-                pause=pause))
+                pause=pause,moment=moment,clear_of=list(clear_of)))
         worker_start=time.monotonic()
         outcomes=_run_workers(tasks,workers,cancelled,progress)
         workers_s=time.monotonic()-worker_start

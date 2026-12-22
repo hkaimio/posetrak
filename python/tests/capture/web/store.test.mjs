@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 import {
   bookmarkOffset, cameraLine, capturePlan, chosenSetup, doneTopics, formatDuration, formatStorage, initialState,
-  lastBookmark, offloadSummary, permissions, pressBody, reduce, topicLabel, uuid4,
+  lastBookmark, offloadSummary, permissions, pressBody, reduce, timingSummary, topicLabel, uuid4,
 } from "../../../pipeline/capture/web/store.js";
 
 const cam = (label, extra = {}) => ({ label, state: "ready", enabled: true, ...extra });
@@ -249,4 +249,30 @@ test("a topic is done once pressed in this capture and not undone; queued presse
 test("a topic press is sent with its topic, a plain one without", () => {
   assert.deepEqual(pressBody({ id: "x", at: 100, topic_id: "kote" }, 350), { id: "x", pressed_ago_ms: 250, topic_id: "kote" });
   assert.deepEqual(pressBody({ id: "y", at: 100 }, 100), { id: "y", pressed_ago_ms: 0 });
+});
+
+const timed = (id, number, word, extra = {}) => ({ capture_id: id, number, word, count: null, percent: null, notes: [], cameras: [], attention: false, can_retry: false, ...extra });
+
+test("the timing of the last capture is shown between takes, with the earlier ones to look at", () => {
+  const captures = {
+    a: { view: timed("a", 1, "Not timed", { attention: true, can_retry: true }) },
+    b: { view: timed("b", 2, "Ready") },
+    c: { view: timed("c", 3, "Queued") },
+  };
+  let s = reduce(initialState(), snapshot({ wand_analysis: { captures } }));
+  assert.equal(timingSummary(s).last.word, "Queued");
+  assert.deepEqual(timingSummary(s).earlier.map((v) => v.number), [1]);
+
+  s = reduce(s, event(11, "wand_analysis", { capture_id: "c", state: "running", view: timed("c", 3, "Timing…", { percent: 40 }) }));
+  assert.equal(timingSummary(s).last.percent, 40);
+
+  s = reduce(s, event(12, "phase", { phase: "recording", capture_id: "d" }));
+  assert.equal(timingSummary(s), null);
+  s = reduce(s, event(13, "phase", { phase: "stopped", capture_id: "d" }));
+  assert.equal(timingSummary(s).last.word, "Waiting for videos");
+});
+
+test("a daemon that analyses no timing shows none", () => {
+  const s = reduce(initialState(), snapshot({ wand_analysis: { available: false, reason: "no file" } }));
+  assert.equal(timingSummary(s), null);
 });

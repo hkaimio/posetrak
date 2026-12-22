@@ -8,7 +8,7 @@
 import { html, render, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "./vendor/htm-preact-standalone.js";
 import {
   bookmarkOffset, cameraLine, capturePlan, chosenSetup, doneTopics, formatDuration, formatStorage, initialState,
-  lastBookmark, offloadSummary, permissions, pressBody, reduce, topicLabel, uuid4,
+  lastBookmark, offloadSummary, permissions, pressBody, reduce, timingSummary, topicLabel, uuid4,
 } from "./store.js";
 
 const LEASE_REFRESH_MS = 10_000;
@@ -338,6 +338,37 @@ function Offload({ offload, canControl, canCopyNow, canResume, onAuto, onDeleteA
     </div>`;
 }
 
+function TimingState({ view, onRetry }) {
+  return html`
+    <details class="timing">
+      <summary>
+        ${view.number != null && html`<span class="muted">Capture ${view.number} </span>`}<strong>${view.word}</strong>
+        ${view.count && ` · ${view.count}`}${view.percent != null && ` · ${view.percent} %`}
+        ${view.step && html`<div class="muted">${view.step}</div>`}
+        ${view.percent != null && html`<div class="progress"><div style=${`width:${view.percent}%`}></div></div>`}
+        ${view.reason && html`<div class="fault-text">${view.reason}</div>`}
+      </summary>
+      ${view.notes.map((n) => html`<div class="muted">${n}</div>`)}
+      ${view.cameras.map((c) => html`<div key=${c.camera}><strong>${c.camera}</strong> ${c.state}${c.reason && html` <span class="muted">${c.reason}</span>`}</div>`)}
+    </details>
+    ${view.can_retry && html`<button class="small" onClick=${() => onRetry(view.capture_id)}>Retry</button>`}`;
+}
+
+function Timing({ state, onRetry }) {
+  const summary = timingSummary(state);
+  if (!summary?.last) return null;
+  const n = summary.earlier.length;
+  return html`
+    <h2>Timing</h2>
+    <${TimingState} key=${summary.last.capture_id} view=${summary.last} onRetry=${onRetry} />
+    ${n > 0 &&
+    html`
+      <details class="timing">
+        <summary>${n === 1 ? "1 earlier capture needs" : `${n} earlier captures need`} attention</summary>
+        ${summary.earlier.map((v) => html`<${TimingState} key=${v.capture_id} view=${v} onRetry=${onRetry} />`)}
+      </details>`}`;
+}
+
 // Time into the capture, or the time of day when the capture's start is not known.
 function bookmarkWhen(b, capture) {
   const offset = bookmarkOffset(b, capture);
@@ -558,6 +589,7 @@ function App() {
   };
   const onCopyNow = () => run(() => call("POST", "/capture/offload"));
   const onCancelCopy = () => run(() => call("POST", "/offload/cancel"));
+  const onRetryTiming = (id) => run(() => call("POST", `/wand/${encodeURIComponent(id)}/retry`));
   const onResumeCopy = (capture_id) => run(() => call("POST", "/offload/resume", { capture_id }));
   // A press is queued first, so that it is kept with its monotonic time if the request cannot be made.
   const pressBookmark = (topicId) => {
@@ -635,6 +667,8 @@ function App() {
       onCancel=${onCancelCopy}
       onResume=${onResumeCopy}
     />
+
+    <${Timing} state=${state} onRetry=${onRetryTiming} />
 
     <h2>Cameras</h2>
     <div class="wall">

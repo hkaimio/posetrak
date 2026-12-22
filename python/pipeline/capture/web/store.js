@@ -24,6 +24,8 @@ export const initialState = () => ({
   // The capture that has started since the cameras were armed: number, name and comments.
   capture: null,
   offload: { available: false, auto: false, delete_after: false, busy: false, capture_id: null, cameras: {}, incomplete: [] },
+  // Timing of the captures by capture id, as the daemon words it (`timing_view`); null: no analysis here.
+  timing: null,
   alerts: [],
   lease: { holder: null, label: null, expires_in_s: null },
   // Bookmarks of the capture being recorded, or of the last one between takes (the daemon forgets
@@ -62,6 +64,9 @@ export function applySnapshot(state, snap) {
     modes: snap.modes ?? state.modes,
     offload: snap.offload ?? state.offload,
     capture: snap.capture ?? null,
+    timing: snap.wand_analysis?.captures
+      ? Object.fromEntries(Object.entries(snap.wand_analysis.captures).map(([id, r]) => [id, r.view]))
+      : null,
     alerts: snap.alerts,
     lease: snap.lease ?? state.lease,
     plans: snap.plans ?? state.plans,
@@ -107,6 +112,8 @@ export function reduce(state, msg) {
       return { ...next, capture: d.number == null ? null : d };
     case "offload":
       return { ...next, offload: d };
+    case "wand_analysis":
+      return { ...next, timing: { ...next.timing, [d.capture_id]: d.view } };
     case "plan":
       return { ...next, checklist: d.checklist, modes: { ...next.modes, selected: d.setup } };
     case "alert": {
@@ -154,6 +161,16 @@ export function offloadSummary(offload) {
   const total = cams.reduce((n, c) => n + c.bytes_total, 0);
   const failed = cams.filter((c) => c.state === "failed" || c.state === "skipped").length;
   return { done, total, fraction: total > 0 ? Math.min(1, done / total) : 0, failed, cameras: cams.length };
+}
+
+// The timing to show between takes: the last capture's, and the earlier captures someone should look at.
+// Null while a take is being started, recorded or stopped, and when the daemon analyses no timing.
+export function timingSummary(state) {
+  if (!state.timing || ["starting", "recording", "stopping"].includes(state.phase)) return null;
+  const views = Object.values(state.timing).sort((a, b) => (b.number ?? 0) - (a.number ?? 0));
+  const waiting = { capture_id: state.captureId, number: state.capture?.number, word: "Waiting for videos", notes: [], cameras: [] };
+  const last = state.captureId ? state.timing[state.captureId] ?? waiting : views[0] ?? null;
+  return { last, earlier: views.filter((v) => v.attention && v.capture_id !== last?.capture_id) };
 }
 
 export function formatDuration(totalSeconds) {

@@ -55,7 +55,8 @@ from posetrak.db.capture_control import (
     utc_now_iso,
 )
 from posetrak.db.db import DEFAULT_REGISTRY_PATH, create_capture
-from posetrak.db.folder_writer import note_folder
+from posetrak.db.capture_db import take_charge
+from posetrak.db.folder_writer import in_charge
 
 logger = logging.getLogger(__name__)
 
@@ -485,6 +486,12 @@ class CaptureController:
                     notes="start pending" if cam.in_capture else "not armed, left out of capture",
                     start_cmd_ts=now if cam.in_capture else None,
                 )
+            if (folder := self.capture_folder()) is not None:
+                try:
+                    with self._session:
+                        take_charge(self._session, self.capture_id, folder)
+                except sqlite3.Error:  # never a reason not to record
+                    logger.exception("could not note the folder of capture %s", self.capture_id)
             self._mirror()
             outcomes = dict(
                 await asyncio.gather(*(self._command(c, "start") for c in participants))
@@ -506,11 +513,6 @@ class CaptureController:
                     self._set_state(cam, DeviceState.FAULT, out.error)
                     self._raise_alert(cam.label, "start_failed", f"start failed: {out.error}")
             self._mirror()
-            if (folder := self.capture_folder()) is not None:
-                try:
-                    note_folder(self._session, self.capture_id, folder)
-                except sqlite3.Error:  # never a reason not to record
-                    logger.exception("could not note the folder of capture %s", self.capture_id)
             started = any(o.ok for o in outcomes.values())
             self._set_phase(CapturePhase.RECORDING if started else CapturePhase.IDLE)
             return CaptureReport(self.capture_id, outcomes)
@@ -743,14 +745,15 @@ class CaptureController:
         Stored timing results of the capture whose bundles are not in the folder yet are copied
         into its ``timing/`` first, so that ``capture.json`` can list them.
 
-        A failure is logged and never stops the capture: the session holds the same data.
+        A failure is logged and never stops the capture: the session holds the same data. Nothing is
+        written for a capture another session file keeps, as when this one is a copy.
 
         Args:
             capture_id: ``captures.id``; None for the current capture.
         """
         capture_id = capture_id or self.capture_id
         folder = self.capture_folder(capture_id)
-        if folder is None:
+        if folder is None or not (capture_id == self.capture_id or in_charge(self._session, capture_id)):
             return
         registry = None
         try:
@@ -772,6 +775,8 @@ class CaptureController:
 
     def write_folder(self, capture_id: str) -> None:
         """Write ``capture.db`` into a capture's folder now, or as soon as no take is recording.
+
+        A person asks for this: the session keeps the folder up to date from then on, also if another did.
 
         Raises:
             CaptureStateError: If there is no such capture, or its videos are not copied to a folder.

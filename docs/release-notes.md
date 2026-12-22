@@ -236,7 +236,8 @@ when neither the trial nor the capture has a default of its own.
   time: the capture program writes it after a take, the application a minute after the last change and
   before closing. A capture that takes more than about 10 seconds to write is written only on closing
   and with **Write now**. The capture page and the phone show whether the folder is up to date.
-  A folder with work from another computer is not overwritten; import it first.
+  A folder with work from another computer is not overwritten; import it first. For captures from
+  before this update, and in a copied or moved session file, use **Write now** once.
 
 ## The application
 

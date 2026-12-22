@@ -16,6 +16,9 @@ killed, is made up for by the next run, whichever program starts it.
   and a write in progress stops when it is taken.
 - A capture that took longer than :data:`LARGE_S` is written only when asked for with *large*: on closing
   and on the user's request.
+- A session database writes a folder only when it is in charge of it: it recorded or imported the capture, or
+  a person asked it to write the folder (:func:`~posetrak.db.capture_db.take_charge`). That is recorded with
+  the path of the database, so a copy of it, or one that was moved, writes nothing by itself.
 - A ``capture.db`` that this session has neither written nor imported holds work from elsewhere. It is
   never replaced; importing the folder first solves it. Nothing here imports.
 """
@@ -30,6 +33,7 @@ import errno
 import hashlib
 import json
 import os
+import platform
 import sqlite3
 import sys
 import time
@@ -40,7 +44,7 @@ from pathlib import Path
 
 from posetrak.db import capture_json
 from posetrak.db.capture_db import (
-    FILE_NAME, ITEMS, RESULTS, capture_db_id, capture_folder_of, write_capture_db,
+    FILE_NAME, ITEMS, RESULTS, capture_db_id, capture_folder_of, session_place, take_charge, write_capture_db,
 )
 from posetrak.db.db import open_session
 from posetrak.db.file_lock import FileLock
@@ -57,11 +61,12 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 class FolderState:
     """Whether a capture's folder can be copied as it is."""
 
-    state: str  # "none" (no capture folder), "current", "pending" or "failed"
+    state: str  # "none" (no capture folder), "unkept" (not by this session), "current", "pending" or "failed"
     folder: Path | None = None
     written_at: str | None = None  # UTC, ISO 8601
     reason: str = ""  # why it failed
     seconds: float | None = None  # what the last write took
+    keeper: str = ""  # with "unkept": the other session database that keeps the folder up to date, if one does
 
     @property
     def large(self) -> bool:
@@ -74,6 +79,9 @@ class FolderState:
             at = datetime.datetime.fromisoformat(self.written_at).astimezone()
             today = at.date() == datetime.datetime.now().astimezone().date()
             return f"Folder up to date · {at:%H:%M}" if today else f"Folder up to date · {at:%Y-%m-%d %H:%M}"
+        if self.state == "unkept":
+            return (f"Folder is kept up to date by another session file: {self.keeper}" if self.keeper
+                    else "Folder is not kept up to date by this session")
         if self.state == "pending":
             wait = f" (takes about {self.seconds:.0f} s, so it is done on closing)" if self.large else ""
             return "Folder: changes not written yet" + wait
@@ -82,7 +90,7 @@ class FolderState:
     def view(self) -> dict:
         """The state as plain values for JSON."""
         return {"state": self.state, "text": self.text, "reason": self.reason, "written_at": self.written_at,
-                "large": self.large, "folder": self.folder.as_posix() if self.folder else None}
+                "large": self.large, "keeper": self.keeper, "folder": self.folder.as_posix() if self.folder else None}
 
 
 def capture_state_sha256(session: sqlite3.Connection, capture_id: str) -> str:
@@ -132,28 +140,36 @@ def _set(session: sqlite3.Connection, capture_id: str, **values) -> None:
                         "WHERE capture_id = ?", (*values.values(), capture_id))
 
 
-def note_folder(session: sqlite3.Connection, capture_id: str, folder: Path) -> None:
-    """Record the folder of a capture none of whose videos is in it yet, so that any program can find it.
+def _in_charge(session: sqlite3.Connection, row: dict) -> bool:
+    path, computer = session_place(session)
+    return (row["kept_by"] is not None and os.path.normcase(row["kept_by"]) == os.path.normcase(path)
+            and row["kept_on"] == computer)
+
+
+def in_charge(session: sqlite3.Connection, capture_id: str) -> bool:
+    """Whether this session database keeps the capture's folder up to date, so that programs may write to it.
 
     Args:
         session: The session database.
         capture_id: ``captures.id``.
-        folder: The capture folder.
     """
-    _set(session, capture_id, folder=Path(folder).resolve().as_posix())
+    return _in_charge(session, _row(session, capture_id))
 
 
-def _foreign_work(session: sqlite3.Connection, capture_id: str, folder: Path, row: dict) -> str:
+def _keeper(row: dict) -> str:
+    """The other session database that is in charge of a folder, for the user; "" if none is, or it is gone."""
+    if not row["kept_by"]:
+        return ""
+    if row["kept_on"] != platform.node():
+        return f"{row['kept_by']} on {row['kept_on']}"
+    return row["kept_by"] if Path(row["kept_by"]).is_file() else ""
+
+
+def _foreign_work(folder: Path, row: dict) -> str:
     """Why the folder's ``capture.db`` must not be replaced; "" if it may be."""
     there = capture_db_id(folder)
     if there is None or there in (row["file_id"], row["writing_id"]):
         return ""
-    ours = session.execute("SELECT session_id FROM captures WHERE id = ?", (capture_id,)).fetchone()
-    with contextlib.suppress(sqlite3.Error), contextlib.closing(open_source_readonly(folder / FILE_NAME)) as conn:
-        # One written before the files had ids is this session's own if the capture is of the same session.
-        if ":" in there and row["file_id"] is None and [tuple(r) for r in conn.execute(
-                "SELECT session_id FROM captures")] == [tuple(ours)]:
-            return ""
     return (f"its {FILE_NAME} has work that is not in this session. Take it in first with: "
             f"posetrak capture import \"{folder}\"")
 
@@ -183,8 +199,10 @@ def folder_state(session: sqlite3.Connection, capture_id: str) -> FolderState:
     folder = find_folder(session, capture_id)
     if folder is None:
         return FolderState("none")
+    if not _in_charge(session, row):
+        return FolderState("unkept", folder, keeper=_keeper(row))
     found = FolderState("pending", folder, row["written_at"], row["error"] or "", row["duration_s"])
-    if foreign := _foreign_work(session, capture_id, folder, row):
+    if foreign := _foreign_work(folder, row):
         return dataclasses.replace(found, state="failed", reason=foreign)
     if found.reason:
         return dataclasses.replace(found, state="failed")
@@ -223,7 +241,7 @@ def write_folder(session: sqlite3.Connection, capture_id: str, folder: Path, reg
     """
     folder = Path(folder).resolve()
     try:
-        if foreign := _foreign_work(session, capture_id, folder, _row(session, capture_id)):
+        if foreign := _foreign_work(folder, _row(session, capture_id)):
             raise ValueError(foreign)
         # Taken first: what changes during the write differs from it, and is written the next time.
         content, name, started = capture_state_sha256(session, capture_id), str(uuid.uuid4()), time.monotonic()
@@ -271,7 +289,7 @@ def only_writer(session_path: Path):
 
 
 def write_changed(session_path: Path, registry_path: Path | None = None, *, capture_id: str | None = None,
-                  large: bool = False) -> dict[str, dict]:
+                  large: bool = False, take: bool = False) -> dict[str, dict]:
     """Write the folders of the captures that changed since they were last written.
 
     Args:
@@ -279,6 +297,7 @@ def write_changed(session_path: Path, registry_path: Path | None = None, *, capt
         registry_path: The registry, if there is one.
         capture_id: Only this capture; None for every one.
         large: Also those whose last write took longer than :data:`LARGE_S`.
+        take: A person asked for it: also a folder this session is not in charge of, which it then is.
 
     Returns:
         ``captures.id`` -> :meth:`FolderState.view` and the capture's ``number``, for the captures that have a folder.
@@ -300,6 +319,9 @@ def write_changed(session_path: Path, registry_path: Path | None = None, *, capt
                                    (capture_id or "",)).fetchall()
         for key, number in captures:
             state = folder_state(session, key)
+            if take and state.state == "unkept" and take_charge(session, key, state.folder):
+                session.commit()
+                state = folder_state(session, key)
             if state.state in ("pending", "failed") and (large or not state.large) and not recording():
                 try:
                     write_folder(session, key, state.folder, registry, recording)
@@ -317,7 +339,7 @@ def write_changed(session_path: Path, registry_path: Path | None = None, *, capt
 
 
 def command(session_path: Path, registry_path: Path | None = None, *, capture_id: str | None = None,
-            large: bool = False) -> list[str]:
+            large: bool = False, take: bool = False) -> list[str]:
     """The command line that runs :func:`write_changed` with these arguments, in :data:`PACKAGE_ROOT`.
 
     It prints the result as JSON.
@@ -325,7 +347,7 @@ def command(session_path: Path, registry_path: Path | None = None, *, capture_id
     options = ["--registry", str(registry_path)] if registry_path else []
     options += ["--capture", capture_id] if capture_id else []
     return [sys.executable, "-m", "posetrak.db.folder_writer", str(Path(session_path).resolve()), *options,
-            *(["--large"] if large else [])]
+            *(["--large"] if large else []), *(["--take"] if take else [])]
 
 
 def _yield_to_others() -> None:
@@ -345,9 +367,11 @@ def main() -> None:
     parser.add_argument("--registry", type=Path)
     parser.add_argument("--capture")
     parser.add_argument("--large", action="store_true")
+    parser.add_argument("--take", action="store_true")
     args = parser.parse_args()
     _yield_to_others()
-    print(json.dumps(write_changed(args.session, args.registry, capture_id=args.capture, large=args.large)))
+    print(json.dumps(write_changed(args.session, args.registry, capture_id=args.capture, large=args.large,
+                                   take=args.take)))
 
 
 if __name__ == "__main__":

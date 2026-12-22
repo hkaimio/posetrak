@@ -293,4 +293,9 @@ test("the folder of the capture on the page is shown between takes, with others 
   assert.equal(folderSummary(s), null);
   s = reduce(s, event(13, "phase", { phase: "stopped", capture_id: "d" }));
   assert.equal(folderSummary(s).current, null);
+
+  // Before the first take the last capture's folder is shown, also when this session does not keep it.
+  folders.c = { number: 3, state: "unkept", text: "Folder is kept up to date by another session file: D:/s.db", keeper: "D:/s.db" };
+  s = reduce(initialState(), snapshot({ folders }));
+  assert.deepEqual([folderSummary(s).current.capture_id, folderSummary(s).current.keeper], ["c", "D:/s.db"]);
 });

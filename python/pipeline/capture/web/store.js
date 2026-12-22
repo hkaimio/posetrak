@@ -178,13 +178,16 @@ export function timingSummary(state) {
   return { last, earlier: views.filter((v) => v.attention && v.capture_id !== last?.capture_id) };
 }
 
-// The folder of the capture on the page, and how many others could not be written. Null while a take is being
+// The folder of the capture on the page, before the first take that of the last capture, and the others that
+// could not be written. Null while a take is being
 // started, recorded or stopped: nothing is written then.
 export function folderSummary(state) {
   if (["starting", "recording", "stopping"].includes(state.phase)) return null;
-  const failed = Object.entries(state.folders).filter(([id, f]) => id !== state.captureId && f.state === "failed");
+  const last = Object.entries(state.folders).sort(([, a], [, b]) => b.number - a.number)[0]?.[0];
+  const shown = state.captureId ?? last;
+  const failed = Object.entries(state.folders).filter(([id, f]) => id !== shown && f.state === "failed");
   return {
-    current: state.folders[state.captureId] ? { capture_id: state.captureId, ...state.folders[state.captureId] } : null,
+    current: state.folders[shown] ? { capture_id: shown, ...state.folders[shown] } : null,
     failed: failed.map(([capture_id, f]) => ({ capture_id, ...f })),
   };
 }

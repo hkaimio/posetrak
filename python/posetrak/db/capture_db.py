@@ -37,6 +37,7 @@ import contextlib
 import hashlib
 import json
 import os
+import platform
 import re
 import sqlite3
 import tempfile
@@ -55,7 +56,7 @@ from posetrak.db.transfer_plan import (
 )
 from posetrak.db.transfer_writer import copy_tables
 from posetrak.db.trial_export import open_source_readonly
-from posetrak.db.video_hashes import verified_sha256
+from posetrak.db.video_hashes import database_path, verified_sha256
 from posetrak.db.video_indexes import TABLES as INDEX_TABLES, copy_indexes, read_bound_indexes
 from posetrak.db.wand_analysis import adopt_wand_analysis, load_wand_analysis
 
@@ -411,6 +412,35 @@ def content_sha256(table: str, row: dict) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def session_place(session: sqlite3.Connection) -> tuple[str, str]:
+    """What tells a session database from its copies: the file's absolute path ("" without a file) and the computer."""
+    path = database_path(session)
+    return (path.resolve().as_posix() if path else ""), platform.node()
+
+
+def take_charge(session: sqlite3.Connection, capture_id: str, folder: Path) -> bool:
+    """Have this session database keep a capture's folder up to date from now on; the caller commits.
+
+    The next write makes a new file also if nothing changed, so that another session database that kept the
+    folder does not take the file for its own.
+
+    Args:
+        session: The session database.
+        capture_id: ``captures.id``.
+        folder: The capture folder.
+
+    Returns:
+        False, and nothing is recorded, when the capture's videos are in another folder.
+    """
+    folder, at = Path(folder).resolve(), capture_folder_of(session, capture_id)
+    if at is not None and at.resolve() != folder:
+        return False
+    session.execute("INSERT INTO capture_folder_writes (capture_id) VALUES (?) ON CONFLICT DO NOTHING", (capture_id,))
+    session.execute("UPDATE capture_folder_writes SET folder = ?, kept_by = ?, kept_on = ?, content_sha256 = NULL, "
+                    "error = NULL WHERE capture_id = ?", (folder.as_posix(), *session_place(session), capture_id))
+    return True
+
+
 # --- taking in ---------------------------------------------------------------------------------------------
 
 
@@ -520,14 +550,10 @@ class _Import:
         """Note that the session has the folder's work now, so that its capture.db may be replaced. A folder other
         than the one the videos are in is not written to."""
         capture = self.merge.capture_id
-        at = capture_folder_of(self.session, capture)
-        self.session.execute(
-            "INSERT INTO capture_folder_writes (capture_id) VALUES (?) ON CONFLICT DO NOTHING", (capture,))
         self.session.execute("UPDATE capture_folder_writes SET content_sha256 = NULL WHERE capture_id = ?", (capture,))
-        if at is None or at.resolve() == self.folder:
-            self.session.execute("UPDATE capture_folder_writes SET folder = ?, file_id = ?, writing_id = NULL, "
-                                 "error = NULL WHERE capture_id = ?",
-                                 (self.folder.as_posix(), capture_db_id(self.folder), capture))
+        if take_charge(self.session, capture, self.folder):
+            self.session.execute("UPDATE capture_folder_writes SET file_id = ?, writing_id = NULL WHERE capture_id = ?",
+                                 (capture_db_id(self.folder), capture))
 
     # -- helpers
 

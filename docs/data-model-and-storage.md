@@ -491,8 +491,9 @@ on both computers can be told apart (`posetrak/db/capture_db.py`).
 The daemon and the main application run `posetrak/db/folder_writer.py` in a process of its
 own to keep `capture.db` up to date. `capture_folder_writes` records per capture the hash
 of its rows at the last write and which file that was. A new table that belongs to a capture
-is part of the hash through the transfer plan. Copying a session database leaves its folder
-paths as they are, so opening the copy writes to the same folders.
+is part of the hash through the transfer plan. `kept_by` and `kept_on` name the session
+database in charge of the folder, so that a copy of it, which holds the same paths, does not
+write to the folder by itself.
 
 ### `PoseObservationSequence` is the atomic tracking input
 A single run of `posetrak track` consumes exactly one sequence.  All relationships required

@@ -7,6 +7,8 @@
 CREATE TABLE IF NOT EXISTS capture_folder_writes (
     capture_id     TEXT PRIMARY KEY REFERENCES captures(id),
     folder         TEXT,
+    kept_by        TEXT,
+    kept_on        TEXT,
     file_id        TEXT,
     writing_id     TEXT,
     content_sha256 TEXT,

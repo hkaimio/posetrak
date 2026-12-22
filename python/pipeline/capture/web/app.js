@@ -373,17 +373,19 @@ function FolderLine({ view, onWrite }) {
   return html`
     <div class="folder">
       <span class=${view.state === "failed" ? "fault-text" : "muted"}>${view.text}</span>
-      ${view.state !== "current" && html`<button class="small" onClick=${() => onWrite(view.capture_id)}>${view.state === "failed" ? "Retry" : "Write now"}</button>`}
+      ${view.state !== "current" && html`<button class="small" onClick=${() => onWrite(view)}>${view.state === "failed" ? "Retry" : "Write now"}</button>`}
     </div>`;
 }
+
+const numbered = (view) => ({ ...view, text: `${view.number != null ? `Capture ${view.number}: ` : ""}${view.text}` });
 
 // Whether the capture's folder can be copied to another computer as it is.
 function Folders({ state, onWrite }) {
   const summary = folderSummary(state);
   if (!summary) return null;
   return html`
-    ${summary.current && html`<${FolderLine} view=${summary.current} onWrite=${onWrite} />`}
-    ${summary.failed.map((f) => html`<${FolderLine} key=${f.capture_id} view=${{ ...f, text: `${f.number != null ? `Capture ${f.number}: ` : ""}${f.text}` }} onWrite=${onWrite} />`)}`;
+    ${summary.current && html`<${FolderLine} view=${state.captureId ? summary.current : numbered(summary.current)} onWrite=${onWrite} />`}
+    ${summary.failed.map((f) => html`<${FolderLine} key=${f.capture_id} view=${numbered(f)} onWrite=${onWrite} />`)}`;
 }
 
 // Time into the capture, or the time of day when the capture's start is not known.
@@ -607,7 +609,10 @@ function App() {
   const onCopyNow = () => run(() => call("POST", "/capture/offload"));
   const onCancelCopy = () => run(() => call("POST", "/offload/cancel"));
   const onRetryTiming = (id) => run(() => call("POST", `/wand/${encodeURIComponent(id)}/retry`));
-  const onWriteFolder = (id) => run(() => call("POST", `/folder/${encodeURIComponent(id)}/write`));
+  const onWriteFolder = (view) => {
+    if (view.keeper && !window.confirm(`${view.keeper} keeps this folder up to date. If you write it now, this session does that from now on and the other one no longer writes there. Write now?`)) return;
+    run(() => call("POST", `/folder/${encodeURIComponent(view.capture_id)}/write`));
+  };
   const onResumeCopy = (capture_id) => run(() => call("POST", "/offload/resume", { capture_id }));
   // A press is queued first, so that it is kept with its monotonic time if the request cannot be made.
   const pressBookmark = (topicId) => {

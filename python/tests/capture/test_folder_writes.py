@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 import sqlite3
 import time
 from contextlib import closing
@@ -23,8 +24,8 @@ from pipeline.capture import folder_writes  # noqa: E402
 from pipeline.capture.api import create_app  # noqa: E402
 from posetrak.db.capture_db import FILE_NAME, capture_db_id  # noqa: E402
 from posetrak.db.folder_writer import is_recording, write_changed  # noqa: E402
-from tests.capture.test_capture_db_move import _path  # noqa: E402
-from tests.capture.test_capture_json import rig  # noqa: E402,F401
+from tests.capture.test_capture_db_move import _import, _path  # noqa: E402
+from tests.capture.test_capture_json import _workstation, rig  # noqa: E402,F401
 
 TOKEN = "s3cret-token"
 B = {"Authorization": f"Bearer {TOKEN}", "X-Client-Id": "phone-b"}
@@ -33,6 +34,22 @@ B = {"Authorization": f"Bearer {TOKEN}", "X-Client-Id": "phone-b"}
 @pytest.fixture(autouse=True)
 def _soon(monkeypatch):
     monkeypatch.setattr(folder_writes, "SETTLE_S", 0.1)
+
+
+def _daemon(rig, session: Path):
+    """The web application of a daemon started on an existing session file."""
+
+    def factory():
+        from pipeline.capture.service import CameraSlot, CaptureController
+        from posetrak.db.db import open_session
+        from tests.capture.scripted_driver import ScriptedDriver
+
+        conn = open_session(session)
+        return CaptureController([CameraSlot("cam0", "inst", ScriptedDriver("cam0"))], conn,
+                                 conn.execute("SELECT id FROM mocap_sessions").fetchone()[0],
+                                 offload_dir=rig.videos, registry_path=rig.registry_path)
+
+    return create_app(factory, TOKEN)
 
 
 def _rows(path: Path, sql: str) -> list:
@@ -102,16 +119,6 @@ def test_the_state_and_write_now_over_http(rig, monkeypatch) -> None:  # noqa: F
     capture, session = rig.ctl.capture_id, _path(rig.session)
     rig.session.close()
 
-    def factory():
-        from pipeline.capture.service import CameraSlot, CaptureController
-        from posetrak.db.db import open_session
-        from tests.capture.scripted_driver import ScriptedDriver
-
-        conn = open_session(session)
-        return CaptureController([CameraSlot("cam0", "inst", ScriptedDriver("cam0"))], conn,
-                                 conn.execute("SELECT id FROM mocap_sessions").fetchone()[0],
-                                 offload_dir=rig.videos, registry_path=rig.registry_path)
-
     def folder(client, word):
         end = time.monotonic() + 30
         while (view := client.get("/api/state", headers=B).json()["folders"].get(capture, {})).get("state") != word:
@@ -119,7 +126,7 @@ def test_the_state_and_write_now_over_http(rig, monkeypatch) -> None:  # noqa: F
             time.sleep(0.05)
         return view
 
-    with TestClient(create_app(factory, TOKEN)) as client:
+    with TestClient(_daemon(rig, session)) as client:
         view = folder(client, "current")  # made up for at the start
         assert view["text"].startswith("Folder up to date · ") and view["number"] == 1
         assert client.post(f"/api/folder/{capture}/write").status_code == 401
@@ -135,3 +142,55 @@ def test_the_state_and_write_now_over_http(rig, monkeypatch) -> None:  # noqa: F
         (rig.videos / "capture-001" / FILE_NAME).write_bytes(b"other")
         client.post(f"/api/folder/{capture}/write", headers=B)
         assert "work that is not in this session" in folder(client, "failed")["text"]
+
+
+async def _finished_take(rig) -> None:  # noqa: F811
+    await rig.take()
+    await rig.ctl._offloader.wait()
+    await rig.ctl.close()
+
+
+def test_a_copied_session_file_writes_nothing_until_a_person_asks(rig) -> None:  # noqa: F811
+    asyncio.run(_finished_take(rig))
+    capture, session, folder = rig.ctl.capture_id, _path(rig.session), rig.videos / "capture-001"
+    rig.session.close()
+    copy = session.with_name("copy.db")
+    shutil.copy(session, copy)
+    with closing(sqlite3.connect(copy)) as conn, conn:
+        conn.execute("UPDATE captures SET label = 'Copy'")
+    before = {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+
+    def view(client):
+        return client.get("/api/state", headers=B).json()["folders"].get(capture, {})
+
+    def until(client, word):
+        end = time.monotonic() + 30
+        while view(client).get("state") != word:
+            assert time.monotonic() < end, view(client)
+            time.sleep(0.05)
+
+    app = _daemon(rig, copy)
+    with TestClient(app) as client:
+        until(client, "unkept")
+        assert view(client)["keeper"] == session.resolve().as_posix()
+        client.portal.call(app.state.controller._mirror, capture)  # as when a timing of the capture is finished
+        time.sleep(1.0)
+        assert view(client)["state"] == "unkept"
+    assert {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()} == before  # nor when it stops
+    with TestClient(_daemon(rig, copy)) as client:
+        until(client, "unkept")
+        assert client.post(f"/api/folder/{capture}/write", headers=B).status_code == 200
+        until(client, "current")
+    assert _rows(folder / FILE_NAME, "SELECT label FROM captures") == [("Copy",)]
+    assert "work that is not in this session" in write_changed(session, large=True)[capture]["reason"]
+
+
+def test_importing_a_folder_without_capture_db_keeps_it_up_to_date(rig, tmp_path) -> None:  # noqa: F811
+    asyncio.run(_finished_take(rig))
+    folder = tmp_path / "usb" / "capture-001"
+    shutil.copytree(rig.videos / "capture-001", folder)
+    (folder / FILE_NAME).unlink(missing_ok=True)
+    pc, registry = _workstation(tmp_path)
+    result = _import(pc, registry, folder)
+    assert result.exit_code == 0, result.output
+    assert [s["state"] for s in write_changed(pc).values()] == ["current"]

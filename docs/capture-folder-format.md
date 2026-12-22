@@ -104,6 +104,11 @@ keeps its full path. A camera calibration made from another capture comes withou
 | main application | one minute after the last change, after a finished run, before the session is closed |
 | either | when it opens a session whose folder is behind, for example after a crash |
 
+- **Only the session file in charge of a folder writes it by itself**, `capture.json` included: the one that
+  recorded the capture or imported the folder, or in which a person used **Write now** or `capture write-folder`.
+  It is recorded by its path and computer (`kept_by`, `kept_on`), so a copied or moved session file, and a
+  capture from before this was recorded, writes nothing until a person asks. A copy says which file is in charge;
+  after **Write now** there, the other one no longer writes to the folder.
 - **Nothing is written while a take is recording**, except `capture.json`. The daemon holds the lock file
   `<session>.recording` meanwhile, and a write in progress stops.
 - A capture whose last write took more than 10 seconds is written only on closing and with **Write now**.
@@ -117,8 +122,8 @@ keeps its full path. A camera calibration made from another capture comes withou
   computer. The message says to import the folder first. Nothing is imported by itself.
 
 The capture page and the phone show the state: "Folder up to date · 14:32", "Folder: changes not written yet",
-"Folder could not be written: reason". `posetrak capture show N` prints the same. The application's **Show folder**
-writes what is missing first.
+"Folder could not be written: reason", "Folder is not kept up to date by this session". `posetrak capture show N`
+prints the same. The application's **Show folder** writes what is missing first, if the session is in charge.
 
 ### Importing it, also again
 

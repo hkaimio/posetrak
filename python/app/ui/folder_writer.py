@@ -19,10 +19,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QEventLoop, QObject, QProcess, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressDialog, QPushButton, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QProgressDialog, QPushButton, QWidget
 
 from app.setup.job_runner import BackgroundJob
-from posetrak.db.folder_writer import PACKAGE_ROOT, FolderState, command, find_folder, folder_state
+from posetrak.db.folder_writer import PACKAGE_ROOT, FolderState, command, find_folder, folder_state, in_charge
 from posetrak.db.trial_export import open_source_readonly
 
 TICK_MS = 5000
@@ -60,6 +60,7 @@ class FolderWriter(QObject):
         self._watched: str | None = None  # captures.id of the page that is shown
         self._state: FolderState | None = None  # of the watched capture
         self._check: _Check | None = None
+        self._look_again = False  # something changed while the check was running
         self._process: QProcess | None = None
         self._next: list[str] = []  # captures the user asked to be written
         self._timer = QTimer(self)
@@ -97,7 +98,7 @@ class FolderWriter(QObject):
         self._notice_changes()
         conn, self._conn = self._conn, None
         if self._process is not None or ((self._due_since is not None or self._left) and any(
-                find_folder(conn, key) for key, in conn.execute("SELECT id FROM captures").fetchall())):
+                in_charge(conn, key) and find_folder(conn, key) for key, in conn.execute("SELECT id FROM captures").fetchall())):
             self._write_last(window)
 
     def _write_last(self, window: QWidget) -> None:
@@ -152,14 +153,20 @@ class FolderWriter(QObject):
         self._look()
 
     def write_now(self, capture_id: str) -> None:
-        """Write one capture's folder, also a large one; ``written`` tells when that is done."""
+        """Write one capture's folder, also a large one; ``written`` tells when that is done.
+
+        The session keeps the folder up to date from then on, also if another session file did.
+        """
         if self._process is not None:
             self._next.append(capture_id)
         else:
             self._start(capture_id, large=True)
 
     def _look(self) -> None:
-        if self._watched is None or self._check is not None or self._conn is None:
+        if self._watched is None or self._conn is None:
+            return
+        if self._check is not None:  # it may have read the session before what is looked for now
+            self._look_again = True
             return
         self._check = _Check(self._path, self._watched, self)
         self._check.finished.connect(self._looked)
@@ -170,11 +177,13 @@ class FolderWriter(QObject):
         check, self._check = self._check, None
         check.wait()
         check.deleteLater()
-        if check.capture_id != self._watched:
-            self._look()
-            return
-        self._state = state
-        self.changed.emit()
+        again, self._look_again = self._look_again, False
+        if check.capture_id == self._watched:
+            self._state = state
+            self.changed.emit()
+            if not again:
+                return
+        self._look()
 
     # -- when to write
 
@@ -209,7 +218,8 @@ class FolderWriter(QObject):
     def _start(self, capture_id: str | None = None, *, large: bool = False) -> None:
         if capture_id is None:
             self._due_since = None
-        program, *arguments = command(self._path, self._registry, capture_id=capture_id, large=large)
+        program, *arguments = command(self._path, self._registry, capture_id=capture_id, large=large,
+                                        take=capture_id is not None)
         self._process = QProcess(self)
         self._process.setWorkingDirectory(str(PACKAGE_ROOT))
         self._process.finished.connect(self._ended)
@@ -255,9 +265,9 @@ class FolderRow(QWidget):
         self.label = QLabel()
         self.label.setWordWrap(True)
         self.write_button = QPushButton("Write now")
-        self.write_button.clicked.connect(lambda: writer.write_now(capture_id))
+        self.write_button.clicked.connect(self._write_now)
         self.show_button = QPushButton("Show folder")
-        self.show_button.setToolTip("Writes changes that are not in the folder yet, then opens it")
+        self.show_button.setToolTip("Opens the folder; if this session keeps it up to date, after writing what is missing")
         self.show_button.clicked.connect(self._show_folder)
         row.addWidget(self.label, 1)
         for button in (self.write_button, self.show_button):
@@ -274,12 +284,25 @@ class FolderRow(QWidget):
         if state is None:
             return
         current, writing = state.state == "current", self._writer.writing
-        self.label.setText("Folder: writing…" if writing and not current else state.text)
+        self.label.setText("Folder: writing…" if writing and state.state in ("pending", "failed") else state.text)
         self.write_button.setVisible(not current)
         self.write_button.setEnabled(not writing)
         self.write_button.setText("Retry" if state.state == "failed" else "Write now")
 
+    def _write_now(self) -> None:
+        keeper = self._writer.state().keeper
+        if keeper and QMessageBox.question(
+                self, "Write the capture folder",
+                f"{keeper} keeps this folder up to date.\n\nIf you write it now, this session does that from now on "
+                "and the other one no longer writes there. Write now?") != QMessageBox.StandardButton.Yes:
+            return
+        self._writer.write_now(self._capture_id)
+
     def _show_folder(self) -> None:
+        state = self._writer.state()
+        if state.state == "unkept":  # writing it is a decision of its own
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(state.folder)))
+            return
         # Also when it was up to date a moment ago: finding that out again is part of the write.
         self._open_after = True
         self._writer.write_now(self._capture_id)

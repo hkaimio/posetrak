@@ -930,6 +930,8 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                 if to_registry:
                     for p in doc.get("plans") or []:
                         copy_plan(p, registry)
+            if merge is None:
+                capture_db.take_charge(conn, capture_id, folder)
             calibrated = conn.execute("SELECT extrinsic_calibration_id FROM captures WHERE id = ?",
                                       (capture_id,)).fetchone()[0]
             conn.commit()
@@ -994,7 +996,9 @@ def capture_write_folder(obj: dict, capture: str, folder: Path | None) -> None:
 
     The application and the capture daemon do this by themselves when a
     capture has changed; 'capture show' says whether the folder is up to
-    date. A capture.db with work from another computer that is not in the
+    date. They do it only for a session file that recorded or imported the
+    capture, or in which this command or Write now was used: a copy of the
+    session file does not write to the folder by itself. A capture.db with work from another computer that is not in the
     session yet is not replaced: import the folder first.
     """
     from posetrak.db import capture_db, capture_json, folder_writer
@@ -1003,7 +1007,8 @@ def capture_write_folder(obj: dict, capture: str, folder: Path | None) -> None:
     registry = None
     try:
         capture_id = _resolve(conn, "captures", capture)
-        own = folder_writer.folder_state(conn, capture_id).folder
+        state = folder_writer.folder_state(conn, capture_id)
+        own = state.folder
         folder = folder or own
         if folder is None:
             raise click.ClickException("The capture's videos are not in a capture folder; pass --folder.")
@@ -1013,6 +1018,11 @@ def capture_write_folder(obj: dict, capture: str, folder: Path | None) -> None:
             registry = _open_registry(obj)
         with folder_writer.only_writer(obj["session"]):
             if own is None or folder.resolve() == own.resolve():
+                if not folder_writer.in_charge(conn, capture_id):
+                    click.echo("This session keeps the folder up to date from now on" + (
+                        f"; {state.keeper} no longer writes there." if state.keeper else "."), err=True)
+                    capture_db.take_charge(conn, capture_id, folder)
+                    conn.commit()
                 path = folder_writer.write_folder(conn, capture_id, folder, registry)
             else:  # a copy somewhere else, which is not kept up to date
                 path = capture_db.write_capture_db(conn, capture_id, folder)

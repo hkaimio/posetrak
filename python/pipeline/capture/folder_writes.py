@@ -78,7 +78,8 @@ class FolderWrites:
     def _ask(self, capture_id: str, large: bool) -> None:
         self._waiting[capture_id] = large or self._waiting.get(capture_id, False)
         self._wake.set()
-        self._show(capture_id, FolderState("pending").view())
+        if large or self.states.get(capture_id, {}).get("state") != "unkept":
+            self._show(capture_id, FolderState("pending").view())
 
     def _show(self, capture_id: str, view: dict[str, Any]) -> None:
         old = self.states.get(capture_id, {})
@@ -102,7 +103,9 @@ class FolderWrites:
     async def _write(self, capture_id: str | None, large: bool) -> None:
         # A thread that waits for the program: not every event loop can start one itself.
         program = functools.partial(
-            subprocess.run, command(self._database, self._registry, capture_id=capture_id, large=large),
+            subprocess.run, command(
+                self._database, self._registry, capture_id=capture_id, large=large,
+                take=large and capture_id is not None),  # only a person asks for one large capture
             cwd=PACKAGE_ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
             errors="replace")
         problems = ""

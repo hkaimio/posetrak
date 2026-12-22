@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -24,17 +25,17 @@ from posetrak.db.capture_db import FILE_NAME, capture_db_id, open_capture_db
 from posetrak.db.db import open_session
 from posetrak.db.folder_writer import folder_state, write_changed
 
-from .test_capture_db import _own_hash_store, laptop, pc  # noqa: F401
+from .test_capture_db import Host, _own_hash_store, laptop, pc  # noqa: F401
 from .transfer_fixture import insert
 
 
 @pytest.fixture
 def written(laptop):  # noqa: F811
-    """The laptop's capture folder, up to date."""
+    """The laptop's capture folder, up to date and kept so by its session."""
     folder = laptop.path.parent / "capture-001"
     assert write_changed(laptop.path) == {}  # not a capture folder yet
     (folder / "manifest.json").write_text('{"cameras": {}}', encoding="utf-8")
-    assert write_changed(laptop.path)["capture"]["state"] == "current"
+    assert write_changed(laptop.path, capture_id="capture", take=True)["capture"]["state"] == "current"
     return folder
 
 
@@ -253,7 +254,8 @@ def test_a_capture_without_videos_is_found_by_its_noted_folder(laptop, tmp_path)
     laptop.sql("INSERT INTO captures (id, session_id, capture_number) VALUES ('take', 'session', 2)")
     (tmp_path / "capture-002").mkdir()
     conn = open_session(laptop.path)
-    folder_writer.note_folder(conn, "take", tmp_path / "capture-002")
+    assert capture_db.take_charge(conn, "take", tmp_path / "capture-002")
+    conn.commit()
     conn.close()
     assert write_changed(laptop.path)["take"]["state"] == "current"
     assert (tmp_path / "capture-002" / FILE_NAME).is_file()
@@ -269,3 +271,63 @@ def test_capture_show_tells_the_state(laptop, written):  # noqa: F811
     laptop.sql("UPDATE trials SET name = 'Ikkyo'")
     assert "Folder: changes not written yet" in show()
     assert json.loads(show("--json"))["folder"]["state"] == "pending"
+
+
+def _copy(host) -> Host:
+    """A copy of a session file, beside it."""
+    return Host(Path(shutil.copy(host.path, host.path.with_name("copy.db"))), empty=False)
+
+
+def test_a_copied_session_file_writes_nothing_by_itself(laptop, written):  # noqa: F811
+    copy, before = _copy(laptop), (written / FILE_NAME).read_bytes()
+    assert copy.sql("SELECT file_id FROM capture_folder_writes") == [(capture_db_id(written),)]
+    copy.sql("UPDATE trials SET name = 'Copy'")
+    state = write_changed(copy.path, large=True)["capture"]
+    assert (state["state"], state["keeper"]) == ("unkept", laptop.path.resolve().as_posix())
+    assert state["text"] == f"Folder is kept up to date by another session file: {state['keeper']}"
+    assert (written / FILE_NAME).read_bytes() == before
+
+    laptop.sql("UPDATE trials SET name = 'Ikkyo'")  # the original goes on
+    assert write_changed(laptop.path)["capture"]["state"] == "current" and _names(written) == ["Ikkyo"]
+    # Asked for in the copy, it still does not replace what the original has written since.
+    state = write_changed(copy.path, capture_id="capture", large=True, take=True)["capture"]
+    assert state["state"] == "failed" and "work that is not in this session" in state["reason"]
+    assert _names(written) == ["Ikkyo"]
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_a_person_can_have_a_copy_keep_the_folder(laptop, written, changed):  # noqa: F811
+    copy, before = _copy(laptop), capture_db_id(written)
+    if changed:
+        copy.sql("UPDATE trials SET name = 'Copy'")
+    result = CliRunner().invoke(main, ["--session", str(copy.path), "capture", "write-folder", "--capture", "1"])
+    assert result.exit_code == 0 and f"{laptop.path.resolve().as_posix()} no longer writes there" in result.output
+    assert _state(copy) == "current" and capture_db_id(written) != before
+    laptop.sql("UPDATE trials SET name = 'Laptop'")
+    assert "work that is not in this session" in write_changed(laptop.path, large=True)["capture"]["reason"]
+    assert _names(written) == ["Copy" if changed else "rigid"]
+
+
+@pytest.mark.parametrize("how", ["earlier version", "moved", "another computer"])
+def test_a_session_that_is_not_known_to_keep_the_folder_does_not(laptop, written, how):  # noqa: F811
+    host, keeper = laptop, ""
+    if how == "earlier version":
+        laptop.sql("DELETE FROM capture_folder_writes")
+    elif how == "moved":
+        host = Host(laptop.path.rename(laptop.path.with_name("moved.db")), empty=False)
+    else:
+        laptop.sql("UPDATE capture_folder_writes SET kept_on = 'studio'")
+        keeper = f"{laptop.path.resolve().as_posix()} on studio"
+    host.sql("UPDATE trials SET name = 'Ikkyo'")
+    state = write_changed(host.path, large=True)["capture"]
+    assert (state["state"], state["keeper"]) == ("unkept", keeper) and _names(written) == ["rigid"]
+    shown = CliRunner().invoke(main, ["--session", str(host.path), "capture", "show", "1"]).output
+    assert ("by another session file" if keeper else "Folder is not kept up to date by this session") in shown
+
+
+def test_a_file_of_an_unknown_session_is_not_replaced(laptop, written):  # noqa: F811
+    laptop.sql("DELETE FROM capture_folder_writes")
+    state = write_changed(laptop.path, capture_id="capture", take=True)["capture"]
+    assert state["state"] == "failed" and _names(written) == ["rigid"]
+    laptop.take(written)
+    assert write_changed(laptop.path)["capture"]["state"] == "current"

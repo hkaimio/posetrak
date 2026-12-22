@@ -1,20 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
 """The application keeps capture folders up to date and shows whether they are."""
+import shutil
 import time
 
 import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QProgressDialog
+from PySide6.QtWidgets import QMessageBox, QProgressDialog
 
 from app.ui import folder_writer as app_writer
 from app.ui.folder_writer import FolderRow
 from app.ui.main_window import MainWindow
-from posetrak.db.capture_db import FILE_NAME, capture_db_id
+from posetrak.db.capture_db import FILE_NAME, capture_db_id, take_charge
 from posetrak.db.db import create_registry, open_session
 from posetrak.db.file_lock import FileLock
-from posetrak.db.folder_writer import folder_state, recording_lock
+from posetrak.db.folder_writer import folder_state, recording_lock, write_changed
 from tests.db.test_capture_db import _own_hash_store, laptop  # noqa: F401
 
 
@@ -22,6 +23,10 @@ from tests.db.test_capture_db import _own_hash_store, laptop  # noqa: F401
 def folder(laptop):  # noqa: F811
     path = laptop.path.parent / "capture-001"
     (path / "manifest.json").write_text('{"cameras": {}}', encoding="utf-8")
+    conn = open_session(laptop.path)
+    assert take_charge(conn, "capture", path)
+    conn.commit()
+    conn.close()
     return path
 
 
@@ -39,7 +44,7 @@ def window(qapp, laptop, folder, tmp_path, monkeypatch):  # noqa: F811
 def _until(qapp, condition, seconds=30.0):
     end = time.monotonic() + seconds
     while not condition():
-        assert time.monotonic() < end, "waited too long"
+        assert time.monotonic() < end, [w.label.text() for w in qapp.allWidgets() if isinstance(w, FolderRow)]
         qapp.processEvents()
         time.sleep(0.01)
 
@@ -166,3 +171,44 @@ def test_a_capture_without_a_folder_shows_nothing_and_closes_at_once(qapp, lapto
     assert row.isHidden()
     monkeypatch.setattr(window._folders, "_start", lambda *a, **k: pytest.fail("nothing to write"))
     window.close()
+
+
+def test_a_copied_session_file_writes_only_when_a_person_decides_it(
+        qapp, laptop, folder, tmp_path, monkeypatch):  # noqa: F811
+    write_changed(laptop.path)
+    first = capture_db_id(folder)
+    copy = laptop.path.with_name("copy.db")
+    shutil.copy(laptop.path, copy)
+    monkeypatch.setattr(app_writer, "TICK_MS", 50)
+    monkeypatch.setattr(app_writer, "IDLE_S", 0.3)
+    monkeypatch.setattr(MainWindow, "_restore_tree_selection", lambda *a: None)
+    opened, asked, answer = [], [], [QMessageBox.StandardButton.No]
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+    monkeypatch.setattr(QMessageBox, "question", lambda parent, title, text: (asked.append(text), answer[0])[1])
+
+    def open_copy():
+        window = MainWindow(create_registry(tmp_path / f"registry{len(asked)}.db"))
+        assert window.open_session_file(copy)
+        row = _row(window)
+        _until(qapp, lambda: row.label.text().startswith("Folder is kept up to date by another session file: "))
+        return window, row
+
+    window, row = open_copy()
+    window.session_conn.execute("UPDATE trials SET name = 'Copy'")
+    window.session_conn.commit()
+    _until(qapp, lambda: window._folders._due_since is not None)
+    _until(qapp, lambda: window._folders._due_since is None and not window._folders.writing)
+    assert laptop.path.name in row.label.text() and row.write_button.text() == "Write now"
+    row.show_button.click()
+    assert opened == [folder.as_posix()] and not window._folders.writing
+    row.write_button.click()
+    assert "the other one no longer writes there" in asked[0] and not window._folders.writing
+    window.close()
+    assert capture_db_id(folder) == first and _state(laptop) == "current"
+
+    window, row = open_copy()
+    answer[0] = QMessageBox.StandardButton.Yes
+    row.write_button.click()
+    _until(qapp, lambda: row.label.text().startswith("Folder up to date"))
+    window.close()
+    assert capture_db_id(folder) != first and _state(laptop) == "failed"

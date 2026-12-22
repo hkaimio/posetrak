@@ -54,7 +54,7 @@ from posetrak.tracker.subjects import (
 
 @click.group("track")
 def track_group() -> None:
-    """List and export tracking runs."""
+    """Run the tracker; list, show, rename and export tracking runs."""
 
 
 # ---------------------------------------------------------------------------

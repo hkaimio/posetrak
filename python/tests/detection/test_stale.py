@@ -42,7 +42,7 @@ def seg_run(session):  # noqa: F811
 
 
 def detect(session, estimator=None):
-    """A mask-sourced run over frames 0-4 of camera A, as ``detect run --segmentation`` makes it."""
+    """A mask-sourced run over frames 0-4 of camera A, as ``detect run --seg-run`` makes it."""
     from app.pose.db_cache import create_detection_run, mark_run_complete
 
     source = MaskBoxSource(session, SEG, ["ann"], gate_margin_px=0)

@@ -70,12 +70,15 @@ class PlannedVideo:
     sha256: str
 
 
-def read_manifest(folder: Path, extra: list[tuple[str, Path]] = ()) -> tuple[list[FolderVideo], list[Path]]:
+def read_manifest(folder: Path, extra: list[tuple[str, Path]] = (), *,
+                  missing_ok: bool = False) -> tuple[list[FolderVideo], list[Path]]:
     """Read a capture folder's manifest and sidecars.
 
     Args:
         folder: The capture folder.
         extra: (camera label or id, path) of files the manifest does not list.
+        missing_ok: Leave out files of the manifest that do not exist, and take a folder without a
+            manifest as one that lists none.
 
     Returns:
         The videos, and the video files under *folder* that neither the manifest
@@ -87,8 +90,10 @@ def read_manifest(folder: Path, extra: list[tuple[str, Path]] = ()) -> tuple[lis
     """
     folder = Path(folder)
     try:
-        manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
-        cameras = manifest["cameras"]
+        if missing_ok and not (folder / MANIFEST).exists():
+            cameras = {}
+        else:
+            cameras = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))["cameras"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise FolderProblem(f"{folder / MANIFEST}: not a readable capture manifest ({exc})") from exc
     videos, problems = [], []
@@ -96,7 +101,8 @@ def read_manifest(folder: Path, extra: list[tuple[str, Path]] = ()) -> tuple[lis
         for name in entry.get("files", []):
             path = folder / label / name
             if not path.is_file():
-                problems.append(f"{label}: {path} is in the manifest but not in the folder")
+                if not missing_ok:
+                    problems.append(f"{label}: {path} is in the manifest but not in the folder")
                 continue
             videos.append(FolderVideo(label, path, entry.get("camera_instance_id"),
                                       entry.get("mode_id"), _sidecar(path)))

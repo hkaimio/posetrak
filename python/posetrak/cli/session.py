@@ -32,6 +32,7 @@ from posetrak.db.import_session_yaml import import_session_yaml
 from posetrak.db.import_sync_json import import_sync_json
 from posetrak.db.reassign_camera import Assignment, CameraReassignError, reassign_cameras
 from posetrak.db.trial_export import open_source_readonly
+from posetrak.db.video_hashes import verified_sha256
 
 from posetrak.cli._camera import resolve_camera_instance
 
@@ -663,12 +664,26 @@ def _pairs(values: tuple[str, ...], option: str) -> list[tuple[str, str]]:
 @click.option("--to-registry", is_flag=True,
               help="Also add the cameras, modes, lenses and plans of FOLDER/capture.json that the registry "
                    "lacks to the registry. Without it they are added to the session only.")
+@click.option("--use-folder", "use_folder", multiple=True, metavar="ID",
+              help="Take the folder's version of a listed difference, by the ID in the list; 'all' for every "
+                   "one. Repeatable.")
 @click.option("--dry-run", is_flag=True, help="Resolve and check everything; write nothing.")
 @click.pass_obj
 def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number: int | None,
                    label: str | None, add_videos: tuple[str, ...], modes: tuple[str, ...],
-                   to_registry: bool, dry_run: bool) -> None:
-    """Register a capture folder copied by the camera daemon.
+                   to_registry: bool, use_folder: tuple[str, ...], dry_run: bool) -> None:
+    """Bring a capture folder into the session, or what changed in it since.
+
+    FOLDER/capture.db holds everything about the capture: trials, persons,
+    props, calibrations, timings, detections, edits and tracking runs. What
+    changed only in the folder is taken, what changed only here stays, and
+    what changed in both stays as it is here and is listed with an ID;
+    --use-folder ID takes the folder's version instead. What was deleted here
+    does not come back, and nothing here is deleted. Results are only added.
+    A missing or damaged video is listed and stops nothing.
+
+    Then, and for a folder without a capture.db (or with one of a newer
+    Posetrak) instead, the rest of the folder is read:
 
     Reads FOLDER/manifest.json (camera label -> camera instance, mode, files)
     and each video's sidecar <file>.json. Cameras are found in the session,
@@ -698,7 +713,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
             --add-video ace2pro=ace2pro/VID_0001.mp4
     """
     from app.setup.db_context import DBContext
-    from posetrak.db import capture_json
+    from posetrak.db import capture_db, capture_json
     from posetrak.db.capture_control import merge_bookmarks
     from posetrak.db.capture_plans import copy_plan
     from posetrak.db.capture_folder import (
@@ -728,12 +743,34 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
             raise click.ClickException(str(exc)) from exc
         if to_registry and (doc is None or registry is None):
             raise click.ClickException("--to-registry needs FOLDER/capture.json and a registry.")
-        capture_id, existing, ids, expected, lenses = None, False, {}, {}, {}
+        capture_id, existing, ids, expected, lenses, merge = None, False, {}, {}, {}, None
+        if (folder / capture_db.FILE_NAME).is_file():
+            try:
+                merge = capture_db.import_capture_db(
+                    conn, folder, session_id, number=number if number is not None else folder_capture_number(folder),
+                    use_folder=use_folder, progress=lambda text: click.echo(text, err=True))
+                if label is not None:
+                    conn.execute("UPDATE captures SET label = ? WHERE id = ?", (label, merge.capture_id))
+                if doc is not None and doc["capture"]["id"] != merge.capture_id:
+                    raise click.ClickException(f"{folder}: {capture_db.FILE_NAME} and {capture_json.FILE_NAME} "
+                                               "are of different captures.")
+                _print_merge(merge)
+            except capture_db.CaptureDbUnusable as exc:
+                click.echo(f"WARNING: {exc}", err=True)
+            except (ValueError, sqlite3.Error) as exc:
+                raise click.ClickException(f"{folder} was not imported: {exc}") from exc
+        if merge is None and use_folder:
+            raise click.ClickException(f"--use-folder needs a readable {capture_db.FILE_NAME} in the folder.")
         try:
-            videos, unlisted = read_manifest(folder, _pairs(add_videos, "--add-video"))
+            videos, unlisted = read_manifest(folder, _pairs(add_videos, "--add-video"), missing_ok=merge is not None)
             for path in unlisted:
                 click.echo(f"WARNING: {path} is not in the manifest and is not registered; add it with "
                            f"--add-video CAMERA={path.relative_to(folder).as_posix()}", err=True)
+            if merge is not None:
+                capture_id, existing = merge.capture_id, True
+                if doc is None:  # nothing but capture.db says which file is which
+                    named = {folder / p for _, p in _pairs(add_videos, "--add-video")}
+                    videos = [v for v in videos if v.path in named]
             if doc is not None:
                 capture_id = doc["capture"]["id"]
                 row = conn.execute("SELECT session_id FROM captures WHERE id = ?", (capture_id,)).fetchone()
@@ -742,6 +779,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                                                f"({row[0]}) of this database.")
                 existing = row is not None
                 known = {r[0] for r in conn.execute("SELECT id FROM capture_videos")}
+                known |= merge.known_videos if merge else set()
                 entries = capture_json.video_ids(doc)
                 new = []
                 for v in videos:
@@ -795,10 +833,13 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
             capture_id, _ = register_videos(ctx, planned, label=label, capture_number=number,
                                             capture_id=capture_id, existing=existing, ids=ids)
             if doc is not None:
-                notes = doc["capture"].get("notes") or ""
-                # A name or comment given on this computer is kept; an empty one is filled.
-                conn.execute("UPDATE captures SET label = COALESCE(NULLIF(label, ''), ?), "
-                             "notes = COALESCE(NULLIF(notes, ''), ?) WHERE id = ?", (label, notes, capture_id))
+                if merge is None:
+                    notes = doc["capture"].get("notes") or ""
+                    # A name or comment given on this computer is kept; an empty one is filled.
+                    conn.execute("UPDATE captures SET label = COALESCE(NULLIF(label, ''), ?), "
+                                 "notes = COALESCE(NULLIF(notes, ''), ?) WHERE id = ?", (label, notes, capture_id))
+                else:  # only what was added to the folder after its capture.db was written
+                    doc = merge.newer_in(doc)
                 events = capture_json.add_events(conn, capture_id, doc)
                 plan = capture_json.add_plans(conn, capture_id, doc)
                 marks = merge_bookmarks(conn, capture_id, doc.get("bookmarks") or [])
@@ -807,6 +848,8 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                 if to_registry:
                     for p in doc.get("plans") or []:
                         copy_plan(p, registry)
+            calibrated = conn.execute("SELECT extrinsic_calibration_id FROM captures WHERE id = ?",
+                                      (capture_id,)).fetchone()[0]
             conn.commit()
             if to_registry:
                 registry.commit()
@@ -819,15 +862,72 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
             registry.close()
     click.echo(f"capture_id: {capture_id}")
     if doc is not None:
-        click.echo(f"{'Already in the session; ' if existing else ''}{len(planned)} videos, {events} camera "
+        click.echo(f"{'Already in the session; ' if existing and not (merge and merge.new) else ''}{len(planned)} videos, {events} camera "
                    f"events and {marks[0]} bookmarks added, {marks[1]} bookmarks updated from "
                    f"{capture_json.FILE_NAME}", err=True)
         click.echo(f"plan: {plan['name']} ({plan['id'][:12]})" if plan else "plan: none")
         for line in timing:
             click.echo(line)
+    if calibrated:
+        return
     click.echo("The capture has no camera calibration yet. If the cameras did not move since a calibration of "
                "the session, give it that one: posetrak --session DB extrinsics use CALIBRATION --capture "
                f"{capture_id} --cameras-not-moved", err=True)
+
+
+def _print_merge(merge) -> None:
+    """Print what a ``capture.db`` brought, the differences and the videos without a file."""
+    from posetrak.db.capture_db import ITEMS
+
+    for verb, counts in (("added", merge.added), ("updated", merge.updated)):
+        items = [f"{n} {table}" for table, n in counts.items() if table in ITEMS]
+        rest = sum(n for table, n in counts.items() if table not in ITEMS)
+        items += [f"{rest} other rows"] if rest else []
+        click.echo(f"capture.db: {', '.join(items) or 'nothing'} {verb}", err=True)
+    if merge.differences:
+        click.echo(f"{len(merge.differences)} differences:")
+        for d in merge.differences:
+            click.echo(f"  {d.text}" + (f" [--use-folder {d.key}]" if d.can_use_folder else ""))
+    for line in merge.missing_videos:
+        click.echo(f"WARNING: video {line}", err=True)
+    if merge.selected_timing:
+        click.echo(f"selected timing: {merge.selected_timing[:12]}")
+
+
+@capture_group.command("write-folder")
+@click.option("--capture", required=True, metavar="N", help="Capture number, id or unique id prefix")
+@click.option("--folder", default=None, type=click.Path(file_okay=False, path_type=Path),
+              help="The capture folder. Default: the one the capture's videos are in.")
+@click.pass_obj
+def capture_write_folder(obj: dict, capture: str, folder: Path | None) -> None:
+    """Write everything about a capture into its folder, to move it to another computer.
+
+    Writes FOLDER/capture.db with the capture's trials, persons, props,
+    calibrations, timings, detections, edits and tracking runs, and brings
+    FOLDER/capture.json and FOLDER/timing/ up to date. Runs that are still
+    running are left out. Read it on the other computer with 'capture import'.
+    """
+    from posetrak.db import capture_db, capture_json
+
+    conn = _open_session_required(obj)
+    registry = None
+    try:
+        capture_id = _resolve(conn, "captures", capture)
+        folder = folder or capture_db.capture_folder_of(conn, capture_id)
+        if folder is None:
+            raise click.ClickException("The capture's videos are not in a capture folder; pass --folder.")
+        if obj.get("registry") and Path(obj["registry"]).is_file():
+            registry = _open_registry(obj)
+        path = capture_db.write_capture_db(conn, capture_id, folder)
+        capture_json.copy_timing(conn, capture_id, folder)
+        capture_json.write(folder, capture_json.build(conn, capture_id, folder, registry))
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        raise click.ClickException(f"The capture folder was not written: {exc}") from exc
+    finally:
+        conn.close()
+        if registry is not None:
+            registry.close()
+    click.echo(f"Wrote {path} ({path.stat().st_size / 1e6:.1f} MB)")
 
 
 @capture_group.command("add-video")
@@ -861,6 +961,7 @@ def capture_add_video(
             first_frame,
             last_frame,
             fps,
+            verified_sha256(file_path) if Path(file_path).is_file() else None,
         )
     except ValueError as exc:  # an unresolved id, or an unsupported picture orientation
         raise click.ClickException(str(exc)) from exc

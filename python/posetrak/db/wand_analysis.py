@@ -438,6 +438,44 @@ def store_wand_candidate(session, capture_id, bundle, *, reuse=True, carried=Non
     return config_id
 
 
+def adopt_wand_analysis(session, config_id, folder):
+    """Bind an analysis copied in from a capture folder's database to the capture's rows here.
+
+    The manifest records the videos, modes and lenses of the computer that analysed them, which
+    may differ here in ways that do not touch the clock fit (:func:`_bindings`). Its ``carried``
+    record becomes that of :func:`store_wand_candidate`. The files are not read.
+
+    Args:
+        session: The session database; the caller commits.
+        config_id: ``sync_wand_analyses.sync_config_id``.
+        folder: The capture folder; the bundle is in its ``timing/<candidate id>``.
+
+    Raises:
+        ValueError: If the capture's videos, cameras or modes are not those of the analysis, or
+            the record is damaged. The caller must then undo what it wrote.
+    """
+    raw, qualification = session.execute(
+        "SELECT manifest_json,qualification_json FROM sync_wand_analyses WHERE sync_config_id=?",
+        (config_id,)).fetchone()
+    manifest = json.loads(raw)
+    manifest.pop("offline_admission", None)  # paths of the other computer
+    bundle = Path(folder) / "timing" / manifest["candidate_id"]
+    earlier = manifest.get("carried") or {}
+    try:
+        decoder = json.loads((bundle / "result.json").read_text(encoding="utf-8")).get("decoder")
+    except (OSError, ValueError):  # the bundle did not come along; select and requalify will say so
+        decoder = earlier.get("decoder")
+    manifest["bindings"] = _bindings(
+        session, manifest["capture_id"], manifest["sources"], verify_sources=False, strict_lens=False)
+    manifest["carried"] = dict(
+        earlier, bundle=f"timing/{bundle.name}", state=json.loads(qualification)["status"],
+        path=str(bundle), lens_notes=lens_differences(session, manifest["sources"]), decoder=decoder)
+    session.execute(
+        "UPDATE sync_wand_analyses SET manifest_json=?,manifest_sha256=? WHERE sync_config_id=?",
+        (json.dumps(manifest, sort_keys=True), fingerprint(manifest), config_id))
+    load_wand_analysis(session, config_id)
+
+
 def _require_file_view(session, video_id, transform_id):
     """Refuse timing whose pixels are not those of the file's upright picture."""
     path = session.execute(

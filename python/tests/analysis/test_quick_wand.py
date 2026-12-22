@@ -74,13 +74,13 @@ def test_a_file_without_a_sure_frame_list_is_read_whole(video, tmp_path):
     repeat_times(repeated, twice, [0, 1, 1, *range(3, FRAMES)])
     with pytest.raises((quick_wand.NotQuick, ValueError)):
         quick_wand.list_frames(twice, "v")
+
+
+def test_a_short_or_damaged_video_is_read_whole(video, tmp_path):
+    pytest.importorskip("sync_device.wand_quick")
     cut = tmp_path / "cut.mp4"
     cut.write_bytes(video.read_bytes()[:200])
     assert quick_wand.quick_problem(cut, {})
-
-
-def test_a_short_video_is_read_whole(video):
-    pytest.importorskip("sync_device.wand_quick")
     assert "1 s long" in quick_wand.quick_problem(video, {})
 
 

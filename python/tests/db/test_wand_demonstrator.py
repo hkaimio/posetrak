@@ -338,10 +338,10 @@ def test_select_by_capture_number_finds_the_stored_timing_and_its_bundle(tmp_pat
         key = store_wand_candidate(conn, "capture", bundle, carried=dict(path=str(bundle)))
     listed = _wand(db, "show", *options)
     assert "1 stored timing" in listed.output and "not_analyzed" not in listed.output
-    assert f"{key[:8]}  Wand sync 1: Ready (analysed on the capture computer)" in listed.output
+    assert f"{key[:8]}  Wand sync 1: Ready · 3 of 3 cameras (analysed on the capture computer)" in listed.output
     selected = _wand(db, "select", *options)
     assert selected.exit_code == 0, selected.output
-    assert "Ready, selected" in _wand(db, "show", *options).output
+    assert "Ready · 3 of 3 cameras, selected" in _wand(db, "show", *options).output
     record = json.loads(CliRunner().invoke(
         main, ["--json", "--session", str(db), "sync", "show", *map(str, options)]).output)
     assert (record["state"], record["outcome"], record["timings"][0]["selected"]) == ("stored", "ready", True)

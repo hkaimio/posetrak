@@ -302,7 +302,7 @@ CREATE TABLE IF NOT EXISTS capture_objects (
 -- registers files copied off the cameras. Other tables' shot_video_id columns reference
 -- capture_videos(id) (historical naming).
 CREATE TABLE IF NOT EXISTS capture_videos (
-    id                        TEXT PRIMARY KEY, -- UUID, calculated from shot_id and sha256 when the hash is known as the video is added (posetrak.db.db.video_id_for), else random; other tables refer to it as shot_video_id
+    id                        TEXT PRIMARY KEY, -- UUID, calculated from shot_id, the file's size and its first and last megabyte when the video is added (posetrak.db.db.video_id_for); random for a file that could not be read then, a second file of the same content in the capture, and videos of earlier versions; other tables refer to it as shot_video_id
     shot_id                   TEXT NOT NULL REFERENCES captures(id), -- the capture the video belongs to (historical column name)
     camera_instance_id        TEXT NOT NULL, -- references registry: camera_instances(id); the camera that recorded the video
     file_path                 TEXT NOT NULL, -- path of the file; relative paths are resolved against the registry's project_root, in the capture.db of a capture folder against that folder

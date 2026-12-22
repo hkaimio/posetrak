@@ -162,9 +162,10 @@ written: videos, camera events, bookmarks and timings.
 the videos, camera events, bookmarks and timings come from `capture.json`, and the import says to update
 Posetrak to get the trials and calibrations. Importing again after the update brings them.
 
-**Video ids.** The id of a video whose hash is known when it is added is calculated from the capture's id
-and the hash (`posetrak.db.db.video_id_for`), so the same file added on two computers is one video. A video
-added in the application before its hash is known has a random id; the import recognises its content and
+**Video ids.** The id of a video is calculated from the capture's id, the file's size and its first and last
+megabyte when it is added (`posetrak.db.db.video_id_for`), so the same file added on two computers is one
+video, also before its hash is known. The import compares the full hashes, and calculates one that is missing.
+A video with an id from an earlier version keeps it; the import recognises its content under another id and
 lists it instead of adding it twice.
 
 ## Import without capture.db

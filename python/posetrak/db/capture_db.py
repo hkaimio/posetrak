@@ -473,23 +473,31 @@ def import_capture_db(
     folder = Path(folder).resolve()
     with open_capture_db(folder) as source:
         # Reading the new videos can take minutes: before the transaction, which keeps other writers out.
-        intact = {}
+        intact, missing_hashes = {}, {}
         for video, stored, sha in source.execute("SELECT id, file_path, sha256 FROM capture_videos").fetchall():
-            known = session.execute("SELECT 1 FROM capture_videos WHERE id = ?", (video,)).fetchone()
+            known = session.execute("SELECT file_path, sha256 FROM capture_videos WHERE id = ?", (video,)).fetchone()
+            if known and bool(sha) != bool(known[1]):
+                # Added on both computers, and one has not hashed its file yet: do it now, to compare the two.
+                path = folder / stored if known[1] else Path(known[0])
+                progress(f"checking {path}")
+                with contextlib.suppress(OSError, ValueError):  # then the video is listed as different
+                    missing_hashes[video] = verified_sha256(path, sha or known[1])
             if sha and not known and (folder / stored).is_file():
                 progress(f"checking {folder / stored}")
                 intact[video] = verified_sha256(folder / stored, sha) == sha
         if not session.in_transaction:
             session.execute("BEGIN IMMEDIATE")
-        return _Import(session, source, folder, session_id, number, tuple(use_folder), progress, intact).run()
+        return _Import(session, source, folder, session_id, number, tuple(use_folder), progress, intact,
+                       missing_hashes).run()
 
 
 class _Import:
     """One import; the attributes are its working state."""
 
-    def __init__(self, session, source, folder, session_id, number, use_folder, progress, intact):
+    def __init__(self, session, source, folder, session_id, number, use_folder, progress, intact, missing_hashes):
         self.session, self.source, self.folder = session, source, folder
         self.intact = intact  # capture_videos.id -> whether the file has the recorded content
+        self.missing_hashes = missing_hashes  # capture_videos.id -> SHA-256 that one of the two sides lacks
         self.use_folder, self.progress = use_folder, progress
         self.session_id = session_id
         capture = self._rows(source, "captures")[0]
@@ -523,6 +531,8 @@ class _Import:
         self.import_number = latest + 1
 
     def run(self) -> Merge:
+        self.session.executemany("UPDATE capture_videos SET sha256 = ? WHERE id = ? AND sha256 IS NULL",
+                                 [(sha, video) for video, sha in self.missing_hashes.items()])
         self._shared()
         steps = {"capture_subjects": self._subjects, "seg_mask_revisions": self._masks}
         for table in table_order():
@@ -711,6 +721,8 @@ class _Import:
     def _item(self, table, key, row):
         """Apply the module's table to one row of the folder."""
         here = self._here(table, row)
+        if table == "capture_videos" and not row["sha256"]:
+            row = dict(row, sha256=self.missing_hashes.get(key))
         theirs = content_sha256(table, row)
         common = self.common.get((table, key), (0, None))[1]
         if here is None:

@@ -14,6 +14,7 @@ This module handles:
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.resources
 import json
 import logging
@@ -80,20 +81,34 @@ def generate_id() -> str:
     return str(uuid.uuid4())
 
 
-def video_id_for(capture_id: str, sha256: str) -> str:
+_VIDEO_END_BYTES = 1_000_000  # changing it changes the ids of files that are added again
+
+
+def video_id_for(capture_id: str, path: str | Path) -> str:
     """The ``capture_videos.id`` of a file in a capture.
 
     The same file added to the same capture on two computers gets the same id, so that nothing has
-    to be merged when the capture moves between them.
+    to be merged when the capture moves between them. Only the file's size and its first and last
+    megabyte are read, so the id is known at once also for a video of many gigabytes; whether two files
+    are really the same is told by ``capture_videos.sha256``.
 
     Args:
         capture_id: ``captures.id``.
-        sha256: SHA-256 of the file's content, hexadecimal.
+        path: The video file.
 
     Returns:
         A UUID calculated from the two.
+
+    Raises:
+        OSError: If the file cannot be read.
     """
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"posetrak:capture-video:{capture_id}:{sha256.lower()}"))
+    with open(path, "rb") as file:
+        size = file.seek(0, os.SEEK_END)
+        file.seek(0)
+        ends = hashlib.sha256(file.read(_VIDEO_END_BYTES))
+        file.seek(max(0, size - _VIDEO_END_BYTES))
+        ends.update(file.read(_VIDEO_END_BYTES))
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"posetrak:capture-video:{capture_id}:{size}:{ends.hexdigest()}"))
 
 
 # ---------------------------------------------------------------------------
@@ -4401,20 +4416,21 @@ def create_capture(
 create_shot = create_capture
 
 
-def new_video_id(session: sqlite3.Connection, capture_id: str, sha256: str | None) -> str:
+def new_video_id(session: sqlite3.Connection, capture_id: str, path: str | Path) -> str:
     """The ID for a video that is being added to a capture.
 
     Args:
         session: The session database.
         capture_id: ``captures.id``.
-        sha256: SHA-256 of the file, or None when it is not known.
+        path: The video file.
 
     Returns:
-        :func:`video_id_for`; a random ID without a hash, or for a second file of the same content.
+        :func:`video_id_for`; a random ID for a file that cannot be read, or a second one of the same content.
     """
-    if sha256 is None:
+    try:
+        video_id = video_id_for(capture_id, path)
+    except OSError:
         return generate_id()
-    video_id = video_id_for(capture_id, sha256)
     taken = session.execute("SELECT 1 FROM capture_videos WHERE id = ?", (video_id,)).fetchone()
     return generate_id() if taken else video_id
 
@@ -4454,8 +4470,7 @@ def add_capture_video(
     fps:
         Actual recorded frames per second.
     sha256:
-        SHA-256 of the file, stored with it; the video's ID is then :func:`video_id_for`. None
-        leaves the hash to be filled in later and gives a random ID.
+        SHA-256 of the file, stored with it. None leaves the hash to be filled in later.
 
     Returns
     -------
@@ -4465,7 +4480,7 @@ def add_capture_video(
     from posetrak.analysis.native_video import file_view
 
     file_view(file_path)  # refuses an unsupported orientation
-    video_id = new_video_id(session, capture_id, sha256)
+    video_id = new_video_id(session, capture_id, file_path)
     with session:
         session.execute(
             "INSERT INTO capture_videos "

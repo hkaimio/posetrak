@@ -371,13 +371,51 @@ def test_a_failed_write_keeps_the_old_file(laptop, folder, monkeypatch):
     assert sorted(p.name for p in folder.iterdir()) == ["camera0", FILE_NAME]
 
 
-def test_a_video_has_the_same_id_wherever_it_is_added(laptop, pc):
-    sha = hashlib.sha256(b"other").hexdigest()
-    conn = open_session(laptop.path)
-    vid = add_capture_video(conn, "capture", "camera0", "x.mp4", 0, 9, 10.0, sha)
-    assert vid == video_id_for("capture", sha.upper()) != video_id_for("another", sha)
-    assert add_capture_video(conn, "capture", "camera1", "same-content.mp4", 0, 9, 10.0, sha) != vid
-    conn.close()
+def _add(host, path, content=None, sha=None):
+    """Add a video to the capture; without a hash as the application does."""
+    if content is not None:
+        path.write_bytes(content)
+    conn = open_session(host.path)
+    try:
+        return add_capture_video(conn, "capture", "camera1", str(path), 0, 9, 10.0, sha)
+    finally:
+        conn.close()
+
+
+def test_a_video_has_the_same_id_wherever_it_is_added(laptop, pc, tmp_path):
+    laptop.write(folder := laptop.path.parent / "capture-001")
+    pc.take(folder)
+    film = b"a" * 1_500_000 + b"b" * 1_500_000
+    vid = _add(laptop, tmp_path / "x.mp4", film)
+    assert _add(pc, tmp_path / "y.mp4", film, hashlib.sha256(film).hexdigest()) == vid
+    assert vid == video_id_for("capture", tmp_path / "x.mp4") != video_id_for("another", tmp_path / "x.mp4")
+    assert _add(laptop, tmp_path / "y.mp4") != vid  # a second file of the same content
+    others = [film + b"b", b"c" + film[1:], film[:-1] + b"c", b"short"]
+    assert len({vid, *(_add(laptop, tmp_path / f"{n}.mp4", other) for n, other in enumerate(others))}) == 5
+    assert _add(laptop, tmp_path / "missing.mp4") != _add(laptop, tmp_path / "missing.mp4")
+
+
+@pytest.mark.parametrize("hashed", ["neither", "folder", "here"])
+def test_the_same_file_added_on_both_computers_is_one_video(laptop, folder, pc, hashed):
+    """Work on it is taken, also when a computer has not calculated the file's hash yet."""
+    pc.take(folder)
+    sha = hashlib.sha256(b"new film").hexdigest()
+    there = _add(laptop, folder / "new.mp4", b"new film", sha if hashed == "folder" else None)
+    assert _add(pc, pc.path.with_name("new.mp4"), b"new film", sha if hashed == "here" else None) == there
+    laptop.write(folder)
+    for _ in range(2):
+        assert pc.take(folder).differences == []
+    assert pc.sql("SELECT sha256 FROM capture_videos WHERE id = ?", there) == [(None if hashed == "neither" else sha,)]
+
+
+def test_files_that_differ_only_in_the_middle_are_told_apart_by_their_hash(laptop, folder, pc):
+    pc.take(folder)
+    ends = b"a" * 1_000_000
+    there = _add(laptop, folder / "new.mp4", ends + b"1" + ends, hashlib.sha256(ends + b"1" + ends).hexdigest())
+    assert _add(pc, pc.path.with_name("new.mp4"), ends + b"2" + ends) == there
+    laptop.write(folder)
+    [difference] = pc.take(folder).differences
+    assert difference.key == there and "sha256 differs" in difference.text
 
 
 def test_the_same_file_added_on_both_computers_under_two_ids_is_one_video(laptop, folder, pc):

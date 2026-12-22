@@ -51,7 +51,7 @@ from PySide6.QtWidgets import (
     QWizardPage,
 )
 
-from app.setup.video_probe import VideoProbeResult, mode_matches, probe_video
+from app.setup.video_probe import VideoProbeResult, default_mode, mode_matches, probe_video
 
 
 # ---------------------------------------------------------------------------
@@ -305,14 +305,8 @@ class _VideoRow(QWidget):
         self._mode_combo.setEnabled(True)
         self._mode_combo.blockSignals(False)
 
-        # Auto-select if exactly one mode or probe matches one
-        if len(modes) == 1:
-            self._mode_combo.setCurrentIndex(1)
-        elif probe:
-            for i, mode in enumerate(modes):
-                if self._mode_matches(probe, mode):
-                    self._mode_combo.setCurrentIndex(i + 1)
-                    break
+        if (mode := default_mode(probe, modes)) is not None:
+            self._mode_combo.setCurrentIndex(self._mode_combo.findData(mode["id"]))
 
     def _on_mode_changed(self) -> None:
         mode_id = self._mode_combo.currentData()
@@ -379,25 +373,10 @@ class _VideoRow(QWidget):
         """Select camera instance whose serial_number matches *serial*."""
         if self._db_context is None:
             return
-        for i in range(1, self._cam_combo.count()):
-            inst_id = self._cam_combo.itemData(i)
-            if inst_id is None:
-                continue
-            row = self._db_context._conn.execute(
-                "SELECT serial_number FROM camera_instances WHERE id = ?", (inst_id,)
-            ).fetchone()
-            if row and row["serial_number"] == serial:
-                self._cam_combo.setCurrentIndex(i)
-                self._serial_label.show()
-                return
-            if self._db_context._registry_conn:
-                row = self._db_context._registry_conn.execute(
-                    "SELECT serial_number FROM camera_instances WHERE id = ?", (inst_id,)
-                ).fetchone()
-                if row and row["serial_number"] == serial:
-                    self._cam_combo.setCurrentIndex(i)
-                    self._serial_label.show()
-                    return
+        index = self._cam_combo.findData(self._db_context.camera_with_serial(serial))
+        if index > 0:
+            self._cam_combo.setCurrentIndex(index)
+            self._serial_label.show()
 
     def _annotate_modes(self, probe: VideoProbeResult) -> None:
         """Re-annotate mode combo items with ✓ where probe matches."""

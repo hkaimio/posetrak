@@ -391,6 +391,16 @@ class DBContext:
         extra = [r for r in reg_rows if r["id"] not in session_ids]
         return sorted(session_rows + extra, key=lambda r: self.is_merged(r["id"]))
 
+    def camera_with_serial(self, serial: str) -> str | None:
+        """The ``camera_instances.id`` of the first camera with this serial number, in the session or registry."""
+        for row in self.list_camera_instances():
+            for conn in (self._conn, self._registry_conn):
+                if conn is not None and conn.execute(
+                        "SELECT 1 FROM camera_instances WHERE id = ? AND serial_number = ?",
+                        (row["id"], serial)).fetchone():
+                    return row["id"]
+        return None
+
     def list_camera_modes(self, model_id: str) -> list[sqlite3.Row]:
         """Return camera_modes for *model_id*, querying session DB first, then registry.
 

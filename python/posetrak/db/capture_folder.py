@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.setup.db_context import DBContext
-from app.setup.video_probe import VideoProbeResult, mode_matches, probe_video
+from app.setup.video_probe import VideoProbeResult, default_mode, mode_matches, probe_video
 from posetrak.db.db import current_id
 from posetrak.db.video_hashes import verified_sha256
 
@@ -170,7 +170,8 @@ def _instance(conns: list[sqlite3.Connection], camera: str, by_id: bool) -> tupl
 
 def plan_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Connection | None,
                 videos: list[FolderVideo], modes: dict[str, str] | None = None,
-                progress=lambda text: None, lenses: dict[Path, str] | None = None) -> list[PlannedVideo]:
+                progress=lambda text: None, lenses: dict[Path, str] | None = None,
+                taken: set[Path] | None = None) -> list[PlannedVideo]:
     """Resolve each video's camera, mode and lens, and check its file against its sidecar.
 
     A camera instance is looked up in the session, then in the registry. A mode
@@ -188,6 +189,7 @@ def plan_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Conn
         modes: camera label or instance id -> camera_modes.id, chosen by the caller.
         progress: Called with a line of text before each file is hashed.
         lenses: Video file -> intrinsics_calibrations.id it was recorded with (from capture.json).
+        taken: Files that may not be added again; None for every video of the session.
 
     Returns:
         One planned video per input video.
@@ -199,10 +201,12 @@ def plan_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Conn
     modes = modes or {}
     conns = [conn] + ([registry] if registry is not None else [])
     problems, resolved = [], []
-    taken = {Path(r[0]).resolve() for r in conn.execute("SELECT file_path FROM capture_videos")}
+    where = "session" if taken is None else "capture"
+    if taken is None:
+        taken = {Path(r[0]).resolve() for r in conn.execute("SELECT file_path FROM capture_videos")}
     for v in videos:
         if v.path.resolve() in taken:
-            problems.append(f"{v.camera}: {v.path} is already a video of this session")
+            problems.append(f"{v.camera}: {v.path} is already a video of this {where}")
             continue
         found = _instance(conns, v.instance_id or v.camera, v.instance_id is not None)
         if found is None:
@@ -248,6 +252,67 @@ def plan_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Conn
     if problems:
         raise FolderProblem("\n".join(problems))
     return planned
+
+
+def plan_chosen_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Connection | None,
+                       files: list[tuple[str | None, Path]], modes: dict[str, str] | None = None,
+                       capture_id: str | None = None, progress=lambda text: None) -> list[PlannedVideo]:
+    """Resolve and check video files a user picked, with the defaults of the New capture wizard.
+
+    A file without a camera gets the one whose serial number the file states. The camera mode is the one
+    *modes* names, else the wizard's proposal (:func:`~app.setup.video_probe.default_mode`); the lens is
+    the mode's default calibration. A file may be in several captures, but only once in each.
+
+    Args:
+        ctx: The session's wizard write gateway.
+        conn: The session database.
+        registry: The registry, or None.
+        files: (camera label or id, or None; absolute path) of each file.
+        modes: camera label or instance id -> camera_modes.id, chosen by the caller.
+        capture_id: The capture the files are added to; None for a new one.
+        progress: Called with a line of text before each file is hashed.
+
+    Returns:
+        One planned video per file, for :func:`register_videos`.
+
+    Raises:
+        FolderProblem: Listing everything that cannot be resolved; nothing is written.
+    """
+    conns = [conn] + ([registry] if registry is not None else [])
+    problems, videos, seen = [], [], set()
+    for camera, path in files:
+        if path.resolve() in seen:
+            problems.append(f"{path} is given twice")
+            continue
+        seen.add(path.resolve())
+        if not path.is_file():
+            problems.append(f"{path} not found")
+            continue
+        try:
+            probe = probe_video(path)
+        except ValueError as exc:  # an unsupported picture orientation
+            problems.append(f"{path}: {exc}")
+            continue
+        if probe.frame_count <= 0:
+            problems.append(f"{path} cannot be read as a video")
+            continue
+        if camera is None:
+            serial = probe.serial_number
+            camera = ctx.camera_with_serial(serial) if serial else None
+            if camera is None:
+                problems.append(f"{path}: " + (f"no camera has the serial number {serial} it states"
+                                              if serial else "it states no camera serial number")
+                                + f"; name its camera with --video CAMERA={path.name}")
+                continue
+        found = _instance(conns, camera, False)
+        model = ctx.get_camera_model_id(found[0]) if found else None
+        mode = default_mode(probe, ctx.list_camera_modes(model)) if model else None
+        videos.append(FolderVideo(camera, path, None, mode["id"] if mode else None, None))
+    if problems:
+        raise FolderProblem("\n".join(problems))
+    taken = {Path(r[0]).resolve() for r in conn.execute(
+        "SELECT file_path FROM capture_videos WHERE shot_id = ?", (capture_id,))}
+    return plan_videos(ctx, conn, registry, videos, modes, progress, taken=taken)
 
 
 def _unknown_camera(v: FolderVideo, conns: list[sqlite3.Connection]) -> str:

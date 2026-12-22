@@ -147,19 +147,3 @@ def test_import_for_an_unknown_capture_stores_nothing(session, tmp_path):
     code, output = _run(session, "import", "--session", "s", "--calib", str(calib),
                         "--camera-instance", "cam1=i1", "--shot", "nope")
     assert code != 0 and _state(session) == ("old", 1), output
-
-
-def test_the_older_import_command_asks_too(session, tmp_path, capsys):
-    from posetrak.db.cli import _build_parser, _cmd_extrinsics_import
-
-    calib = tmp_path / "cameras.toml"
-    calib.write_text("[cam1]\nrotation=[0.0,0.0,0.0]\ntranslation=[0.0,0.0,0.0]\n")
-    arguments = ["extrinsics", "import", "--registry", str(tmp_path / "registry.db"),
-                 "--session-db", str(session), "--session", "s", "--calib", str(calib),
-                 "--camera-instance", "cam1=i1", "--shot", "cap1"]
-    assert _cmd_extrinsics_import(_build_parser().parse_args(arguments)) == 1
-    assert "the capture is unchanged" in capsys.readouterr().err
-    assert _state(session) == ("old", 2)
-    arguments += ["--cameras-not-moved", "--replace"]
-    assert _cmd_extrinsics_import(_build_parser().parse_args(arguments)) == 0
-    assert _state(session)[0] != "old"

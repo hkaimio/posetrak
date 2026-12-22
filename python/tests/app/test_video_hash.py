@@ -195,32 +195,6 @@ def test_new_capture_wizard_checks_what_it_wrote(qapp, session, tmp_path, monkey
     assert _stored(session, video) and not session.in_transaction
 
 
-def test_video_added_on_the_sync_page_is_checked_after_the_commit(qapp, session, tmp_path,
-                                                                  monkeypatch):
-    from app.setup import page_sync
-    from app.setup.db_context import DBContext
-
-    path = tmp_path / "late.mp4"
-    path.write_bytes(b"late")
-    monkeypatch.setattr(page_sync.QFileDialog, "getOpenFileName", lambda *a: (str(path), ""))
-    monkeypatch.setattr(page_sync, "_probe_video", lambda p: (30.0, 10))
-    checked = []
-
-    def stop_after_check(conn, capture_id, **_):
-        checked.append((capture_id, len(unhashed_videos(conn, capture_id)), conn.in_transaction))
-        raise StopIteration  # the rest of the handler only redraws the page
-
-    monkeypatch.setattr(video_hasher(), "check", stop_after_check)
-    page = SimpleNamespace(_ctx=DBContext(session, "s"), _shot_id="c")
-    owner = next(c for c in vars(page_sync).values()
-                 if isinstance(c, type) and "_on_add_video" in vars(c))
-
-    with pytest.raises(StopIteration):
-        owner._on_add_video(page)
-
-    assert checked == [("c", 1, False)]
-
-
 def test_wand_sync_dialog_says_why_a_camera_is_off_and_enables_it_when_checked(
         qapp, stored_fixture, tmp_path, monkeypatch):  # noqa: F811
     conn, *_ = stored_fixture

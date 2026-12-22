@@ -575,7 +575,15 @@ class MainWindow(QMainWindow):
         panel.data_changed.connect(self.reload_tree)
         panel.navigate_segmentation.connect(self._show_segmentation_run)
         panel.navigate_trial.connect(self._tree.restore_selection)
+        panel.videos_changed.connect(lambda find_timing: self._remake_capture(capture_id, find_timing))
         self._swap_content(panel)
+
+    def _remake_capture(self, capture_id: str, find_timing: bool = False) -> None:
+        """Show a capture whose videos changed, and open the window that finds their timing if that is wanted."""
+        self._tree.reload()
+        self._show_capture(capture_id)
+        if find_timing:
+            self._content.widget(1).find_timing()
 
     def _show_trial(self, trial_id: str) -> None:
         from app.ui.content_panels import TrialPanel

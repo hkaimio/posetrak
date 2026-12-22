@@ -251,6 +251,14 @@ copy with the original's, and only then gives it its name; a file that is there 
 copy gets a sidecar and its place in `manifest.json`. With `--in-place` the file is used where it is, and does
 not come along when the folder is moved; a file inside another capture folder can only be copied. The file of a video the capture knows comes back under the same id.
 
+**In the application** the same is on the capture page: a line says how many cameras have no video, and "Find
+videos…" (or "Missing videos…" under Advanced) opens a window with every camera and its state. A file can be
+chosen for a camera, a camera skipped, and a folder or card searched; the matches that the table above calls "yes" are
+ticked, and nothing is added before the person presses Add. A card or drive that is connected while the window
+is open is offered for searching. A file on a card is always copied. A file that seems to be of another take or
+camera is added only after a question. "Add video…" of the manual timing window does the same for any camera of
+the session or the registry.
+
 ## Timing results
 
 When the daemon's wand ingestion stores a result in its session, the daemon copies the result's bundle

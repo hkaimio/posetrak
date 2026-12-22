@@ -349,6 +349,34 @@ def read(folder: Path) -> dict[str, Any] | None:
     return doc
 
 
+def holds_other_capture(session: sqlite3.Connection, capture_id: str, folder: Path) -> bool:
+    """Whether a folder is another capture's, so that nothing of this one may be put into it.
+
+    Folders are named by capture number, which another session with the same destination also uses.
+
+    Args:
+        session: The session database.
+        capture_id: ``captures.id``.
+        folder: The folder named after the capture; it need not exist.
+
+    Raises:
+        OSError: If the folder cannot be read.
+    """
+    folder = Path(folder)
+    try:
+        if (doc := read(folder)) is not None:
+            return doc["capture"]["id"] != capture_id
+    except ValueError:
+        pass  # as without one
+    if not folder.is_dir() or not any(folder.iterdir()):
+        return False
+    # A take that is recorded puts its capture.json there first. Captures from before that was so are not in
+    # capture_folder_writes, and their folder is trusted to be theirs.
+    recorded = session.execute("SELECT 1 FROM capture_folder_writes WHERE capture_id = ?", (capture_id,)).fetchone()
+    return recorded is not None and not any(Path(path).is_relative_to(folder) for path, in session.execute(
+        "SELECT file_path FROM capture_videos WHERE shot_id = ?", (capture_id,)))
+
+
 def video_ids(doc: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     """(camera label, file path relative to the camera's folder) -> the video's entry."""
     return {(label, v["file"]): v for label, entries in (doc.get("videos") or {}).items() for v in entries}

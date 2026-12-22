@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from posetrak.db.capture_json import holds_other_capture
 
 MANIFEST_NAME = "manifest.json"
 PART_SUFFIX = ".part"
@@ -63,6 +66,21 @@ def capture_dir(destination: Path, number: int | None) -> Path:
     return destination / (f"capture-{number:03d}" if number is not None else "capture")
 
 
+def highest_number(destination: Path) -> int:
+    """The highest number of a capture folder in *destination*, of any session; 0 if there is none.
+
+    Raises:
+        OSError: If the destination cannot be read. One that is only not made yet is empty.
+    """
+    try:
+        names = os.listdir(destination)
+    except FileNotFoundError:
+        if not Path(destination).parent.is_dir():  # a drive that is not there
+            raise
+        return 0
+    return max((int(m[1]) for m in map(re.compile(r"capture-(\d+)").fullmatch, names) if m), default=0)
+
+
 def record(root: Path, label: str, camera_instance_id: str, mode_id: str | None, files: list[str]) -> None:
     """Add the files expected from a camera to the manifest of the capture directory *root*."""
     manifest = load(root)
@@ -100,7 +118,7 @@ def find_incomplete(destination: Path, session: sqlite3.Connection, session_id: 
         row = session.execute(
             "SELECT id FROM captures WHERE session_id = ? AND capture_number = ?", (session_id, number)
         ).fetchone()
-        if row is None:
+        if row is None or holds_other_capture(session, row[0], root):
             continue
         capture_id = row[0]
         registered = {

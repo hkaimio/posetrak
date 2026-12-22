@@ -44,6 +44,20 @@ hardware sync signal. The same video also gives camera positions (see
   others again, and their clocks stay exactly as they were. After a stop or a failure the analysis goes on
   with the cameras that are missing, also on another computer. On the command line,
   `posetrak -s DB sync analyze --capture 40` times what is not timed yet, `--camera LABEL` only that camera.
+- **Quick timing:** with a static target (a beacon), the capture computer and `sync analyze` do not read whole
+  videos. They look for the beacon in a few single pictures and read three stretches of 6 seconds: the very start,
+  the very end, and one in the middle that checks the clock made from the other two. Where the beacon is hidden,
+  other stretches are tried, up to six. Every frame of the video still gets its time. The state says so: *Ready ·
+  quick · 3 of 5 cameras*. A video shorter than about 36 seconds is read whole, and so is every video of a moving
+  wand. In camera modes that have not been checked for jumping inside the video, the file is read once from start
+  to end, with the same result.
+- **When a quick timing is not enough:** the notes say *beacon not seen long enough for a quick timing* or name
+  another problem. Read that camera's whole video with
+  `posetrak -s DB sync analyze --capture 40 --whole --camera LABEL`, or all cameras with **Find again from wand…**
+  in the Timing step. A camera timed whole keeps that timing; a later quick analysis never replaces it. A whole
+  timing takes the place of a quick one that was selected by itself, never of one you selected.
+- **Time a camera again:** `sync analyze --again` reads the videos although they are timed, for example after an
+  update of the decoder; with `--camera LABEL` only that camera's.
 - **Cameras left out:** the capture computer times the cameras whose videos have arrived, and
   the state says how many: *Ready · 3 of 5 cameras*. The phone page and `posetrak sync show` name every
   camera that was left out and why: no video yet, its timing failed, its video is of another take, or it
@@ -84,7 +98,7 @@ be chosen as the wand target (the dialog's **Wand target** field, or `--target` 
 
 Because the target does not move, the analysis fits where its LEDs are in each camera once and
 keeps them there: a camera keeps its timing while a performer hides the marker, as long as the LEDs
-stay in view, and every frame of the recording is analysed, not only a few windows. If the target
+stay in view, and a whole analysis reads every frame of the recording, not only a few windows. If the target
 was moved during the recording, the frames around the move are left without timing; a target that
 never stays still gets no timing. This needs a sync-device version with static-target support;
 with an older one the analysis runs as for a moving wand.

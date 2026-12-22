@@ -65,6 +65,8 @@ def test_timing_step_words():
     assert wand.state == "✓ from wand"
     assert wand.facts == "wand seen 12 % · estimated 2 % · estimated, long gap 87 %"
     assert _labels(wand) == ["Details…", "Find again from wand…"]
+    quick = _state(replace(_WAND, cameras_timed=3, cameras=5, words="Ready · quick · 3 of 5 cameras")).timing
+    assert quick.state == "⚠ Ready · quick · 3 of 5 cameras"
     tiny = replace(_WAND, support=SupportShares(0.999, 0.001, 0.0))
     assert _state(tiny).timing.facts == "wand seen 100 % · estimated <1 %"
 

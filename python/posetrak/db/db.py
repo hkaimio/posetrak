@@ -39,7 +39,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 32
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 110
+SESSION_SCHEMA_VERSION: Final[int] = 111
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -1450,6 +1450,19 @@ def _migrate_session_v109_to_v110(conn: sqlite3.Connection) -> None:
     """
     conn.executescript((_DB_DIR / "migrations" / "064_capture_folder_writes.sql").read_text(encoding="utf-8"))
     _set_schema_version(conn, 110)
+    conn.commit()
+
+
+def _migrate_session_v110_to_v111(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 110 to 111.
+
+    v111 lets camera_timings hold quick timings. See 065_quick_camera_timings.sql.
+
+    Args:
+        conn: Open session connection at schema version 110.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "065_quick_camera_timings.sql").read_text(encoding="utf-8"))
+    _set_schema_version(conn, 111)
     conn.commit()
 
 
@@ -3799,6 +3812,9 @@ def open_session(
         actual = 109
     if actual == 109:
         _migrate_session_v109_to_v110(conn)
+        actual = 110
+    if actual == 110:
+        _migrate_session_v110_to_v111(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

@@ -316,12 +316,12 @@ class NativeWandMarkers:
 
 def analyze_reusable_wand_video(video, target, frames, markers, *, options=None,
                                 cancelled=lambda: False, progress=lambda event: None, observation_sink=None,
-                                first_pass_dir=None):
+                                first_pass_dir=None, clear_of=()):
     """Analyze one host-owned chapter; caller owns source authentication/publication.
 
     With ``first_pass_dir`` the first pass is reused from, or stored in, that
     directory. The caller must then have verified ``source_sha256`` against the
-    whole file.
+    whole file. ``clear_of`` lists (start, end) in file seconds not to fit the clock in.
     """
     decoder, models, contract = _decoder_api()
     if isinstance(markers, NativeWandMarkers) and (
@@ -338,7 +338,8 @@ def analyze_reusable_wand_video(video, target, frames, markers, *, options=None,
         return decoder.analyze_video(spec, wand, frames, markers,
             options=options, detector_fingerprint=markers.fingerprint,
             cancelled=cancelled, progress=progress, observation_sink=observation_sink,
-            native_ranges=video.get("refinement_native_ranges"), **first_pass)
+            native_ranges=video.get("refinement_native_ranges"),
+            **(dict(clear_of=clear_of) if clear_of else {}), **first_pass)
 
     if first_pass_dir is None:
         return analyze()

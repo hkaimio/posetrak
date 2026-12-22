@@ -35,7 +35,7 @@ from posetrak.db.wand_analysis import (
     wand_qualification,
 )
 from posetrak.sync.from_analysis import fingerprint
-from posetrak.sync.qualification_text import explain, state_word
+from posetrak.sync.qualification_text import explain, timing_words
 from posetrak.sync.wand_qualification import MIN_TIMED_CAMERAS
 
 #: Automatic attempts on one set of inputs; a retry by hand starts the count again.
@@ -48,7 +48,7 @@ STEPS = {
     "store": "storing the result",
     "complete": "storing the result",
 }
-#: The decoder reads each video twice: once to find the LEDs, once to read them.
+#: The decoder reads a whole video twice, once to find the LEDs, once to read them; its progress events say so.
 DECODE_PASSES = 2
 CANCEL_GRACE_S = 2.0
 #: Characters the longest path of an analysis may add below the root folder. Windows refuses a path
@@ -246,7 +246,7 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25, *, mi
             s = Path(r["file_path"]).stat()
             stats[str(Path(r["file_path"]))] = [s.st_size, s.st_mtime_ns, s.st_ino]
         request, sources = demo.capture_inputs(
-            capture_id, [v for _, v in usable], target, template.get("options", {})
+            capture_id, [v for _, v in usable], target, template.get("options", {}), quick=True
         )
         try:
             bindings = _bindings(conn, capture_id, sources)
@@ -277,9 +277,9 @@ def timing_view(record, paused=False):
         paused: Whether a take is recording, which holds queued and running analyses.
 
     Returns:
-        ``word`` (the state), ``count`` ("3 of 5 cameras", or None), ``percent`` and ``step`` of a
-        running analysis, ``reason`` (why there is no timing, or None), ``notes`` (what to know of a
-        stored one), ``cameras`` (``camera``, ``state`` and ``reason`` of each), ``can_retry``,
+        ``word`` (the state), ``count`` ("quick · 3 of 5 cameras", what follows it, or None),
+        ``percent`` and ``step`` of a running analysis, ``reason`` (why there is no timing, or None),
+        ``notes`` (what to know of a stored one), ``cameras`` (``camera``, ``state`` and ``reason`` of each), ``can_retry``,
         ``attention`` (someone should look at it), ``active`` (it goes on by itself), and
         ``capture_id`` and ``number``.
     """
@@ -311,7 +311,8 @@ def timing_view(record, paused=False):
         if timed < MIN_TIMED_CAMERAS:
             word = f"{timed} of {total} cameras timed"
         else:
-            word, count = state_word(record.get("outcome")), f"{timed} of {total} cameras"
+            quick = any(v.get("quick") for v in (summary.get("cameras") or {}).values())
+            word, count = timing_words(record.get("outcome"), levels, quick, total).split(" · ", 1)
         selected = summary.get("selected_sync_config_id")
         if summary.get("selection_error"):
             notes.append("Not selected: " + summary["selection_error"])
@@ -409,6 +410,7 @@ class Progress:
             videos: The ids of the videos it reads.
         """
         self._read = {v: (0, 0) for v in videos}  # video id -> (passes read, percent of the present one)
+        self._passes = dict.fromkeys(videos, DECODE_PASSES)
 
     def update(self, event):
         """Take in an event.
@@ -422,8 +424,9 @@ class Progress:
             stage = None  # of one camera, while others may still be read
         elif video in self._read:
             passes, before = self._read[video]
+            self._passes[video] = event.get("passes", self._passes[video])
             if stage == "finished":
-                passes, before = DECODE_PASSES, 0
+                passes, before = self._passes[video], 0
             elif event.get("percent") is not None:
                 if event["percent"] < before:  # the next pass has begun
                     passes += 1
@@ -431,8 +434,8 @@ class Progress:
             self._read[video] = (passes, before)
         if stage in STEPS:
             return STEPS[stage], None
-        done = sum(min(DECODE_PASSES, p + q / 100) for p, q in self._read.values())
-        return "reading the videos", int(100 * done / DECODE_PASSES / max(1, len(self._read)))
+        done = sum(min(1, (p + q / 100) / self._passes[v]) for v, (p, q) in self._read.items())
+        return "reading the videos", int(100 * done / max(1, len(self._read)))
 
 
 class WandIngestion:

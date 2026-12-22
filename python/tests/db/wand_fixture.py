@@ -212,6 +212,8 @@ def decoder(bundle, calls=None, fail=()):
         target.setdefault("provenance", "unspecified")
         result.update(target=target, target_sha256=fingerprint(target))
         model = dict(camera_model=camera_model(video["camera_model"]))
+        if request["options"].get("quick"):
+            model["quick"] = dict(stretches=[], jumped=True, reason=None)
         write(combine([replace(c, request=request, source=sources[c.video_id], result=result,
                                video=dict(c.video, **model), refit=dict(c.refit, **model))], capture_id), output)
 

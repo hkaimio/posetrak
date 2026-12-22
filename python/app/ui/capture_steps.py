@@ -124,7 +124,8 @@ def _timing_step(timing: TimingStatus) -> Step:
             ("wand seen", shares.observed), ("estimated", shares.predicted),
             ("estimated, long gap", shares.unqualified),
             ("wand code only, ±5–10 ms", shares.coarse)) if share > 0)
-    return Step("Timing", "✓ from wand" if every else f"⚠ {count}", facts,
+    mark = "✓" if every else "⚠"
+    return Step("Timing", f"{mark} {timing.words or ('from wand' if every else count)}", facts,
                 (details, again), tone="ok" if every else "warn")
 
 

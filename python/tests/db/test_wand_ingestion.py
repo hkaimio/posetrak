@@ -200,11 +200,12 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
         await job.wait()
         assert job.records["capture"]["state"] in ("not_analyzed", "stale")
         assert not calls
-        record = job.records["capture"]
-        assert record.get("waiting", False) == (case == "few")
+        view = job.view()["captures"]["capture"]["view"]
+        assert view["can_retry"] and view["attention"] and view["reason"]
+        assert view["word"] == ("Waiting for videos" if case == "few" else "Not timed")
         if case in ("few", "missing", "mode", "lens"):
-            assert record["reason"].startswith("1 of 3 cameras can be timed")
-            assert [bool(c["reason"]) for c in record["cameras"]] == [False, True, True]
+            assert view["reason"].startswith("1 of 3 cameras can be timed")
+            assert [bool(c["reason"]) for c in view["cameras"]] == [False, True, True]
         if case == "static":
             assert "has no readout" in job.records["capture"]["reason"]
         if case == "lens":
@@ -221,7 +222,7 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
         )
 
 
-def test_retry_bound_and_restart_do_not_reset_it(rig):
+def test_automatic_attempts_are_bounded_and_a_retry_by_hand_tries_again(rig):
     db, target, requested, bundle = rig
     calls = []
 
@@ -242,9 +243,13 @@ def test_retry_bound_and_restart_do_not_reset_it(rig):
             db, EventBus(), target=target, runner=fail, settling_s=0
         )
         job.start()
-        job.retry("capture")
+        job.enqueue("capture", requested)  # automatic: the bound outlives a restart
         await job.wait()
         assert len(calls) == 2
+        assert "failed 2 times: one camera failed" in job.records["capture"]["reason"]
+        job.retry("capture")
+        await job.wait()
+        assert len(calls) == 4
         await job.close()
 
     run(go())
@@ -554,6 +559,7 @@ def test_process_terminates_worker_that_ignores_cancellation(monkeypatch, tmp_pa
     instance.database = tmp_path / "session.db"
     instance.workers = 1
     instance.resource_cap = 1
+    instance._recording = False
     signal = threading.Event()
 
     class Child:
@@ -709,7 +715,38 @@ def test_the_cameras_that_arrived_are_bound_and_the_others_named(rig, present, t
         assert reasons[f"cam{total - 1}"] == "copying failed: no card"
 
 
-def test_a_camera_that_arrives_during_the_analysis_is_taken_along_afterwards(rig):
+def _record(**values):
+    cameras = [dict(camera_id=f"c{i}", camera=f"cam{i}", video=i < 3, reason=None if i < 3 else "copying failed")
+               for i in range(5)]
+    return dict(dict(capture_id="capture", number=7, requested={}, cameras=cameras), **values)
+
+
+def _stored(outcome, levels):
+    return _record(state="stored", outcome=outcome, config_id="new", summary=dict(
+        cameras={f"c{i}": dict(level=level) for i, level in enumerate(levels)}, qualification=dict(reasons=[])))
+
+
+@pytest.mark.parametrize("record,paused,line", [
+    (_record(state="queued"), False, "Queued"),
+    (_record(state="queued"), True, "Paused while recording"),
+    (_record(state="queued", interrupted=True), False, "Interrupted, continues by itself"),
+    (_record(state="running", percent=40), False, "Timing… · 3 of 5 cameras · 40 %"),
+    (_record(state="running", percent=40), True, "Paused while recording"),
+    (_stored("ready", ["fine", "fine", "coarse"]), False, "Ready · 3 of 5 cameras"),
+    (_stored("partial", ["fine", "fine", "none"]), False, "Ready, see notes · 2 of 5 cameras"),
+    (_stored("needs-attention", ["fine", "fine", "none"]), False, "Needs a look · 2 of 5 cameras"),
+    (_stored("needs-attention", ["fine", "none", "none"]), False, "1 of 5 cameras timed"),
+    (_record(state="not_analyzed", reason="no target"), False, "Not timed: no target"),
+    (_record(state="not_analyzed", reason="1 of 5", waiting=True), False, "Waiting for videos: 1 of 5"),
+])
+def test_the_state_is_shown_in_these_words(record, paused, line):
+    view = hook.timing_view(record, paused)
+    assert hook.view_line(view) == line
+    assert view["can_retry"] == (record["state"] == "not_analyzed")
+    assert [c["reason"] for c in view["cameras"]] == [None] * 3 + ["copying failed"] * 2
+
+
+def test_nothing_starts_while_a_take_is_recording_and_a_late_camera_is_taken_along(rig):
     db, target, requested, bundle = rig
 
     async def go():
@@ -726,11 +763,43 @@ def test_a_camera_that_arrives_during_the_analysis_is_taken_along_afterwards(rig
         with sqlite3.connect(db) as conn:
             conn.execute("PRAGMA foreign_keys=OFF")
             conn.execute("UPDATE capture_videos SET shot_id='elsewhere' WHERE id='v2'")
-        job = hook.WandIngestion(db, EventBus(), target=target, runner=worker, settling_s=0)
+        bus = EventBus()
+        job = hook.WandIngestion(db, bus, target=target, runner=worker, settling_s=0)
         job.start()
+        job.set_recording(True)
         job.enqueue("capture", requested)
+        await asyncio.sleep(0.3)
+        assert not calls and job.view()["captures"]["capture"]["view"]["word"] == "Paused while recording"
+        job.set_recording(False)
         await job.wait()
         assert calls[0] == 2 and calls[-1] == 3
         await job.close()
 
     run(go())
+
+
+def test_the_analysis_waits_while_paused_and_a_cancellation_ends_the_wait():
+    import threading
+
+    from posetrak.analysis.wand_capture import pausable
+
+    pause, cancel = threading.Event(), threading.Event()
+    check = pausable(cancel.is_set, pause)
+    assert check() is False
+    pause.set()
+    results = []
+    thread = threading.Thread(target=lambda: results.append(check()))
+    thread.start()
+    thread.join(0.3)
+    assert thread.is_alive()
+    cancel.set()
+    thread.join(5)
+    assert results == [True]
+
+
+def test_progress_counts_both_passes_of_every_video():
+    p = hook.Progress(["a", "b"])
+    assert p.update(dict(stage="decode", video_id="a", percent=80)) == ("reading the videos", 20)
+    assert p.update(dict(stage="decode", video_id="a", percent=20)) == ("reading the videos", 30)
+    assert p.update(dict(stage="finished", video_id="a")) == ("reading the videos", 50)
+    assert p.update(dict(stage="clock_validation")) == ("checking the clocks", None)

@@ -332,7 +332,7 @@ def test_select_by_capture_number_finds_the_stored_timing_and_its_bundle(tmp_pat
     options = ["--database", db, "--capture", 1]
     none = _wand("select", *options, "--allow-live")
     assert none.exit_code == 1 and "no stored timing" in none.output
-    assert "not_analyzed; No ingestion analysis recorded" in _wand("summary", *options).output
+    assert "Not timed: No ingestion analysis recorded" in _wand("summary", *options).output
 
     with service.connect(db, allow_live=True) as conn:
         key = store_wand_candidate(conn, "capture", bundle, carried=dict(path=str(bundle)))

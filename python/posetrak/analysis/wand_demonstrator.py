@@ -512,8 +512,14 @@ def analyze(
     progress=lambda e: None,
     input_guard=lambda session: None,
     first_pass_dir=None,
+    pause=None,
 ):
     """Authenticate, analyze, qualify and append once. Never changes selection.
+
+    *pause* is a multiprocessing event that holds the camera workers while it is set; the
+    caller's *cancelled* has to hold this process the same way
+    (:func:`~posetrak.analysis.wand_capture.pausable`). A clock validation that has begun
+    finishes, on one thread.
 
     Retained bundles avoid decoding. Existing output is a receipt, not a cache
     authority: every reuse revalidates the original artifacts and host bindings.
@@ -599,6 +605,7 @@ def analyze(
                     progress=progress,
                     first_pass_dir=first_pass_dir,
                     **(dict(frame_index_dir=indexes) if recordings else {}),
+                    **(dict(pause=pause) if pause is not None else {}),
                 )
                 _publish_indexes(recordings, request, sources, indexes, progress)
             times["native_analysis"] = time.monotonic() - stage
@@ -606,6 +613,8 @@ def analyze(
         if not (bundle / "clock-validation.json").exists():
             _decoder_required()
             progress(dict(stage="clock_validation"))
+            if cancelled():
+                raise InterruptedError("Wand admission cancelled")
             stage = time.monotonic()
             _validation(bundle, output / "validated", cancelled)
             times["clock_validation"] = time.monotonic() - stage

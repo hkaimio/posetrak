@@ -282,10 +282,11 @@ def summary(ctx, database, config_id, capture_id, state_root):
         raise ValueError("Choose either --config-id or --capture-id")
     with service.connect(database, readonly=True) as conn:
         if capture_id is not None:
-            from pipeline.capture.wand_ingestion import default_root, read_state, state_path
+            from pipeline.capture.wand_ingestion import (
+                default_root, read_state, state_path, timing_view, view_line,
+            )
             from posetrak.db.db import resolve_id_prefix
             from posetrak.db.wand_analysis import stored_timings
-            from posetrak.sync.qualification_text import state_word
 
             capture_id = resolve_id_prefix(conn, "captures", capture_id)
             stored = stored_timings(conn, capture_id)
@@ -303,8 +304,11 @@ def summary(ctx, database, config_id, capture_id, state_root):
             for timing in stored:
                 click.echo(_timing_line(timing))
             if analysed_here or not stored:
-                detail = state.get("reason") or (state_word(state["outcome"]) if state.get("outcome") else "")
-                click.echo(f"Ingestion analysis: {state['state']}" + (f"; {detail}" if detail else ""))
+                view = timing_view(state)
+                click.echo(f"Ingestion analysis: {view_line(view)}")
+                for camera in view["cameras"]:
+                    if camera["reason"] and view["reason"] is None:  # else the reason names them already
+                        click.echo(f"  {camera['camera']}: {camera['state']}, {camera['reason']}")
             return
         result = service.summary(conn, config_id)
     click.echo(

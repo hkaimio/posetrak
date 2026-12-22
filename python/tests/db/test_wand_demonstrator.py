@@ -73,7 +73,7 @@ def test_reuse_acknowledgements_and_stale_bindings(data, tmp_path, monkeypatch):
         assert selected_wand_config_id(conn, "capture") == key
 
 
-def test_scratch_guard_cli_and_no_implicit_database(data, tmp_path):
+def test_analyze_needs_a_database_and_writes_the_given_session(data, tmp_path):
     db, bundle, *_ = data
     runner = CliRunner()
     assert runner.invoke(main, ["wand", "analyze"]).exit_code == 2
@@ -92,10 +92,9 @@ def test_scratch_guard_cli_and_no_implicit_database(data, tmp_path):
             str(tmp_path / "out"),
         ],
     )
-    assert result.exit_code == 1 and "Refuse unmarked/live" in result.output
-    assert not (tmp_path / "out").exists()
-    with service.connect(tmp_path / "live.db", allow_live=True):
-        pass
+    assert result.exit_code == 0, result.output
+    with service.connect(tmp_path / "live.db", readonly=True) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM sync_wand_analyses").fetchone()[0] == 1
     with pytest.raises(ValueError):
         service.copy_session(db, db)
 
@@ -330,28 +329,28 @@ def test_select_by_capture_number_finds_the_stored_timing_and_its_bundle(tmp_pat
     seed(conn, c, q, r, a)
     conn.close()
     options = ["--database", db, "--capture", 1]
-    none = _wand("select", *options, "--allow-live")
+    none = _wand("select", *options)
     assert none.exit_code == 1 and "no stored timing" in none.output
     assert "Not timed: No ingestion analysis recorded" in _wand("summary", *options).output
 
-    with service.connect(db, allow_live=True) as conn:
+    with service.connect(db) as conn:
         key = store_wand_candidate(conn, "capture", bundle, carried=dict(path=str(bundle)))
     listed = _wand("summary", *options)
     assert "1 stored timing" in listed.output and "not_analyzed" not in listed.output
     assert f"{key[:8]}  Wand sync 1: Ready (analysed on the capture computer)" in listed.output
-    selected = _wand("select", *options, "--allow-live")
+    selected = _wand("select", *options)
     assert selected.exit_code == 0, selected.output
     assert "Ready, selected" in _wand("summary", *options).output
     record = json.loads(CliRunner().invoke(
         main, ["--json", "wand", "summary", *map(str, options)]).output)
     assert (record["state"], record["outcome"], record["timings"][0]["selected"]) == ("stored", "ready", True)
 
-    with service.connect(db, allow_live=True) as conn:
+    with service.connect(db) as conn:
         second = store_wand_candidate(conn, "capture", bundle, reuse=False)
-    several = _wand("select", *options, "--allow-live")
+    several = _wand("select", *options)
     assert several.exit_code == 1 and "--config-id" in several.output
     assert key[:8] in several.output and second[:8] in several.output
-    moved = _wand("select", *options, "--allow-live", "--config-id", second[:8])
+    moved = _wand("select", *options, "--config-id", second[:8])
     assert moved.exit_code == 1 and "give its folder with --bundle" in moved.output  # none was recorded for it
 
 

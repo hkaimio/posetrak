@@ -79,7 +79,7 @@ class _AnalysisJob(BackgroundJob):
     def run(self):
         request, sources = self._inputs
         # The user opened this session and asked for the write.
-        with wand_demonstrator.connect(self._session_path, allow_live=True) as conn:
+        with wand_demonstrator.connect(self._session_path) as conn:
             result = wand_demonstrator.analyze(
                 conn, self._capture_id, request=request, sources=sources,
                 output=self.output, workers=self._workers,

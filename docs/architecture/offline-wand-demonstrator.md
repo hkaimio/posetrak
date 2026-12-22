@@ -6,23 +6,12 @@ command lives in `python/posetrak/cli/wand.py`, alongside the other Click captur
 its reusable orchestration is `posetrak.analysis.wand_demonstrator`. It changes no reader or wire
 semantics and requires no GUI or capture-control hardware.
 
-## Work on a copy
+## The session it writes
 
-Every command requires an explicit `--database`; neither the global session option nor its
-environment variable supplies a writable default. Create a directory first, then:
-
-```sh
-posetrak wand scratch-copy --source /data/session.db --database /scratch/session.db
-```
-
-This uses SQLite's read-only backup API, including committed WAL content, without migrating or
-modifying the source. A `.wand-scratch.json` sidecar records the absolute destination and source
-and the initial copy hash. It is provenance, not a security boundary. The database must already
-have the current session schema; use official migrations on a copy when necessary. Existing
-files are refused. Analysis and selection refuse unmarked databases. `--allow-live` explicitly
-bypasses that protection for an operator who intentionally authorizes writes to an existing
-session; it neither changes admission rules nor supplies an implicit path. The recommended
-workflow always uses copies. Summary is read-only and needs no override.
+Analysis, selection, refinement and the readout commands write to the session they are given, as
+detection and tracking do. The session must already have the current schema; a command that opens
+sessions normally (`posetrak --session DB session list`) upgrades an older one, after copying it
+beside itself. Summary is read-only.
 
 ## Analyze
 

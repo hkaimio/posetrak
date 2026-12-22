@@ -576,7 +576,7 @@ def test_older_qualification_summary_is_read_and_never_rewritten(stored_fixture)
     assert conn.execute("SELECT qualification_json FROM sync_wand_analyses WHERE sync_config_id=?",
                         (config,)).fetchone()[0] == raw
 
-def test_trial_sync_commands_guard_writes_and_show_history(stored_fixture):
+def test_trial_sync_commands_write_and_show_history(stored_fixture):
     from click.testing import CliRunner
     from posetrak.cli.main import main
 
@@ -591,10 +591,7 @@ def test_trial_sync_commands_guard_writes_and_show_history(stored_fixture):
     result = runner.invoke(main, args + ["show", "trial"])
     assert result.exit_code == 0, result.output
     assert "No effective sync configuration" in result.output
-    result = runner.invoke(main, args + ["set", "trial", config])
-    assert result.exit_code != 0
-    assert "Refuse unmarked/live database" in result.output
-    result = runner.invoke(main, args + ["set", "trial", config, "--reason", "operator", "--allow-live"])
+    result = runner.invoke(main, args + ["set", "trial", config, "--reason", "operator"])
     assert result.exit_code == 0, result.output
     result = runner.invoke(main, args + ["show", "trial"])
     assert result.exit_code == 0 and config in result.output, result.output

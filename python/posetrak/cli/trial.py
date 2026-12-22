@@ -57,26 +57,25 @@ def trial_sync_group():
     """Inspect or explicitly change a trial's effective synchronization."""
 
 
-def _trial_sync_session(ctx, *, readonly=False, allow_live=False):
+def _trial_sync_session(ctx, *, readonly=False):
     from posetrak.analysis.wand_demonstrator import connect
 
     session_path = ctx.obj.get("session")
     if not session_path:
         fail("--session / POSETRAK_SESSION_DB is required for trial sync.")
-    return connect(Path(session_path), readonly=readonly, allow_live=allow_live)
+    return connect(Path(session_path), readonly=readonly)
 
 
 @trial_sync_group.command("set")
 @click.argument("trial")
 @click.argument("config")
 @click.option("--reason")
-@click.option("--allow-live", is_flag=True, help="Authorize writes to an unmarked session.")
 @click.pass_context
-def cmd_sync_set(ctx, trial, config, reason, allow_live):
+def cmd_sync_set(ctx, trial, config, reason):
     from posetrak.db.trial_sync import set_trial_effective_config
 
     try:
-        with _trial_sync_session(ctx, allow_live=allow_live) as conn:
+        with _trial_sync_session(ctx) as conn:
             trial = resolve_id_prefix(conn, "trials", trial)
             config = resolve_id_prefix(conn, "sync_configs", config)
             entry = set_trial_effective_config(conn, trial, config, reason)

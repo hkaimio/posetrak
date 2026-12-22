@@ -10,7 +10,6 @@ from PySide6.QtTest import QTest
 from app.setup import solutions_dialog
 from app.setup.solutions_dialog import SolutionsDialog
 from app.ui.content_panels import CapturePanel
-from posetrak.analysis.wand_demonstrator import scratch_marker
 from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.wand_analysis import (
     WandQualification,
@@ -34,7 +33,6 @@ def solutions(qapp, stored_fixture, tmp_path):  # noqa: F811
     conn.execute("INSERT INTO sync_configs(id,shot_id) VALUES ('anchors','capture')")
     conn.commit()
     path = tmp_path / "session.db"
-    assert not scratch_marker(path).exists()  # the open session itself is written
     dialog = SolutionsDialog(conn, path, "capture", _LABELS)
     yield dialog, conn, bundle, parent, child
     dialog.close()

@@ -303,7 +303,7 @@ def timing_view(record, paused=False):
             notes.append("Not selected: " + summary["selection_error"])
         elif selected and selected != record.get("config_id"):
             notes.append("An earlier timing of the capture stays selected. To use this one: posetrak wand select "
-                         f"--database DB --allow-live --capture {record.get('number') or record['capture_id']} "
+                         f"--database DB --capture {record.get('number') or record['capture_id']} "
                          f"--config-id {record.get('config_id')}")
     else:
         word, reason = "Waiting for videos" if record.get("waiting") else "Not timed", record.get("reason")
@@ -800,7 +800,7 @@ class WandIngestion:
                             "Finalized registration/target changed before publication"
                         )
 
-                with demo.connect(self.database, allow_live=True) as conn:
+                with demo.connect(self.database) as conn:
                     result = demo.analyze(
                         conn,
                         capture,

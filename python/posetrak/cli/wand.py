@@ -39,30 +39,10 @@ def guarded(function):
 
 @click.group("wand")
 def wand_group():
-    """Analyze and explicitly select observed-only wand timing on scratch sessions."""
-
-
-@wand_group.command("scratch-copy")
-@click.option(
-    "--source",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    required=True,
-)
-@click.option(
-    "--database", type=click.Path(dir_okay=False, path_type=Path), required=True
-)
-@guarded
-def scratch_copy(source, database):
-    """Read-only SQLite backup with an explicit scratch-provenance sidecar."""
-    click.echo(json.dumps(service.copy_session(source, database)))
+    """Analyze and explicitly select observed-only wand timing."""
 
 
 def database_options(function):
-    function = click.option(
-        "--allow-live",
-        is_flag=True,
-        help="Explicitly authorize writes to an unmarked existing session.",
-    )(function)
     return click.option(
         "--database",
         type=click.Path(exists=True, dir_okay=False, path_type=Path),
@@ -91,7 +71,6 @@ def database_options(function):
 def analyze(
     ctx,
     database,
-    allow_live,
     capture_id,
     output,
     bundle,
@@ -119,7 +98,7 @@ def analyze(
     request = service.read_request(request) if request else None
     sources = service.read_json(sources) if sources else None
     output = output or service.default_output(database)
-    with service.connect(database, allow_live=allow_live) as conn:
+    with service.connect(database) as conn:
         from posetrak.db.db import resolve_id_prefix
 
         capture_id = resolve_id_prefix(conn, "captures", capture_id)
@@ -209,7 +188,6 @@ def _timing_line(timing):
 @guarded
 def select(
     database,
-    allow_live,
     capture_id,
     config_id,
     bundle,
@@ -227,7 +205,7 @@ def select(
     from posetrak.db.wand_analysis import stored_timings
     from posetrak.sync.qualification_text import state_word
 
-    with service.connect(database, allow_live=allow_live) as conn:
+    with service.connect(database) as conn:
         capture_id = resolve_id_prefix(conn, "captures", capture_id)
         stored = {t.config_id: t for t in stored_timings(conn, capture_id)}
         if config_id is not None:
@@ -331,14 +309,14 @@ def summary(ctx, database, config_id, capture_id, state_root):
 @click.option("--resource-cap", type=click.IntRange(1, 24), default=24, show_default=True)
 @click.option("--set-effective", is_flag=True)
 @guarded
-def refine(database, allow_live, trial, capture_id, start, end, parent, request,
+def refine(database, trial, capture_id, start, end, parent, request,
            sources, output, workers, resource_cap, set_effective):
     """Store a trial-range wand refinement against the selected capture clock."""
     from posetrak.analysis.wand_refinement import refine as run_refinement
     from posetrak.db.db import resolve_id_prefix
 
     request_doc = service.read_request(request)
-    with service.connect(database, allow_live=allow_live) as conn:
+    with service.connect(database) as conn:
         parent_id = resolve_id_prefix(conn, "sync_configs", parent)
         if trial is not None:
             if any(v is not None for v in (capture_id, start, end)):
@@ -447,12 +425,12 @@ def readout_show(database, config_id):
 @click.option("--ms", "readout_ms", type=float, required=True, help="Effective readout in milliseconds.")
 @click.pass_context
 @guarded
-def readout_set(ctx, database, allow_live, mode_id, readout_ms):
+def readout_set(ctx, database, mode_id, readout_ms):
     """Enter a camera mode's readout by hand, such as a bench measurement."""
     from posetrak.db.db import resolve_id_prefix
     from posetrak.db.mode_readouts import USER
 
-    with service.connect(database, allow_live=allow_live) as conn:
+    with service.connect(database) as conn:
         mode_id = resolve_id_prefix(conn, "camera_modes", mode_id)
         click.echo(_store_readout(ctx, conn, mode_id, readout_ms, USER, None))
 
@@ -462,7 +440,7 @@ def readout_set(ctx, database, allow_live, mode_id, readout_ms):
 @click.option("--config-id", required=True, help="A wand analysis of a moving, lit wand.")
 @click.pass_context
 @guarded
-def readout_keep(ctx, database, allow_live, config_id):
+def readout_keep(ctx, database, config_id):
     """Keep the readouts a moving-wand analysis fitted, for each mode whose fit is confident.
 
     A mode's fit is kept when its cameras reached a fine clock, their fits lie inside the
@@ -472,7 +450,7 @@ def readout_keep(ctx, database, allow_live, config_id):
     from posetrak.db.db import resolve_id_prefix
     from posetrak.db.mode_readouts import WAND_ANALYSIS, fitted_readouts
 
-    with service.connect(database, allow_live=allow_live) as conn:
+    with service.connect(database) as conn:
         config_id = resolve_id_prefix(conn, "sync_configs", config_id)
         kept = 0
         for mode_id, (value, fits, reason) in fitted_readouts(conn, config_id).items():

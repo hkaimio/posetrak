@@ -22,7 +22,6 @@ from posetrak.analysis.native_video import (
 from posetrak.db.db import SESSION_SCHEMA_VERSION
 from posetrak.db.wand_analysis import (
     _bindings,
-    _hash,
     _transaction,
     read_wand_bundle,
     load_wand_analysis,
@@ -271,48 +270,24 @@ def write_json(path, value):
     )
 
 
-def scratch_marker(database):
-    return Path(str(Path(database).resolve()) + ".wand-scratch.json")
-
-
 def copy_session(source, database):
     """SQLite backup includes committed WAL content; never opens the source writable."""
     source, database = Path(source).resolve(), Path(database).resolve()
-    if not source.is_file() or database.exists() or scratch_marker(database).exists():
-        raise ValueError("Source must exist and scratch database/marker must be new")
+    if not source.is_file() or database.exists():
+        raise ValueError("Source must exist and the copy must be new")
     if not database.parent.is_dir():
         raise ValueError("Create the scratch parent directory explicitly")
     with sqlite3.connect(source.as_uri() + "?mode=ro", uri=True) as original:
         with sqlite3.connect(database) as destination:
             original.backup(destination)
-    write_json(
-        scratch_marker(database),
-        dict(
-            schema="posetrak.wand-scratch.v1",
-            database=str(database),
-            source=str(source),
-            initial_sha256=_hash(database),
-        ),
-    )
     return dict(database=str(database), source=str(source))
 
 
 @contextmanager
-def connect(database, *, allow_live=False, readonly=False):
+def connect(database, *, readonly=False):
     path = Path(database).resolve()
     if not path.is_file():
         raise ValueError("An explicit existing session database is required")
-    if not readonly and not allow_live:
-        marker = scratch_marker(path)
-        if not marker.is_file():
-            raise ValueError(
-                "Refuse unmarked/live database; use wand scratch-copy or explicitly --allow-live"
-            )
-        record = read_json(marker)
-        if record.get("schema") != "posetrak.wand-scratch.v1" or record.get(
-            "database"
-        ) != str(path):
-            raise ValueError("Scratch provenance marker does not match database")
     conn = sqlite3.connect(
         path.as_uri() + ("?mode=ro" if readonly else "?mode=rw"), uri=True
     )

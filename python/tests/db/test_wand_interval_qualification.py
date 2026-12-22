@@ -58,7 +58,7 @@ def test_missing_removal_evidence_remains_attention(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["epoch", "unstable", "coarse-only", "insufficient"])
-def test_unresolved_domain_is_not_partial_selectable(tmp_path, kind):
+def test_contradictory_domain_is_not_selectable_and_an_untimed_camera_is_left_out(tmp_path, kind):
     c, q, r, args = make_interval_bundle(tmp_path)
     proof = args["clock_validation"]["manifest"]
     if kind == "epoch":
@@ -100,6 +100,11 @@ def test_unresolved_domain_is_not_partial_selectable(tmp_path, kind):
         )
         proof["domains"]["v2"]["0"]["coarse_checks"] = []
     result = qualify_wand_candidate(c, q, r, **args)
+    if kind == "coarse-only":  # no evidence at all: the camera has no timing, and the two others agree
+        assert result["camera_levels"]["camera2"] == "none"
+        assert result["cameras"]["camera2"]["observed_frames"] == 0
+        assert result["status"] == "partial"
+        return
     assert result["status"] == "needs-attention" and not result["selectable"]
     if kind == "unstable":
         assert (

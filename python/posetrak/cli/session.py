@@ -647,6 +647,28 @@ def _pairs(values: tuple[str, ...], option: str) -> list[tuple[str, str]]:
     return out
 
 
+def _recording_cameras(conn: sqlite3.Connection, doc: dict | None) -> dict[str, str]:
+    """The cameras that were told to record a capture, as its ``capture.json`` says.
+
+    Args:
+        conn: The session, where the labels of cameras the document has no row of are looked up.
+        doc: The document; None when the folder has none.
+
+    Returns:
+        ``camera_instances.id`` in this session -> label.
+    """
+    from posetrak.db.db import current_id
+
+    labels = {c["id"]: c.get("label") for c in ((doc or {}).get("cameras") or {}).get("camera_instances", [])}
+    cameras = {}
+    for event in (doc or {}).get("events") or []:
+        if event.get("start_cmd_ts"):
+            camera_id = current_id(conn, "camera_instances", event["camera_instance_id"])
+            row = conn.execute("SELECT label FROM camera_instances WHERE id = ?", (camera_id,)).fetchone()
+            cameras[camera_id] = labels.get(event["camera_instance_id"]) or (row and row[0]) or camera_id
+    return cameras
+
+
 @capture_group.command("import")
 @click.argument("folder", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--session", "mocap_session_id", default=None, metavar="UUID",
@@ -690,7 +712,11 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
     else in the registry. A camera mode the manifest leaves out is the camera
     model's mode that matches the resolution and frame rate in the sidecar;
     the lens is the mode's default calibration. Every file is hashed and must
-    match its sidecar. Nothing is written unless every video resolves.
+    match its sidecar. Nothing is written unless every video that is there resolves.
+
+    A listed video that is not in FOLDER, and a camera that recorded the capture
+    without a video being copied, are named and left out; the rest is imported.
+    With capture.json, importing the folder again adds a video that has arrived since.
 
     When the daemon also wrote FOLDER/capture.json, the capture and its videos
     keep their ids, name, comments, camera events, plan (unless one was chosen
@@ -762,7 +788,8 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
         if merge is None and use_folder:
             raise click.ClickException(f"--use-folder needs a readable {capture_db.FILE_NAME} in the folder.")
         try:
-            videos, unlisted = read_manifest(folder, _pairs(add_videos, "--add-video"), missing_ok=merge is not None)
+            videos, unlisted, missing = read_manifest(folder, _pairs(add_videos, "--add-video"),
+                                                      manifest_optional=merge is not None)
             for path in unlisted:
                 click.echo(f"WARNING: {path} is not in the manifest and is not registered; add it with "
                            f"--add-video CAMERA={path.relative_to(folder).as_posix()}", err=True)
@@ -771,6 +798,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                 if doc is None:  # nothing but capture.db says which file is which
                     named = {folder / p for _, p in _pairs(add_videos, "--add-video")}
                     videos = [v for v in videos if v.path in named]
+                    missing = []  # the import of capture.db has listed them
             if doc is not None:
                 capture_id = doc["capture"]["id"]
                 row = conn.execute("SELECT session_id FROM captures WHERE id = ?", (capture_id,)).fetchone()
@@ -792,11 +820,16 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                         lenses[v.path] = entry.get("intrinsics_calibration_id")
                     new.append(v)
                 videos = new
+                missing = [m for m in missing
+                           if entries.get((m.camera, m.file), {}).get("id") not in known]
                 if registry is not None:
                     for line in snapshot_warnings(registry, doc.get("cameras") or {}):
                         click.echo(f"WARNING: {line}", err=True)
                 for line in capture_json.add_snapshot_cameras(conn, registry, doc, to_registry=to_registry):
                     click.echo(f"Added from {capture_json.FILE_NAME}: {line}", err=True)
+            if missing and doc is None and not videos:
+                raise FolderProblem("\n".join(f"{m.camera}: {m.path} is in the manifest but not in the folder"
+                                              for m in missing))
             planned = plan_videos(ctx, conn, registry, videos, dict(_pairs(modes, "--mode")),
                                   progress=lambda text: click.echo(text, err=True), lenses=lenses)
             differ = [f"{p.camera_label}: {p.path} has SHA-256 {p.sha256}, {capture_json.FILE_NAME} says "
@@ -805,6 +838,18 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                 raise FolderProblem("\n".join(differ))
         except (FolderProblem, RegistryItemsError) as exc:
             raise click.ClickException(f"{folder} was not registered:\n{exc}") from exc
+        without = {m.camera for m in missing}
+        again = ("copy it there and import the folder again" if doc is not None
+                 else "add it later with: posetrak capture add-video")
+        for m in missing:
+            click.echo(f"WARNING: {m.camera}: {m.path} is missing and is left out; {again}", err=True)
+        with_video = {p.instance_id for p in planned} | {r[0] for r in conn.execute(
+            "SELECT camera_instance_id FROM capture_videos WHERE shot_id = ?", (capture_id,))}
+        for camera_id, name in _recording_cameras(conn, doc).items():
+            if camera_id not in with_video | {m.instance_id for m in missing}:
+                without.add(name)
+                click.echo(f"WARNING: {name} recorded the capture, but no video of it was copied; add one with "
+                           f"--add-video {name}=PATH", err=True)
         if not existing:
             if number is None:
                 number = folder_capture_number(folder)
@@ -861,6 +906,9 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
         if registry is not None:
             registry.close()
     click.echo(f"capture_id: {capture_id}")
+    if without:
+        click.echo(f"videos of {len(with_video)} of {len(with_video) + len(without)} cameras; "
+                   f"missing: {', '.join(sorted(without))}")
     if doc is not None:
         click.echo(f"{'Already in the session; ' if existing and not (merge and merge.new) else ''}{len(planned)} videos, {events} camera "
                    f"events and {marks[0]} bookmarks added, {marks[1]} bookmarks updated from "

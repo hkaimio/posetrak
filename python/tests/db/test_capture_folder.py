@@ -73,7 +73,7 @@ def session(tmp_path):
 
 def _plan(session, folder, extra=(), modes=None):
     conn, _ = session
-    videos, unlisted = read_manifest(folder, extra)
+    videos, unlisted, _ = read_manifest(folder, extra)
     return plan_videos(DBContext(conn, "s"), conn, None, videos, modes), unlisted
 
 

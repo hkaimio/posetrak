@@ -51,15 +51,22 @@ a digest of the decoder package's code), covered by the bundle's artifact hashes
 
 ## Finalization boundary and release restrictions
 
-`CaptureOffloader._run` calls the hook after all requested camera tasks have copied and registered
-their files. Every requested camera must have successful registration with `verify_status='ok'`;
-assumed/unknown/mismatched/unreadable modes do not qualify as finalized here. A failed or missing
-camera records a non-fatal refusal. At least three requested cameras are required, with exactly one
-registered chapter per camera and complete collection provenance, source SHA-256, mode and intrinsics.
+`CaptureOffloader._run` calls the hook when a copy has ended, with every camera that recorded the capture
+(its start events, its manifest and the cameras of the copy) and why the video of some did not arrive.
+The cameras that can be analysed are analysed, from two up. A camera can be when it has exactly one
+registered video with `verify_status='ok'`, collection provenance, source SHA-256, the mode it was armed
+with and a lens, and for a static target a stored readout of its mode. Every other camera is listed in
+the record's `cameras` with its reason (copying failed, copy by hand, no lens and the commands that give
+it one) and is left out. The list is not part of the input identity.
 
-Heterogeneous camera-model or mode IDs are an explicit ingestion release refusal. The released real
-example is three HERO13 cameras in Linear 4K/120 mode. This does not establish other camera families,
-mixed frame rates or multi-chapter support. Offline tools remain available for separate experiments.
+Each camera has its own model, mode, readout and lens; they need not be the same. Measured results exist
+for HERO13 cameras in Linear 4K/120 mode only, so this does not establish the accuracy of other camera
+families or of mixed frame rates. A take in several files per camera is not supported.
+
+A camera whose video arrives while its capture is analysed starts another analysis afterwards. A stored
+analysis is bound to the videos it was made from, so it stays valid when another camera's video is added.
+A selected timing is not replaced by a later one with more cameras; the state says so and names the
+command that selects it.
 
 Preparation reads the explicit session through its own read-only connection off the event loop.
 It authenticates the copied bytes and checks file identity/size/mtime across a settling interval;
@@ -70,7 +77,7 @@ present state ([file verification](../roadmap/features/video-ingest-index/design
 After analysis the hook rechecks the complete registration, modes, intrinsics, source identities and
 target request. An additional caller input guard checks them inside the final import transaction to
 close the registration-change/publication race. A changed input becomes `stale`, without publication
-or selection. A camera without a lens calibration is refused with the two commands that give it one:
+or selection. A camera without a lens calibration is left out, with the two commands that give it one:
 `posetrak capture set-intrinsics` for this capture, `posetrak calib default` for coming ones. The hook never repairs metadata or modifies media to make it pass.
 
 ## Scheduling, cancellation, retry and restart
@@ -94,10 +101,14 @@ handle and requests cooperative cancellation. The OS releases its lease if it ex
 Normal cancellation follows the existing bounded sibling-cleanup and numeric-validation mechanisms.
 
 There are at most **two analysis attempts per unchanged input identity**, including attempts interrupted
-by restart. Worker failure gets one immediate retry; there is no infinite retry loop or timer. Missing
+by a killed daemon; a daemon that is stopped uses up none. Worker failure gets one immediate retry; there is no infinite retry loop or timer. Missing
 inputs/decoder, stale input and explicit cancellation are not automatically retried. New verified inputs
-produce a new identity. Explicit retry revalidates but does not reset an exhausted unchanged identity.
+produce a new identity. A retry asked for by a person starts the count again: it always tries.
 A source mode change requires corrected/re-finalized registration, not an acknowledgement override.
+
+**Recording comes first.** From START to the end of STOP no analysis starts, and a running one pauses: its
+camera workers stop between frames, hold their memory and go on from there. A clock validation that has
+begun finishes, on one thread. The import of a finished result waits too.
 
 On restart, queued/running jobs are recovered within that bound. Leftover child artifacts or scratch
 rows are never a parent commit receipt and are not promoted. A valid row already committed in the
@@ -127,6 +138,24 @@ are `queued`, `running`, `stored` (plus qualification outcome), `not_analyzed` (
 and `stale`. A stored result can be `partial` or `needs-attention`; those are stored unselected.
 The operational record includes attempts, progress, timing and the immutable configuration ID/summary.
 
+Each record comes with a `view`: the state in the words an operator reads. `timing_view` builds it for the
+phone page and `posetrak wand summary`, so that both say the same.
+
+| Words | State |
+|---|---|
+| Waiting for videos | fewer than two cameras' videos are here |
+| Queued | waits for its turn |
+| Timing… · 3 of 5 cameras · 40 % | runs; the percentage covers reading the videos of all cameras |
+| Paused while recording | continues after STOP |
+| Interrupted, continues by itself | the daemon was stopped or killed during the analysis |
+| Ready · 3 of 5 cameras; Ready, see notes; Needs a look | stored, with its qualification |
+| 1 of 5 cameras timed | stored, but a timing needs two |
+| Not timed: *reason* | not analysed or failed, with the command or action that fixes it |
+
+The phone page shows the last capture's timing between takes; tapping it lists every camera with its state
+and reason. Earlier captures that someone should look at are one line. Nothing about timing is shown while
+a take is recording, and no timing state blocks arming.
+
 Read it without a GUI:
 
 ```sh
@@ -143,12 +172,16 @@ not simply `stored`. With `--json` the timings are under `timings`. Stored statu
 job; after external input changes, re-finalize/retry to update that status. The config-ID form revalidates
 stored host bindings. Neither form selects; `posetrak wand select` does.
 
-Existing authenticated, lease-holder command routing also exposes:
+Two requests act on an analysis:
 
 ```text
 POST /api/wand/CAPTURE/cancel
 POST /api/wand/CAPTURE/retry
 ```
+
+Cancelling needs the control lease. A retry needs only the access token: it sends nothing to a camera,
+waits while a take is recording and does the same however often it is asked for, so a second phone cannot
+contradict the first with it. The phone page has a **Retry** button for it.
 
 Missing output storage records a non-fatal
 operational failure; it must be repaired before restartable analysis can proceed.
@@ -168,7 +201,7 @@ configuration ID explicitly.
 
 Before an extrinsics consumer, define its supported stop/frame query contract, how it uses or refuses
 unsupported intervals, target/body geometry ownership and calibration provenance, and explicit binding
-of its job to the chosen synchronization config. Physical timing accuracy, mixed-camera support,
+of its job to the chosen synchronization config. Physical timing accuracy, measured mixed-camera results,
 multi-chapter support, pair queries and frame-aligned gap support remain separate work.
 
 The parent allows two seconds for cooperative cancellation, then terminates a worker

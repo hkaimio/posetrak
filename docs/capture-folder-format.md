@@ -162,7 +162,11 @@ also:
   has it as a calibration of the video's mode (the snapshot brings it), else the mode's default lens;
 - stores each bundle of `timing` after the videos, in the same transaction (see below).
 
-Importing the same folder again adds only what is new. Without `capture.json` import works from the
+A video that `manifest.json` lists but the folder lacks is named and left out, and so is a camera that
+`capture.json` says recorded the capture but of which no video was copied; the result says "videos of 3 of
+4 cameras". A file that is there but differs from its sidecar still refuses the folder.
+
+Importing the same folder again adds only what is new, such as a video that has arrived since. Without `capture.json` import works from the
 manifest alone and a camera unknown to the session and the registry is refused.
 
 ## Timing results

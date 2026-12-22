@@ -140,9 +140,7 @@ def test_a_partial_result_is_stored_unselected_and_idempotent(rig, tmp_path):
         "missing",
         "growing",
         "mode",
-        "heterogeneous",
         "few",
-        "partial",
         "static",
         "lens",
     ],
@@ -159,30 +157,21 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
         monkeypatch.setattr(hook.demo, "_decoder_required", absent)
     if case == "lens":
         with sqlite3.connect(db) as conn:
-            conn.execute("UPDATE capture_videos SET intrinsics_calibration_id=NULL WHERE id='v1'")
-    if case == "few":
-        requested = dict(list(requested.items())[:2])
+            conn.execute("UPDATE capture_videos SET intrinsics_calibration_id=NULL WHERE id!='v0'")
+    if case == "few":  # the other two are on their way
+        with sqlite3.connect(db) as conn:
+            conn.execute("DELETE FROM capture_videos WHERE id!='v0'")
     if case == "static":  # a static target, and the mode has no readout
         document = json.loads(target.read_text())
         document["target"]["static"] = True
         target.write_text(json.dumps(document))
-    if case in ("missing", "mode", "heterogeneous"):
+    if case in ("missing", "mode"):
         with sqlite3.connect(db) as conn:
             if case == "missing":
-                Path(
-                    conn.execute(
-                        "SELECT file_path FROM capture_videos LIMIT 1"
-                    ).fetchone()[0]
-                ).unlink()
+                for path, in conn.execute("SELECT file_path FROM capture_videos WHERE id!='v0'"):
+                    Path(path).unlink()
             if case == "mode":
-                conn.execute("UPDATE capture_videos SET verify_status='mode_mismatch'")
-            if case == "heterogeneous":
-                conn.execute(
-                    "INSERT INTO camera_models(id,manufacturer,model_name) VALUES ('other','different','camera')"
-                )
-                conn.execute(
-                    "UPDATE camera_instances SET camera_model_id='other' WHERE id='camera2'"
-                )
+                conn.execute("UPDATE capture_videos SET verify_status='mode_mismatch' WHERE id!='v0'")
     if case == "growing":
 
         def grow(seconds):
@@ -207,17 +196,21 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
             db, EventBus(), target=target, runner=worker, settling_s=0
         )
         job.start()
-        job.enqueue("capture", requested, finalized=case != "partial")
+        job.enqueue("capture", requested)
         await job.wait()
         assert job.records["capture"]["state"] in ("not_analyzed", "stale")
         assert not calls
-        if case == "heterogeneous":
-            assert "Heterogeneous" in job.records["capture"]["reason"]
+        view = job.view()["captures"]["capture"]["view"]
+        assert view["can_retry"] and view["attention"] and view["reason"]
+        assert view["word"] == ("Waiting for videos" if case == "few" else "Not timed")
+        if case in ("few", "missing", "mode", "lens"):
+            assert view["reason"].startswith("1 of 3 cameras can be timed")
+            assert [bool(c["reason"]) for c in view["cameras"]] == [False, True, True]
         if case == "static":
             assert "has no readout" in job.records["capture"]["reason"]
         if case == "lens":
             reason = job.records["capture"]["reason"]
-            assert "No lens calibration for camera1:" in reason
+            assert "camera1, camera2: no lens calibration" in reason
             assert "capture set-intrinsics 1 CAMERA CALIBRATION" in reason
             assert "calib default CALIBRATION" in reason
         await job.close()
@@ -229,7 +222,7 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
         )
 
 
-def test_retry_bound_and_restart_do_not_reset_it(rig):
+def test_automatic_attempts_are_bounded_and_a_retry_by_hand_tries_again(rig):
     db, target, requested, bundle = rig
     calls = []
 
@@ -250,9 +243,13 @@ def test_retry_bound_and_restart_do_not_reset_it(rig):
             db, EventBus(), target=target, runner=fail, settling_s=0
         )
         job.start()
-        job.retry("capture")
+        job.enqueue("capture", requested)  # automatic: the bound outlives a restart
         await job.wait()
         assert len(calls) == 2
+        assert "failed 2 times: one camera failed" in job.records["capture"]["reason"]
+        job.retry("capture")
+        await job.wait()
+        assert len(calls) == 4
         await job.close()
 
     run(go())
@@ -299,7 +296,7 @@ def test_interrupted_attempt_is_not_published_on_restart(rig):
     async def go():
         # An interrupted attempt has diagnostics but no trusted parent admission.
         prepared = hook.prepare(db, "capture", requested, target, 0)
-        identity = fingerprint(prepared)
+        identity = hook.input_identity(prepared)
         job = hook.WandIngestion(db, EventBus(), target=target, settling_s=0)
         job._record(
             "capture",
@@ -340,8 +337,8 @@ def test_simultaneous_captures_are_serial_and_loop_stays_responsive(rig, monkeyp
 
     # Three finalized groups exercise the scheduler; intentionally failing workers
     # avoid inventing additional timing maps solely for this concurrency test.
-    def prepared(database, capture, *args):
-        return original(database, "capture", *args)
+    def prepared(database, capture, *args, **kwargs):
+        return original(database, "capture", *args, **kwargs)
 
     monkeypatch.setattr(hook, "prepare", prepared)
 
@@ -562,6 +559,7 @@ def test_process_terminates_worker_that_ignores_cancellation(monkeypatch, tmp_pa
     instance.database = tmp_path / "session.db"
     instance.workers = 1
     instance.resource_cap = 1
+    instance._recording = False
     signal = threading.Event()
 
     class Child:
@@ -675,3 +673,133 @@ def test_the_analysis_writes_no_path_longer_than_its_budget(rig, tmp_path, monke
     assert len(longest) <= hook.WORK_PATH_BUDGET, (len(longest), longest)
     # A session path of 100 characters leaves room below Windows' limit of 259.
     assert 100 + len(".wand-ingestion/") + hook.WORK_PATH_BUDGET < 260
+
+
+@pytest.mark.parametrize("present,total", [(2, 2), (2, 5), (3, 5), (4, 5)])
+def test_the_cameras_that_arrived_are_bound_and_the_others_named(rig, present, total):
+    """Also with a different model and mode for every camera."""
+    db, target, requested, _ = rig
+    with sqlite3.connect(db) as conn:
+        conn.row_factory = sqlite3.Row
+
+        def copy(table, source, **changes):
+            row = dict(conn.execute(f"SELECT * FROM {table} WHERE id=?", (source,)).fetchone(), **changes)
+            conn.execute(f"INSERT INTO {table} ({','.join(row)}) VALUES ({','.join('?' * len(row))})",
+                         list(row.values()))
+
+        video = dict(conn.execute("SELECT * FROM capture_videos WHERE id='v0'").fetchone())
+        lens = video["intrinsics_calibration_id"]
+        conn.execute("DELETE FROM capture_videos")
+        wanted = {}
+        for i in range(total):
+            model = conn.execute("SELECT camera_model_id FROM camera_instances WHERE id='camera0'").fetchone()[0]
+            copy("camera_models", model, id=f"model{i}", model_name=f"Model {i}")
+            copy("camera_modes", video["camera_mode_id"], id=f"mode{i}", camera_model_id=f"model{i}")
+            copy("intrinsics_calibrations", lens, id=f"lens{i}", camera_mode_id=f"mode{i}")
+            copy("camera_instances", "camera0", id=f"cam{i}", camera_model_id=f"model{i}", serial_number=f"s{i}",
+                 label=f"cam{i}")
+            wanted[f"cam{i}"] = f"mode{i}"
+            if i < present:
+                path = Path(video["file_path"]).with_name(f"new{i}.mp4")
+                path.write_bytes(Path(video["file_path"]).read_bytes())
+                row = dict(video, id=f"n{i}", camera_instance_id=f"cam{i}", camera_mode_id=f"mode{i}",
+                           intrinsics_calibration_id=f"lens{i}", file_path=str(path))
+                conn.execute(f"INSERT INTO capture_videos ({','.join(row)}) VALUES ({','.join('?' * len(row))})",
+                             list(row.values()))
+    prepared = hook.prepare(db, "capture", wanted, target, 0, missing={f"cam{total - 1}": "copying failed: no card"})
+    assert {s["camera_id"]: s["mode_id"] for s in prepared["sources"].values()} == {
+        f"cam{i}": f"mode{i}" for i in range(present)}
+    reasons = {c["camera"]: c["reason"] for c in prepared["cameras"]}
+    assert len(reasons) == total and [r is None for r in reasons.values()] == [i < present for i in range(total)]
+    if present < total:
+        assert reasons[f"cam{total - 1}"] == "copying failed: no card"
+
+
+def _record(**values):
+    cameras = [dict(camera_id=f"c{i}", camera=f"cam{i}", video=i < 3, reason=None if i < 3 else "copying failed")
+               for i in range(5)]
+    return dict(dict(capture_id="capture", number=7, requested={}, cameras=cameras), **values)
+
+
+def _stored(outcome, levels):
+    return _record(state="stored", outcome=outcome, config_id="new", summary=dict(
+        cameras={f"c{i}": dict(level=level) for i, level in enumerate(levels)}, qualification=dict(reasons=[])))
+
+
+@pytest.mark.parametrize("record,paused,line", [
+    (_record(state="queued"), False, "Queued"),
+    (_record(state="queued"), True, "Paused while recording"),
+    (_record(state="queued", interrupted=True), False, "Interrupted, continues by itself"),
+    (_record(state="running", percent=40), False, "Timing… · 3 of 5 cameras · 40 %"),
+    (_record(state="running", percent=40), True, "Paused while recording"),
+    (_stored("ready", ["fine", "fine", "coarse"]), False, "Ready · 3 of 5 cameras"),
+    (_stored("partial", ["fine", "fine", "none"]), False, "Ready, see notes · 2 of 5 cameras"),
+    (_stored("needs-attention", ["fine", "fine", "none"]), False, "Needs a look · 2 of 5 cameras"),
+    (_stored("needs-attention", ["fine", "none", "none"]), False, "1 of 5 cameras timed"),
+    (_record(state="not_analyzed", reason="no target"), False, "Not timed: no target"),
+    (_record(state="not_analyzed", reason="1 of 5", waiting=True), False, "Waiting for videos: 1 of 5"),
+])
+def test_the_state_is_shown_in_these_words(record, paused, line):
+    view = hook.timing_view(record, paused)
+    assert hook.view_line(view) == line
+    assert view["can_retry"] == (record["state"] == "not_analyzed")
+    assert [c["reason"] for c in view["cameras"]] == [None] * 3 + ["copying failed"] * 2
+
+
+def test_nothing_starts_while_a_take_is_recording_and_a_late_camera_is_taken_along(rig):
+    db, target, requested, bundle = rig
+
+    async def go():
+        calls = []
+
+        async def worker(c, p, f, cancel, progress):
+            calls.append(len(p["sources"]))
+            if len(calls) == 1:
+                with sqlite3.connect(db) as conn:
+                    conn.execute("UPDATE capture_videos SET shot_id='capture'")
+                job.enqueue(c, requested)
+            raise RuntimeError("no LEDs")
+
+        with sqlite3.connect(db) as conn:
+            conn.execute("PRAGMA foreign_keys=OFF")
+            conn.execute("UPDATE capture_videos SET shot_id='elsewhere' WHERE id='v2'")
+        bus = EventBus()
+        job = hook.WandIngestion(db, bus, target=target, runner=worker, settling_s=0)
+        job.start()
+        job.set_recording(True)
+        job.enqueue("capture", requested)
+        await asyncio.sleep(0.3)
+        assert not calls and job.view()["captures"]["capture"]["view"]["word"] == "Paused while recording"
+        job.set_recording(False)
+        await job.wait()
+        assert calls[0] == 2 and calls[-1] == 3
+        await job.close()
+
+    run(go())
+
+
+def test_the_analysis_waits_while_paused_and_a_cancellation_ends_the_wait():
+    import threading
+
+    from posetrak.analysis.wand_capture import pausable
+
+    pause, cancel = threading.Event(), threading.Event()
+    check = pausable(cancel.is_set, pause)
+    assert check() is False
+    pause.set()
+    results = []
+    thread = threading.Thread(target=lambda: results.append(check()))
+    thread.start()
+    thread.join(0.3)
+    assert thread.is_alive()
+    cancel.set()
+    thread.join(5)
+    assert results == [True]
+
+
+def test_progress_counts_both_passes_of_every_video():
+    p = hook.Progress(["a", "b"])
+    assert p.update(dict(stage="decode", video_id="a", percent=80)) == ("reading the videos", 20)
+    assert p.update(dict(stage="decode", video_id="a", percent=20)) == ("reading the videos", 30)
+    assert p.update(dict(stage="finished", video_id="a")) == ("reading the videos", 50)
+    assert p.update(dict(stage="clock_validation")) == ("checking the clocks", None)

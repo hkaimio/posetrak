@@ -428,16 +428,20 @@ def add_plans(session: sqlite3.Connection, capture_id: str, doc: dict[str, Any])
     return capture_plans.capture_plan(session, capture_id)
 
 
-def _timing_mismatches(session: sqlite3.Connection, capture_id: str, sources: dict[str, Any]) -> list[str]:
+def _timing_mismatches(session: sqlite3.Connection, capture_id: str, sources: dict[str, Any],
+                       doc: dict[str, Any]) -> list[str]:
     """Why the videos of this session are not the ones a carried analysis was made from, one line each."""
     lines = []
+    files = {e["id"]: f"{label}/{e['file']}" for label, entries in doc["videos"].items() for e in entries}
     for vid, source in sorted(sources.items()):
         row = session.execute(
             "SELECT v.shot_id, v.camera_instance_id, v.sha256, v.camera_mode_id, v.file_path, "
             "COALESCE(i.label, v.camera_instance_id) FROM capture_videos v "
             "LEFT JOIN camera_instances i ON i.id = v.camera_instance_id WHERE v.id = ?", (vid,)
         ).fetchone()
-        if row is None or row[0] != capture_id:
+        if row is None and vid in files:
+            lines.append(f"{files[vid]} is missing; import the folder again when it is there")
+        elif row is None or row[0] != capture_id:
             lines.append(f"video {vid} it was analysed from is not a video of this capture here")
         elif row[1] != source.get("camera_id"):
             lines.append(f"{row[5]}: {row[4]} is of another camera than the one analysed")
@@ -511,7 +515,7 @@ def add_timing(session: sqlite3.Connection, capture_id: str, folder: Path, doc: 
                 lines.append(f"{name} not imported: its files differ from the ones {FILE_NAME} lists; {rerun}")
                 continue
             sources = json.loads((bundle / "sources.json").read_text(encoding="utf-8"))
-            problems = _timing_mismatches(session, capture_id, sources)
+            problems = _timing_mismatches(session, capture_id, sources, doc)
             if problems:
                 lines.append(f"{name} not imported: the videos differ from the ones it was analysed from; {rerun}")
                 lines.extend("  " + p for p in problems)

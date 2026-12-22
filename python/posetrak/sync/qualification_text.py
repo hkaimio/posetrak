@@ -3,6 +3,12 @@
 """Why a wand timing is or is not selectable, in words with what to do."""
 
 _CAPTURE = {
+    "at_least_two_requested_cameras_required":
+        "Only one camera was analysed. Analyse at least two together.",
+    "fewer_than_two_timed_cameras":
+        "Fewer than two cameras have a timing. Record a take where at least two cameras see "
+        "the lit wand steadily.",
+    # The two "three" codes are in records stored when a timing needed three cameras.
     "at_least_three_requested_cameras_required":
         "Fewer than three cameras were analysed. Analyse at least three together.",
     "no_common_observed_span":

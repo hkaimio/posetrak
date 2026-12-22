@@ -234,7 +234,9 @@ def _bindings(session, capture_id, sources, *, verify_sources=True, strict_lens=
             another lens, and the difference is recorded instead (:func:`lens_differences`).
 
     Returns:
-        ``capture_membership`` and per video the mode, lens and camera model rows.
+        ``capture_membership`` (the capture's rows of the analysed videos: another camera's video may
+        be added later without touching this analysis) and per video the mode, lens and camera
+        model rows.
 
     Raises:
         ValueError: If a video is not the capture's, or its camera, mode, hash or (with
@@ -246,6 +248,7 @@ def _bindings(session, capture_id, sources, *, verify_sources=True, strict_lens=
             "SELECT id,camera_instance_id,camera_mode_id,intrinsics_calibration_id,first_video_frame,last_video_frame,actual_fps,sha256 FROM capture_videos WHERE shot_id=? ORDER BY id",
             (capture_id,),
         )
+        if r[0] in sources
     ]
     bindings = {}
     for vid, source in sources.items():
@@ -319,6 +322,16 @@ def _bindings(session, capture_id, sources, *, verify_sources=True, strict_lens=
             mode=mode, intrinsics=cal, camera_model_id=camera["camera_model_id"]
         )
     return dict(capture_membership=members, video_bindings=bindings)
+
+
+def _same_bindings(stored, current):
+    """Whether stored bindings are the *current* ones of the same analysis.
+
+    A stored record may list every video its capture had; only the analysed ones count.
+    """
+    analysed = stored["video_bindings"]
+    members = [m for m in stored["capture_membership"] if m[0] in analysed]
+    return dict(stored, capture_membership=members) == current
 
 
 def _same_lens(raw, model):
@@ -538,15 +551,15 @@ def load_wand_analysis(session, config_id):
         != manifest["candidate_id"]
     ):
         raise ValueError("Wand candidate identity mismatch")
-    if (
+    if not _same_bindings(
+        manifest["bindings"],
         _bindings(
             session,
             manifest["capture_id"],
             manifest["sources"],
             verify_sources=False,
             strict_lens="carried" not in manifest,
-        )
-        != manifest["bindings"]
+        ),
     ):
         raise ValueError("Stored wand host binding changed")
     if qualification["uncertainty"] != dict(
@@ -709,14 +722,14 @@ def select_wand_candidate(
             != stored["manifest"]["candidate_sha256"]
         ):
             raise ValueError("Wand artifact identity mismatch")
-        if (
+        if not _same_bindings(
+            stored["manifest"]["bindings"],
             _bindings(
                 session,
                 capture_id,
                 values["sources"],
                 strict_lens="carried" not in stored["manifest"],
-            )
-            != stored["manifest"]["bindings"]
+            ),
         ):
             raise ValueError("Wand capture/source/mode binding changed")
         session.execute(

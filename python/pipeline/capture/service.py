@@ -774,6 +774,11 @@ class CaptureController:
             raise CaptureStateError(str(exc)) from exc
 
     def cancel_wand(self, capture_id: str) -> None:
+        """Stop the timing analysis of a capture.
+
+        Raises:
+            CaptureStateError: If the capture was never handed over for analysis.
+        """
         if self._wand:
             try:
                 self._wand.cancel(capture_id)
@@ -781,6 +786,11 @@ class CaptureController:
                 raise CaptureStateError(str(error)) from error
 
     def retry_wand(self, capture_id: str) -> None:
+        """Analyse the timing of a capture again; it waits while a take is recording.
+
+        Raises:
+            CaptureStateError: If the capture was never handed over for analysis.
+        """
         if self._wand:
             try:
                 self._wand.retry(capture_id)
@@ -860,6 +870,8 @@ class CaptureController:
 
     def _set_phase(self, phase: CapturePhase) -> None:
         self.phase = phase
+        if self._wand:
+            self._wand.set_recording(phase in (CapturePhase.STARTING, CapturePhase.RECORDING, CapturePhase.STOPPING))
         self.bus.publish("phase", phase=str(phase), capture_id=self.capture_id)
 
     def _set_state(self, cam: _Camera, state: DeviceState, fault: str | None = None) -> None:

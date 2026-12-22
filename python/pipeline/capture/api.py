@@ -19,11 +19,15 @@
 ``GET /api/bookmarks``                   the bookmarks of the current (or ``capture_id``) capture
 ``GET /api/plans``                       the plans that can be chosen for a capture
 ``PUT /api/next-capture/plan``           choose the next capture's plan (``plan_id``, null for none)
+``POST /api/wand/{capture_id}/retry``    analyse a capture's timing again (any client, no lease)
+``POST /api/wand/{capture_id}/cancel``   stop the timing analysis of a capture
 
 Every ``/api`` request carries the access token, as ``Authorization: Bearer
 <token>`` or a ``token`` query parameter (browsers cannot set headers on a
 WebSocket). Commands also carry ``X-Client-Id``, a random id the client keeps;
-only the lease holder's id is accepted. Static files (the web UI) are served
+only the lease holder's id is accepted. Retrying a timing analysis is not such a
+command: it sends nothing to a camera, waits while a take is recording and does
+the same however often it is asked for, so any client may do it. Static files (the web UI) are served
 without a token: they contain nothing secret and must load before the page
 knows the token.
 """
@@ -305,7 +309,7 @@ def create_app(
         controller_of(request).cancel_wand(capture_id)
         return {"ok": True}
 
-    @commands.post("/wand/{capture_id}/retry")
+    @api.post("/wand/{capture_id}/retry")
     @_guard
     async def retry_wand(capture_id: str, request: Request) -> dict[str, Any]:
         controller_of(request).retry_wand(capture_id)

@@ -365,3 +365,45 @@ def test_plans_over_http(client: TestClient) -> None:
     assert (mark["capture_id"], mark["plan_id"], mark["topic_id"]) == (started["capture_id"], beacon["id"], "floor-origin")
     assert client.post("/api/bookmarks", json={"topic_id": "timing-hold"}, headers=A).status_code == 404
     assert client.put("/api/next-capture/plan", json={"plan_id": None}, headers=A).status_code == 200
+
+
+# -- timing analysis --------------------------------------------------------------
+
+
+def test_any_client_retries_a_timing_and_nothing_is_analysed_while_recording(tmp_path: Path) -> None:
+    from pipeline.capture.wand_ingestion import WandIngestion
+
+    def factory() -> CaptureController:
+        session = create_session(tmp_path / "s.db")
+        sid = create_mocap_session(session, location="test")
+        ctl = CaptureController([CameraSlot("cam0", "inst-cam0", ScriptedDriver("cam0"))], session, sid,
+                                command_timeout_s=2.0)
+        ctl._wand = WandIngestion(tmp_path / "s.db", ctl.bus, settling_s=0)  # no target: every analysis says so
+        ctl._wand.records["c"] = dict(capture_id="c", number=1, attempts=2, requested={}, state="not_analyzed",
+                                      reason="the analysis failed 2 times: no LEDs")
+        return ctl
+
+    def view(c):
+        return c.get("/api/state", headers=B).json()["wand_analysis"]["captures"]["c"]["view"]
+
+    def until(c, word):
+        deadline = time.monotonic() + 5
+        while view(c)["word"] != word and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert view(c)["word"] == word
+
+    with TestClient(create_app(factory, TOKEN)) as c:
+        assert view(c)["can_retry"] and view(c)["reason"] == "the analysis failed 2 times: no LEDs"
+        lease(c, A)
+        assert c.post("/api/wand/c/retry").status_code == 401
+        assert c.post("/api/wand/c/cancel", headers=B).status_code == 409
+        assert c.post("/api/wand/unknown/retry", headers=B).status_code == 409
+        assert c.post("/api/capture/arm", headers=A).status_code == 200
+        assert c.post("/api/capture/start", json={}, headers=A).status_code == 200
+        assert c.post("/api/wand/c/retry", headers=B).status_code == 200
+        until(c, "Paused while recording")
+        time.sleep(0.2)
+        assert view(c)["word"] == "Paused while recording"
+        assert c.post("/api/capture/stop", headers=A).status_code == 200
+        until(c, "Not timed")
+        assert "wand_request" in view(c)["reason"]

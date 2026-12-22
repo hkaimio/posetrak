@@ -74,10 +74,34 @@ def _write_json(path, value):
     Path(path).write_text(json.dumps(value, indent=2, allow_nan=False)+'\n', encoding='utf-8')
 
 
+def pausable(cancelled, pause):
+    """A cancellation check that also holds its caller while *pause* is set.
+
+    The analysis asks it between frames and between stages, so it stops working there and goes on
+    from the same place. A cancellation, or the end of the parent process, ends the wait.
+
+    Args:
+        cancelled: The check, returning whether to stop.
+        pause: An event with ``is_set``; None never pauses.
+
+    Returns:
+        *cancelled*, waiting first while paused.
+    """
+    if pause is None:
+        return cancelled
+
+    def check():
+        while pause.is_set() and not cancelled():
+            time.sleep(0.1)
+        return cancelled()
+
+    return check
+
+
 def _worker(task, event, messages):
     started = time.monotonic()
     parent = mp.parent_process()
-    cancelled = lambda: event.is_set() or (parent is not None and not parent.is_alive())
+    cancelled = pausable(lambda: event.is_set() or (parent is not None and not parent.is_alive()), task['pause'])
     try:
         import av
         import numpy as np
@@ -188,7 +212,7 @@ def _run_workers(tasks, workers, cancelled, progress):
 def analyze_reusable_wand_capture(request, *, sources, output, capture_id, workers=3,
                                   resource_cap=None, cache=None, cancelled=lambda: False,
                                   progress=lambda event: None, first_pass_dir=None,
-                                  frame_index_dir=None):
+                                  frame_index_dir=None, pause=None):
     """Authenticate finalized host sources and publish one diagnostic-only directory.
 
     `sources` binds each video to its hash, camera/chapter, mode and intrinsics.
@@ -200,6 +224,7 @@ def analyze_reusable_wand_capture(request, *, sources, output, capture_id, worke
     whose passes read the whole file; ``posetrak.analysis.video_index.publish_pass``
     stores it as the video's index. Progress events of stage ``decode`` carry
     ``frames_done``, ``frames_expected`` and ``percent`` (None if unknown).
+    ``pause`` is a multiprocessing event that holds the workers between frames while it is set.
     """
     started = time.monotonic();decoder,models,contract = _decoder_api()
     from posetrak.sync.from_wand_analysis import compile_wand_candidate
@@ -247,7 +272,8 @@ def analyze_reusable_wand_capture(request, *, sources, output, capture_id, worke
                 options=options.to_dict(),folder=str(stage/f'video-{i:03}'),configuration=asdict(configuration),
                 cache=str(Path(cache)/f'{key}.json') if cache else None,
                 first_pass_dir=str(first_pass_dir) if first_pass_dir else None,
-                frame_index=str(Path(frame_index_dir)/f'video-{i:03}.npz') if frame_index_dir else None))
+                frame_index=str(Path(frame_index_dir)/f'video-{i:03}.npz') if frame_index_dir else None,
+                pause=pause))
         worker_start=time.monotonic()
         outcomes=_run_workers(tasks,workers,cancelled,progress)
         workers_s=time.monotonic()-worker_start

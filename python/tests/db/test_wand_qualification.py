@@ -77,9 +77,9 @@ def test_camera_without_timing_is_reported_not_fatal(tmp_path, outcome):
     )
     assert record["camera_levels"]["camera2"] == "none"
     assert "camera2:none_timing" in record["reasons"]
-    # Two timed cameras of three: too few, and that alone blocks selection.
-    assert [r for r in record["reasons"] if not r.startswith("camera2:")] == [
-        "fewer_than_three_timed_cameras"]
+    # The two others are enough to compare with each other.
+    assert not [r for r in record["reasons"] if not r.startswith("camera2:")]
+    assert record["status"] == "partial"
 
 
 def test_disconnected_comparison_graph_needs_attention(tmp_path):
@@ -89,21 +89,24 @@ def test_disconnected_comparison_graph_needs_attention(tmp_path):
     assert "held_out_comparison_graph_disconnected" in record["reasons"]
 
 
-def test_two_cameras_cannot_be_ready(tmp_path):
+@pytest.mark.parametrize("count,status,reasons", [
+    (2, "ready", []),
+    (1, "needs-attention", ["at_least_two_requested_cameras_required"]),
+])
+def test_two_cameras_that_agree_are_ready_and_one_is_not(tmp_path, count, status, reasons):
     from posetrak.sync.from_wand_analysis import compile_wand_candidate
 
     c, q, r, args = make_bundle(tmp_path)
-    q["videos"] = q["videos"][:2]
-    r["videos"] = r["videos"][:2]
+    q["videos"] = q["videos"][:count]
+    r["videos"] = r["videos"][:count]
     for mapping in args.values():
-        mapping.pop("v2")
+        for i in range(count, 3):
+            mapping.pop(f"v{i}")
     r["request_sha256"] = fingerprint(q)
     c = compile_wand_candidate(q, r, **args, capture_id="capture")
     record = qualify_wand_candidate(c, q, r, **args)
-    assert (
-        record["status"] == "needs-attention"
-        and "at_least_three_requested_cameras_required" in record["reasons"]
-    )
+    assert record["status"] == status, record["reasons"]
+    assert set(reasons) <= set(record["reasons"])
 
 
 def test_overlapping_domain_spans_are_ambiguous_not_common_support():

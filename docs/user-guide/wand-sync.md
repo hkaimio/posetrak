@@ -36,9 +36,14 @@ hardware sync signal. The same video also gives camera positions (see
   observed), *coarse* (only the wand's code was read: about ±5 ms near the code readings,
   growing with the clock drift towards the ends of a long take), *none* (no timing; the camera
   is left out). Coarse is enough for most movement; fast movement, where the rolling shutter
-  counts, needs fine. A timing can be selected when at least three cameras have one at some
+  counts, needs fine. A timing can be selected when at least two cameras have one at some
   level; the dialog and the timing list name each camera's level. Camera positions from the
   wand use fine cameras only.
+- **Cameras left out:** the capture computer times the cameras whose videos have arrived, from two up, and
+  the state says how many: *Ready · 3 of 5 cameras*. The phone page and `posetrak wand summary` name every
+  camera that was left out and why. When its video arrives, or after you have fixed the reason, press
+  **Retry** on the phone page. With two cameras a disagreement does not show which of them is wrong; a
+  third camera does.
 - **Configuration states:** ready, partial, needs attention, and what each one allows.
 - **Selecting a configuration:** a *Ready* timing is selected by itself when the capture has no selected
   timing, after the capture computer's analysis and by `posetrak capture import`, whose output says so.

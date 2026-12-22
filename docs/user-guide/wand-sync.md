@@ -208,10 +208,11 @@ per face, record a separate video:
 - Walk slowly around the beacon at 1 to 2 m, holding the camera at the beacon's height and
   keeping the whole face, marker and LED row, in the picture. Pass straight in front of each face and
   cover it from at least 40° to either side: through a diffuser the LEDs seem to move as the view
-  turns, so a face seen only from the side is refused for *LED reprojection error*. A lap of 30 s or more is right, the view turning no faster than about 40° a second;
-  at that pace neither motion blur nor the camera's rolling shutter shows in the result. At
-  120 frames/s and the default `--stride 5` a lap gives several hundred frames, far more than the
-  eight a bank needs.
+  turns. LED views more than 60° off the marker's face are left out, and the report counts them; a face
+  with too few other views is refused. A lap of 30 s or more is right, the view turning no faster
+  than about 40° a second; at that pace neither motion blur nor the camera's rolling shutter shows in
+  the result. At 120 frames/s and the default `--stride 5` a lap gives several hundred frames, far
+  more than the eight a bank needs.
 - Faces back to back are never seen together, so place two or more extra ArUco markers of the same
   dictionary nearby (on the floor or a stand, still for the whole video) that the camera sees
   together with each face's marker, and name them with `--anchor-markers`. A beacon whose faces the

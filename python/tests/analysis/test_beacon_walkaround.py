@@ -141,7 +141,8 @@ def test_a_reversed_bank_and_sightings_of_something_else():
     reference = faces[0]["corners"]
     assert np.abs(points[1] - _in_tag_frame(faces[0]["leds"], reference)).max() < 0.002
     assert np.abs(points[2] - _in_tag_frame(faces[1]["leds"][::-1], reference)).max() < 0.002
-    assert report["banks"][0]["frames_used"] < report["banks"][0]["frames_found"] - 8
+    bank = report["banks"][0]
+    assert bank["frames_used"] < bank["frames_found"] - bank["frames_steep"] - 8
 
 
 def _loose_end(shift, share=0.1):
@@ -167,13 +168,57 @@ def test_a_loose_strip_end_is_named_and_accepted_only_when_asked_and_not_too_lar
 
     target, report = _survey(walk, faces, accept_led_error=True)
     assert "ACCEPTED over the normal limit" in render_walkaround_report(report)
-    assert survey_note(target).endswith("over the normal limit of 0.25 of the LED spacing: bank 1 0.28.")
+    assert survey_note(target).endswith("over the normal limit of 0.25 of the LED spacing: bank 1 0.27.")
     clean, _ = _survey(_walk(np.arange(0, 360, 2.0), faces, _anchors()), faces, accept_led_error=True)
     assert survey_note(clean) is None and clean["provenance"] == "synthetic"
 
     walk, faces = _loose_end(0.40)
     target, report = _survey(walk, faces, accept_led_error=True)
     assert target is None and "more than 0.3:" in report["banks"][0]["refusal"]
+
+
+def _view_deg(frame, step=2.0):
+    """Degrees of a frame of a full walk off the normal of bank 1's tag."""
+    ray = _pose(frame * step)[0] - _faces()[0]["corners"].mean(0)
+    return np.degrees(np.arccos(ray[0] / np.linalg.norm(ray)))
+
+
+def test_an_error_only_in_steep_views_neither_refuses_the_survey_nor_moves_the_leds():
+    faces = _faces()
+    angles = np.arange(0, 360, 2.0)
+    clean, _ = _survey(_walk(angles, faces, _anchors()), faces)
+
+    def turned(from_deg):
+        """The row of bank 1 turned about its first LED, by 0.45 pitch at its end, in views from *from_deg*."""
+        walk, count = _walk(angles, faces, _anchors()), 0
+        for frame, leds in zip(walk.frames, walk.leds):
+            if 1 in leds and _view_deg(frame.frame) > from_deg:
+                along = (leds[1][13] - leds[1][0]) / 13
+                leds[1] = leds[1] + np.linspace(0, 0.45, 14)[:, None] * [-along[1], along[0]]
+                count += 1
+        return walk, count
+
+    walk, steep = turned(60)
+    target, report = _survey(walk, faces)
+    assert target is not None, render_walkaround_report(report)
+    bank = report["banks"][0]
+    assert bank["frames_steep"] == steep > 4 and bank["max_residual_pitch"] < 0.1
+    assert target["banks"][0]["points"] == clean["banks"][0]["points"]
+    assert f"{steep} left out (more than 60 deg off the marker's face)" in render_walkaround_report(report)
+
+    target, report = _survey(turned(45)[0], faces)  # the same error where cameras stand
+    assert target is None and "LED reprojection error" in report["banks"][0]["refusal"]
+
+
+def test_a_bank_seen_only_from_the_side_is_refused():
+    faces = _faces()
+    walk = _walk(np.arange(0, 360, 2.0), faces, _anchors())
+    for frame, leds in zip(walk.frames, walk.leds):
+        if _view_deg(frame.frame) <= 60:
+            leds.pop(1, None)
+    target, report = _survey(walk, faces)
+    assert target is None
+    assert report["banks"][0]["refusal"] == "LEDs found in 0 frame(s) at most 60 deg off the marker's face, 8 needed"
 
 
 def test_a_refused_survey_keeps_its_report_and_no_target(tmp_path, monkeypatch):
@@ -200,7 +245,7 @@ def test_a_refused_survey_keeps_its_report_and_no_target(tmp_path, monkeypatch):
 
     accepted = CliRunner().invoke(main, [*args, "--accept-led-error"])
     assert accepted.exit_code == 0, accepted.output
-    assert ["bank 1 0.28" in survey_note(t) for _, t in stored_targets(session)] == [True]
+    assert ["bank 1 0.27" in survey_note(t) for _, t in stored_targets(session)] == [True]
 
 
 def test_faces_that_no_frame_links_are_refused():

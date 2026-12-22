@@ -436,7 +436,7 @@ class _VideoWindow(QDialog):
         elif again:
             self._add_more(again)
         else:
-            self._all_added()
+            self._all_added(outcomes)
 
     def _ask_mode(self, outcome: Outcome) -> str | None:
         """The ``camera_modes.id`` the person chooses, or None."""
@@ -446,8 +446,8 @@ class _VideoWindow(QDialog):
             "Which one was it recorded with?", names, 0, False)
         return outcome.modes[names.index(name)][0] if chosen else None
 
-    def _all_added(self) -> None:
-        """Bring the window up to date after files were added, or not."""
+    def _all_added(self, outcomes: list[Outcome]) -> None:
+        """Bring the window up to date after files were added, or not; *outcomes* are those of the last round."""
         raise NotImplementedError
 
 
@@ -648,7 +648,7 @@ class MissingVideosDialog(_VideoWindow):
         """Add the ticked matches."""
         self.add_files([Request(m.camera.camera_id, m.camera.label, m.file.path) for m in self._ticked()])
 
-    def _all_added(self) -> None:
+    def _all_added(self, _outcomes: list[Outcome]) -> None:
         """Show the new state of the cameras."""
         self.found.clear()  # its matches are from before
         self.found.hide()
@@ -746,12 +746,12 @@ class AddVideoDialog(_VideoWindow):
         """Add the file to the chosen camera."""
         self.add_files([Request(*self.camera_box.currentData(), Path(self.file_edit.text().strip()))])
 
-    def _all_added(self) -> None:
+    def _all_added(self, outcomes: list[Outcome]) -> None:
         """Close when the video was added and there is nothing to read about it."""
-        if not self.changed:
+        if any(o.kind != "added" for o in outcomes):  # changed can be from an earlier video
             return
         self.file_edit.clear()
-        if not any("Note:" in line for line in self._lines):
+        if not any(o.text for o in outcomes):
             self.accept()
         else:
             self._look()

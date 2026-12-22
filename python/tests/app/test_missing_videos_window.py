@@ -314,6 +314,24 @@ def test_a_video_of_a_camera_of_the_capture(qapp, cap):  # noqa: F811
     assert cap.videos("camera_instance_id, camera_mode_id, intrinsics_calibration_id")[1] == ("inst-b", "mode-30", "lens-30")
 
 
+def test_a_refused_video_after_an_added_one_is_explained(qapp, cap, asked):  # noqa: F811
+    window = AddVideoDialog(cap.conn, "cap")
+    window.show()
+    _settled(qapp, window)
+    window.in_place_button.setChecked(True)  # its note keeps the window open
+    window.add_files([ui.Request("inst-b", "cam_b", cap.lost)])
+    _settled(qapp, window)
+    assert window.changed and window.isVisible()
+    wrong = cap.on_card("x.MP4", serial="SA", shade=5)
+    window.file_edit.setText(str(wrong))
+    asked.answers = [NO]
+    window.add_files([ui.Request("inst-c", "cam_c", wrong)])
+    _settled(qapp, window)
+    assert window.isVisible() and window.file_edit.text() == str(wrong)
+    assert "was not added" in window.result_label.text() and "recorded by cam_a" in window.result_label.text()
+    window.close()
+
+
 def test_a_video_of_another_camera_of_the_session(qapp, cap):  # noqa: F811
     _add_dialog(qapp, cap, "cam_d", cap.on_card("D1.MP4", shade=4)).close()
     assert cap.states()["cam_d"] == "video" and cap.videos("camera_mode_id")[-1] == ("mode-30",)

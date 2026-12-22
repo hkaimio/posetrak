@@ -56,7 +56,9 @@ class OpenCaptureFolderDialog(QDialog):
         self.setWindowTitle("Open capture folder")
         self.resize(760, 480)
         self.capture_ids: list[str] = []  # captures.id of what was imported
-        self._session_path, self._session_id, self._registry_path = session_path, session_id, registry_path
+        # Absolute, because the command runs in another working directory.
+        folder, self._session_path, self._session_id = folder.absolute(), session_path.absolute(), session_id
+        self._registry_path = registry_path.absolute() if registry_path else None
         self._waiting: list[tuple[Path, tuple[str, ...]]] = []  # (folder, further options)
         self._process: QProcess | None = None
         self._stopped = False

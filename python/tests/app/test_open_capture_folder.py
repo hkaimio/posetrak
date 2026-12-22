@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
 """Opening capture folders of another computer in the application."""
-import pytest
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
@@ -69,6 +70,15 @@ def test_stopping_leaves_the_session_as_it_was(qapp, folder, pc, monkeypatch):  
     wait_until(qapp, lambda: dialog._process is not None)
     dialog.close()
     assert dialog._process is None and pc.sql("SELECT COUNT(*) FROM captures")[0][0] == 0
+
+
+def test_paths_relative_to_the_start_folder(qapp, folder, pc, tmp_path, monkeypatch):  # noqa: F811
+    create_registry(tmp_path / "registry.db").close()
+    monkeypatch.chdir(tmp_path)
+    session_id = pc.sql("SELECT id FROM mocap_sessions")[0][0]
+    dialog = _finished(qapp, OpenCaptureFolderDialog(
+        folder.relative_to(tmp_path), pc.path.relative_to(tmp_path), session_id, Path("registry.db")))
+    assert dialog.capture_ids == ["capture"], dialog.output.toPlainText()
 
 
 def test_a_folder_without_a_capture_is_said(qapp, pc, tmp_path):  # noqa: F811

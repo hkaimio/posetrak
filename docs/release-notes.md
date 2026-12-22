@@ -343,6 +343,8 @@ kept beside the new ones: change scripts that use them.
 | `--segmentation` | `--seg-run` | `detect run` |
 | `--write` | `--store` | `extrinsics box-video`, `turned-camera` |
 
+- **`capture person add --capture N --name NAME`** adds a person to an existing capture, as *Add person…*
+  does; `capture object add` does the same for a prop.
 - **`capture create` and `capture add-video` do what *New capture* and *Add videos* do.** Give the
   files with `--video [CAMERA=]PATH`: the camera, the camera mode, the lens and the frame range are
   read from the file and the registry, and a file that cannot be read is refused. The options

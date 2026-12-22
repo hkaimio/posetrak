@@ -37,9 +37,11 @@ import contextlib
 import hashlib
 import json
 import os
+import platform
 import re
 import sqlite3
 import tempfile
+import uuid
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field, replace
 from functools import cache
@@ -56,7 +58,7 @@ from posetrak.db.transfer_plan import (
 )
 from posetrak.db.transfer_writer import copy_tables
 from posetrak.db.trial_export import open_source_readonly
-from posetrak.db.video_hashes import verified_sha256
+from posetrak.db.video_hashes import database_path, verified_sha256
 from posetrak.db.video_indexes import TABLES as INDEX_TABLES, copy_indexes, read_bound_indexes
 from posetrak.db.wand_analysis import _supersedes, adopt_wand_analysis, load_wand_analysis
 from posetrak.sync.wand_qualification import selects_itself
@@ -119,7 +121,8 @@ RESULTS: dict[str, tuple[tuple[str, ...], str | None]] = {
 SHARED = REGISTRY_TABLES | {"camera_mode_readouts"}
 #: Handled by a step of their own.
 SPECIAL = frozenset({"mocap_sessions", "capture_subjects", "seg_mask_revisions", "seg_masks",
-                     "capture_sync_selections", "capture_import_rows", *INDEX_TABLES})
+                     "capture_sync_selections", "capture_import_rows", "capture_folder_writes",
+                     *INDEX_TABLES})
 #: Not part of a capture folder.
 LEFT_OUT = frozenset({"settings", "control_endpoints", "run_progress", "frame_cache_entries"})
 
@@ -211,7 +214,29 @@ def capture_folder_of(session: sqlite3.Connection, capture_id: str) -> Path | No
     return None
 
 
-def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path) -> Path:
+def capture_db_id(folder: Path) -> str | None:
+    """What tells a folder's ``capture.db`` from an earlier or later one.
+
+    Args:
+        folder: The capture folder.
+
+    Returns:
+        ``file_id`` of the file's ``capture_folder_writes`` row; size and modification time of a file
+        without one, also of one that cannot be read; None if the folder has no ``capture.db``.
+    """
+    path = Path(folder) / FILE_NAME
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    with contextlib.suppress(sqlite3.Error), contextlib.closing(open_source_readonly(path)) as conn:
+        for name, in conn.execute("SELECT file_id FROM capture_folder_writes"):
+            return name
+    return f"{stat.st_size}:{stat.st_mtime_ns}"
+
+
+def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path, *, file_id: str | None = None,
+                     cancelled: Callable[[], bool] = lambda: False) -> Path:
     """Write ``capture.db`` of one capture into its folder, replacing an older one in one step.
 
     The session is only read, in one snapshot. Running jobs and segmentation revisions that are
@@ -221,6 +246,8 @@ def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path)
         session: The session holding the capture; without an open transaction.
         capture_id: ``captures.id``.
         folder: The capture folder. Paths of files inside it are stored relative to it.
+        file_id: The new file's :func:`capture_db_id`; None makes one.
+        cancelled: Asked many times a second; once it says True, the write stops and the old file stays.
 
     Returns:
         The file written.
@@ -228,6 +255,7 @@ def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path)
     Raises:
         ValueError: If the session has no such capture, or its rows cannot be copied.
         OSError: If the file cannot be written, or a program has the old one open.
+        InterruptedError: If it was cancelled.
     """
     folder = Path(folder).resolve()
     if session.execute("SELECT 1 FROM captures WHERE id = ?", (capture_id,)).fetchone() is None:
@@ -241,6 +269,8 @@ def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path)
             # A failed write is thrown away whole, so no journal: it would double the disk space and the time.
             # It also makes the result one file that can be copied at any moment, without a log beside it.
             copy.execute("PRAGMA journal_mode = OFF")
+            for conn in (session, copy):
+                conn.set_progress_handler(cancelled, 10_000)  # virtual machine steps
             session.execute("BEGIN")
             try:
                 plan = build_plan(session, (RootSelection("captures", (capture_id,)),), "full",
@@ -260,9 +290,18 @@ def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path)
                     copy.execute(f"UPDATE {table} SET {column} = ? WHERE id = ?", (_relative(path, folder), key))
             copy.executemany("UPDATE camera_timings SET bundle = ? WHERE id = ?",
                              [(f"{TIMING_DIR}/{name}", key) for key, name in folder_names(copy, capture_id).items()])
+            copy.execute("INSERT INTO capture_folder_writes (capture_id, file_id) VALUES (?, ?)",
+                         (capture_id, file_id or str(uuid.uuid4())))
             copy.commit()
+        if cancelled():
+            raise InterruptedError("the write was cancelled")
         os.replace(partial, target)
+    except (ValueError, sqlite3.Error) as exc:
+        if cancelled():
+            raise InterruptedError("the write was cancelled") from exc
+        raise
     finally:
+        session.set_progress_handler(None, 0)
         _remove(partial)
     return target
 
@@ -379,6 +418,35 @@ def content_sha256(table: str, row: dict) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def session_place(session: sqlite3.Connection) -> tuple[str, str]:
+    """What tells a session database from its copies: the file's absolute path ("" without a file) and the computer."""
+    path = database_path(session)
+    return (path.resolve().as_posix() if path else ""), platform.node()
+
+
+def take_charge(session: sqlite3.Connection, capture_id: str, folder: Path) -> bool:
+    """Have this session database keep a capture's folder up to date from now on; the caller commits.
+
+    The next write makes a new file also if nothing changed, so that another session database that kept the
+    folder does not take the file for its own.
+
+    Args:
+        session: The session database.
+        capture_id: ``captures.id``.
+        folder: The capture folder.
+
+    Returns:
+        False, and nothing is recorded, when the capture's videos are in another folder.
+    """
+    folder, at = Path(folder).resolve(), capture_folder_of(session, capture_id)
+    if at is not None and at.resolve() != folder:
+        return False
+    session.execute("INSERT INTO capture_folder_writes (capture_id) VALUES (?) ON CONFLICT DO NOTHING", (capture_id,))
+    session.execute("UPDATE capture_folder_writes SET folder = ?, kept_by = ?, kept_on = ?, content_sha256 = NULL, "
+                    "error = NULL WHERE capture_id = ?", (folder.as_posix(), *session_place(session), capture_id))
+    return True
+
+
 # --- taking in ---------------------------------------------------------------------------------------------
 
 
@@ -411,23 +479,31 @@ def import_capture_db(
     folder = Path(folder).resolve()
     with open_capture_db(folder) as source:
         # Reading the new videos can take minutes: before the transaction, which keeps other writers out.
-        intact = {}
+        intact, missing_hashes = {}, {}
         for video, stored, sha in source.execute("SELECT id, file_path, sha256 FROM capture_videos").fetchall():
-            known = session.execute("SELECT 1 FROM capture_videos WHERE id = ?", (video,)).fetchone()
+            known = session.execute("SELECT file_path, sha256 FROM capture_videos WHERE id = ?", (video,)).fetchone()
+            if known and bool(sha) != bool(known[1]):
+                # Added on both computers, and one has not hashed its file yet: do it now, to compare the two.
+                path = folder / stored if known[1] else Path(known[0])
+                progress(f"checking {path}")
+                with contextlib.suppress(OSError, ValueError):  # then the video is listed as different
+                    missing_hashes[video] = verified_sha256(path, sha or known[1])
             if sha and not known and (folder / stored).is_file():
                 progress(f"checking {folder / stored}")
                 intact[video] = verified_sha256(folder / stored, sha) == sha
         if not session.in_transaction:
             session.execute("BEGIN IMMEDIATE")
-        return _Import(session, source, folder, session_id, number, tuple(use_folder), progress, intact).run()
+        return _Import(session, source, folder, session_id, number, tuple(use_folder), progress, intact,
+                       missing_hashes).run()
 
 
 class _Import:
     """One import; the attributes are its working state."""
 
-    def __init__(self, session, source, folder, session_id, number, use_folder, progress, intact):
+    def __init__(self, session, source, folder, session_id, number, use_folder, progress, intact, missing_hashes):
         self.session, self.source, self.folder = session, source, folder
         self.intact = intact  # capture_videos.id -> whether the file has the recorded content
+        self.missing_hashes = missing_hashes  # capture_videos.id -> SHA-256 that one of the two sides lacks
         self.use_folder, self.progress = use_folder, progress
         self.session_id = session_id
         capture = self._rows(source, "captures")[0]
@@ -461,6 +537,8 @@ class _Import:
         self.import_number = latest + 1
 
     def run(self) -> Merge:
+        self.session.executemany("UPDATE capture_videos SET sha256 = ? WHERE id = ? AND sha256 IS NULL",
+                                 [(sha, video) for video, sha in self.missing_hashes.items()])
         self._shared()
         steps = {"capture_subjects": self._subjects, "seg_mask_revisions": self._masks}
         for table in table_order():
@@ -484,7 +562,17 @@ class _Import:
             "content_sha256, import_number) VALUES (?, ?, ?, ?, ?, ?)",
             [(self.merge.capture_id, self.other_session, table, key, sha, self.import_number)
              for table, key, sha in self.received])
+        self._folder_known()
         return self.merge
+
+    def _folder_known(self):
+        """Note that the session has the folder's work now, so that its capture.db may be replaced. A folder other
+        than the one the videos are in is not written to."""
+        capture = self.merge.capture_id
+        self.session.execute("UPDATE capture_folder_writes SET content_sha256 = NULL WHERE capture_id = ?", (capture,))
+        if take_charge(self.session, capture, self.folder):
+            self.session.execute("UPDATE capture_folder_writes SET file_id = ?, writing_id = NULL WHERE capture_id = ?",
+                                 (capture_db_id(self.folder), capture))
 
     # -- helpers
 
@@ -642,6 +730,8 @@ class _Import:
     def _item(self, table, key, row):
         """Apply the module's table to one row of the folder."""
         here = self._here(table, row)
+        if table == "capture_videos" and not row["sha256"]:
+            row = dict(row, sha256=self.missing_hashes.get(key))
         theirs = content_sha256(table, row)
         common = self.common.get((table, key), (0, None))[1]
         if here is None:

@@ -46,6 +46,7 @@ def _capture(conn, p, number):
     row(conn, "capture_import_rows", capture_id=capture, source_session_id="other", table_name="captures",
         row_key=capture, content_sha256="s", import_number=1)
     row(conn, "camera_timings", id=f"{p}-timing", video_id=video, mode="whole", status="fine_decoded")
+    row(conn, "capture_folder_writes", capture_id=capture)
     row(conn, "capture_segmentation_hints", id=f"{p}-hint", capture_id=capture, shot_video_id=video)
     row(conn, "capture_video_indexes", capture_video_id=video, index_id="index", location_id="location")
     row(conn, "sync_configs", id=sync, shot_id=capture)

@@ -68,6 +68,7 @@ RULES: dict[str, tuple[_Delete | _Unlink, ...]] = {
         _Delete("capture_events", "capture_id"),
         _Delete("capture_bookmarks", "capture_id"),
         _Delete("capture_import_rows", "capture_id"),
+        _Delete("capture_folder_writes", "capture_id"),
         _Delete("capture_persons", "capture_id"),
         _Delete("capture_objects", "capture_id"),
         _Delete("capture_subjects", "capture_id"),

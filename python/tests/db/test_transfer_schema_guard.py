@@ -27,6 +27,7 @@ TABLE_EXCEPTIONS = {
     "capture_sync_selections": "Active destination selection requires explicit current source/artifact revalidation; imports do not select.",
     "control_endpoints": "Machine-local device transports are not portable trial inputs.",
     "settings": "Local preferences are excluded; capture/trial default configurations are explicit dependencies.",
+    "capture_folder_writes": "The state of a file on this computer.",
     "run_progress": "Live worker heartbeats are process-local scratch, not portable run state.",
     "frame_cache_entries": "Optional image-cache rows are selected only by include_cache.",
     "session_cameras": "Membership is selected by the session/camera intersection in build_plan.",
@@ -37,7 +38,7 @@ TABLE_EXCEPTIONS = {
                      "video_index_frames", "capture_video_indexes")},
 }
 
-OMITTED_TABLES = frozenset({"trial_sync_config_pointers", "control_endpoints", "settings", "run_progress", "capture_sync_selections",
+OMITTED_TABLES = frozenset({"capture_folder_writes", "trial_sync_config_pointers", "control_endpoints", "settings", "run_progress", "capture_sync_selections",
                             "camera_mode_readouts"})
 
 COLUMN_EXCEPTIONS = {
@@ -45,6 +46,8 @@ COLUMN_EXCEPTIONS = {
     ("camera_timings", "camera_mode_id"): "What the camera was timed with; a record, not followed.",
     ("camera_timings", "intrinsics_calibration_id"): "What the camera was timed with; a record, not followed.",
     ("capture_import_rows", "source_session_id"): "The session on another computer that the capture came from.",
+    ("capture_folder_writes", "file_id"): "The name of a file, not a row ID.",
+    ("capture_folder_writes", "writing_id"): "The name of a file, not a row ID.",
     ("capture_bookmarks", "topic_id"): "A topic slug within the plan's content_json, not a row ID.",
     ("capture_plans", "derived_from"): "Provenance of an edited plan, not followed: the plan it was edited from need not travel.",
     ("capture_persons", "default_calibration_id"): "Back-reference to a result that travels with its trial.",

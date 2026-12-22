@@ -39,6 +39,9 @@ NOT_REFERENCE_COLUMNS = {
     ("capture_bookmarks", "topic_id"),
     # The session of another computer that a capture folder came from.
     ("capture_import_rows", "source_session_id"),
+    # Names of files.
+    ("capture_folder_writes", "file_id"),
+    ("capture_folder_writes", "writing_id"),
 }
 # Referred rows that a deletion always leaves.
 KEPT_PARENTS = {"extrinsic_calibrations"}

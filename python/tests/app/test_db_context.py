@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from posetrak.db.db import (
+    video_id_for,
     create_session,
     create_mocap_session,
     SESSION_SCHEMA_VERSION,
@@ -159,6 +160,13 @@ def test_create_shot_video_inserts_row(
     assert row["actual_fps"] == pytest.approx(120.0)
     assert row["first_video_frame"] == 0
     assert row["last_video_frame"] == 999
+
+
+def test_a_video_gets_the_id_of_its_file_before_its_hash_is_known(ctx, cam_instance_id, tmp_path) -> None:
+    (tmp_path / "v.mp4").write_bytes(b"film")
+    shot_id = ctx.create_shot("s1")
+    vid_id = ctx.create_shot_video(shot_id, cam_instance_id, str(tmp_path / "v.mp4"), 120.0, 10, 1920, 1080)
+    assert vid_id == video_id_for(shot_id, tmp_path / "v.mp4")
 
 
 # ---------------------------------------------------------------------------

@@ -26,6 +26,8 @@ export const initialState = () => ({
   offload: { available: false, auto: false, delete_after: false, busy: false, capture_id: null, cameras: {}, incomplete: [] },
   // Timing of the captures by capture id, as the daemon words it (`timing_view`); null: no analysis here.
   timing: null,
+  // Whether each capture's folder can be copied as it is, by capture id: { state, text }, as the daemon words it.
+  folders: {},
   alerts: [],
   lease: { holder: null, label: null, expires_in_s: null },
   // Bookmarks of the capture being recorded, or of the last one between takes (the daemon forgets
@@ -67,6 +69,7 @@ export function applySnapshot(state, snap) {
     timing: snap.wand_analysis?.captures
       ? Object.fromEntries(Object.entries(snap.wand_analysis.captures).map(([id, r]) => [id, r.view]))
       : null,
+    folders: snap.folders ?? {},
     alerts: snap.alerts,
     lease: snap.lease ?? state.lease,
     plans: snap.plans ?? state.plans,
@@ -114,6 +117,8 @@ export function reduce(state, msg) {
       return { ...next, offload: d };
     case "wand_analysis":
       return { ...next, timing: { ...next.timing, [d.capture_id]: d.view } };
+    case "folder":
+      return { ...next, folders: { ...next.folders, [d.capture_id]: d } };
     case "plan":
       return { ...next, checklist: d.checklist, modes: { ...next.modes, selected: d.setup } };
     case "alert": {
@@ -171,6 +176,20 @@ export function timingSummary(state) {
   const waiting = { capture_id: state.captureId, number: state.capture?.number, word: "Waiting for videos", notes: [], cameras: [] };
   const last = state.captureId ? state.timing[state.captureId] ?? waiting : views[0] ?? null;
   return { last, earlier: views.filter((v) => v.attention && v.capture_id !== last?.capture_id) };
+}
+
+// The folder of the capture on the page, before the first take that of the last capture, and the others that
+// could not be written. Null while a take is being
+// started, recorded or stopped: nothing is written then.
+export function folderSummary(state) {
+  if (["starting", "recording", "stopping"].includes(state.phase)) return null;
+  const last = Object.entries(state.folders).sort(([, a], [, b]) => b.number - a.number)[0]?.[0];
+  const shown = state.captureId ?? last;
+  const failed = Object.entries(state.folders).filter(([id, f]) => id !== shown && f.state === "failed");
+  return {
+    current: state.folders[shown] ? { capture_id: shown, ...state.folders[shown] } : null,
+    failed: failed.map(([capture_id, f]) => ({ capture_id, ...f })),
+  };
 }
 
 export function formatDuration(totalSeconds) {

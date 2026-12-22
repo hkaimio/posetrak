@@ -173,6 +173,8 @@ h2 { font-size: 0.95rem; margin: 18px 0 8px; color: var(--muted); text-transform
 .offload-cam.done { border-color: var(--ok); }
 .timing { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 0.9rem; overflow-wrap: anywhere; }
 .timing summary { cursor: pointer; min-height: 32px; }
+.folder { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 6px 0; }
+.folder .fault-text,
 .timing .fault-text { color: var(--bad); }
 .incomplete { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--bad); border-radius: 8px; background: var(--panel); font-size: 0.9rem; display: grid; gap: 6px; justify-items: start; }
 .capture-info { display: grid; gap: 6px; justify-items: start; }

@@ -189,6 +189,7 @@ posetrak capture add-video CAPTURE_ID VIDEO_PATH \
 # Tracked objects (rigid props) of a capture. --marker-body is taken from the session,
 # else copied in from the registry. A name is unique within a capture, because
 # `detect run --object` and `track run-persons --object` find an object by name.
+posetrak capture person add --capture ID --name S [--skeleton ID] [--notes S]
 posetrak capture object add --capture ID --name S --marker-body ID [--notes S]
 posetrak capture object list [--capture ID]
 posetrak capture object rename ID NAME

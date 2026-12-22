@@ -302,7 +302,7 @@ CREATE TABLE IF NOT EXISTS capture_objects (
 -- registers files copied off the cameras. Other tables' shot_video_id columns reference
 -- capture_videos(id) (historical naming).
 CREATE TABLE IF NOT EXISTS capture_videos (
-    id                        TEXT PRIMARY KEY, -- UUID, calculated from shot_id and sha256 when the hash is known as the video is added (posetrak.db.db.video_id_for), else random; other tables refer to it as shot_video_id
+    id                        TEXT PRIMARY KEY, -- UUID, calculated from shot_id, the file's size and its first and last megabyte when the video is added (posetrak.db.db.video_id_for); random for a file that could not be read then, a second file of the same content in the capture, and videos of earlier versions; other tables refer to it as shot_video_id
     shot_id                   TEXT NOT NULL REFERENCES captures(id), -- the capture the video belongs to (historical column name)
     camera_instance_id        TEXT NOT NULL, -- references registry: camera_instances(id); the camera that recorded the video
     file_path                 TEXT NOT NULL, -- path of the file; relative paths are resolved against the registry's project_root, in the capture.db of a capture folder against that folder
@@ -1641,6 +1641,22 @@ CREATE TABLE IF NOT EXISTS capture_import_rows (
     content_sha256    TEXT NOT NULL, -- SHA-256 of the row's content as it arrived (posetrak.db.capture_db.content_sha256): without paths, the session and other values that belong to one computer
     import_number     INTEGER NOT NULL, -- 1, 2, ... in the order the two computers imported the capture from each other; the higher of two records of a row is the newer
     PRIMARY KEY (capture_id, source_session_id, table_name, row_key)
+);
+
+-- Whether the capture.db in a capture's folder is up to date: one row per capture that has a folder. Written by
+-- posetrak.db.folder_writer, by an import and, when a recording starts, by the capture daemon. A capture.db holds one row,
+-- with only capture_id and file_id: file_id is that file's own name.
+CREATE TABLE IF NOT EXISTS capture_folder_writes (
+    capture_id     TEXT PRIMARY KEY REFERENCES captures(id), -- captures.id of the capture in the folder
+    folder         TEXT, -- absolute path of the capture folder on this computer, used while no video of the capture is in one; NULL where only the videos tell it
+    kept_by        TEXT, -- absolute path of the session database that keeps the folder up to date by itself: the one that recorded or imported the capture, or in which a person asked for it. A copied or moved session database has another path than this and writes nothing by itself. NULL: none does
+    kept_on        TEXT, -- name of the computer kept_by is a path on; NULL with kept_by
+    file_id        TEXT, -- the capture.db this session last wrote or imported: file_id of the row in that file, or 'SIZE:MTIME_NS' (bytes, nanoseconds) for a file without one. Another file in the folder has work that is not in this session and is not replaced. NULL: none yet
+    writing_id     TEXT, -- file_id of a write that was started and has not ended, or was interrupted; NULL: none
+    content_sha256 TEXT, -- SHA-256 of what the capture's rows looked like at the last complete write (posetrak.db.folder_writer.capture_state_sha256); the capture has changed since when it differs. NULL: must be written
+    written_at     TEXT, -- UTC time of the last complete write, ISO 8601; NULL: never
+    duration_s     REAL, -- how long that write took, seconds; a long one is not repeated after every change
+    error          TEXT -- why the last write failed, a sentence for the user; NULL: it did not
 );
 
 -- Policy-bearing configurations are deliberately distinct from legacy anchor configs.

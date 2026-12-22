@@ -79,7 +79,8 @@ written.
 ## capture.db
 
 A session database (`session_schema.sql`, version in `PRAGMA user_version`) that holds exactly one capture.
-`posetrak capture write-folder --capture N` writes it and brings `capture.json` and `timing/` up to date.
+It is written by itself (see [below](#when-it-is-written)) or with `posetrak capture write-folder --capture N`,
+which also brings `capture.json` and `timing/` up to date.
 It is written beside the old file as `capture.db.partial` and takes its name in one step, so a reader never
 sees half of it; if a program has the old one open, Windows refuses that and the old file stays. Nobody
 works in it. Written and read by `posetrak.db.capture_db`.
@@ -95,6 +96,35 @@ works in it. Written and read by `posetrak.db.capture_db`.
 Paths of files inside the folder are stored relative to it, so the folder can be moved; a video outside it
 keeps its full path. A camera calibration made from another capture comes without that capture:
 `source_capture_label` names it with its number ("40 Wand dance").
+
+### When it is written
+
+| Written by | When |
+|---|---|
+| capture daemon | after STOP, after a video is copied, when a timing is finished, and before it stops |
+| main application | one minute after the last change, after a finished run, before the session is closed |
+| either | when it opens a session whose folder is behind, for example after a crash |
+
+- **Only the session file in charge of a folder writes it by itself**, `capture.json` included: the one that
+  recorded the capture or imported the folder, or in which a person used **Write now** or `capture write-folder`.
+  It is recorded by its path and computer (`kept_by`, `kept_on`), so a copied or moved session file, and a
+  capture from before this was recorded, writes nothing until a person asks. A copy says which file is in charge;
+  after **Write now** there, the other one no longer writes to the folder.
+- **Nothing is written while a take is recording**, except `capture.json`. The daemon holds the lock file
+  `<session>.recording` meanwhile, and a write in progress stops.
+- A capture whose last write took more than 10 seconds is written only on closing and with **Write now**.
+- One program writes at a time (lock file `<session>.folder-writer`). Both locks end with the program that holds
+  them, also when it is killed; the files stay and mean nothing.
+- The writer is a program of its own with low priority (`python -m posetrak.db.folder_writer SESSION`). It
+  compares a hash of the capture's rows with the one of the last write (`capture_folder_writes`), so it does not
+  matter which program changed something, and nothing is written when nothing changed.
+- A failed write leaves the old file and is tried again after five minutes.
+- A `capture.db` that this session neither wrote nor imported is **not replaced**: it can hold work from another
+  computer. The message says to import the folder first. Nothing is imported by itself.
+
+The capture page and the phone show the state: "Folder up to date · 14:32", "Folder: changes not written yet",
+"Folder could not be written: reason", "Folder is not kept up to date by this session". `posetrak capture show N`
+prints the same. The application's **Show folder** writes what is missing first, if the session is in charge.
 
 ### Importing it, also again
 
@@ -133,9 +163,10 @@ written: videos, camera events, bookmarks and timings.
 the videos, camera events, bookmarks and timings come from `capture.json`, and the import says to update
 Posetrak to get the trials and calibrations. Importing again after the update brings them.
 
-**Video ids.** The id of a video whose hash is known when it is added is calculated from the capture's id
-and the hash (`posetrak.db.db.video_id_for`), so the same file added on two computers is one video. A video
-added in the application before its hash is known has a random id; the import recognises its content and
+**Video ids.** The id of a video is calculated from the capture's id, the file's size and its first and last
+megabyte when it is added (`posetrak.db.db.video_id_for`), so the same file added on two computers is one
+video, also before its hash is known. The import compares the full hashes, and calculates one that is missing.
+A video with an id from an earlier version keeps it; the import recognises its content under another id and
 lists it instead of adding it twice.
 
 ## Import without capture.db

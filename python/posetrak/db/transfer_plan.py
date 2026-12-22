@@ -638,7 +638,8 @@ def _build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=Fa
 
     A table copy takes the captures, trials, runs and sequences of ``roots`` as
     they are; a policy transfer widens each capture to everything in its scope.
-    ``only_capture`` makes a table copy of everything about that capture and of no other.
+    ``only_capture`` makes a table copy of everything about that capture and of no other; tables of
+    ``skip_tables`` are then not read as belonging to it either.
     """
     from .db import SESSION_SCHEMA_VERSION
 
@@ -651,7 +652,7 @@ def _build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=Fa
     children = CHILDREN
     if only_capture:
         children = tuple(c for c in CHILDREN if c[:2] != ("scene_marker_bodies", "session_id"))
-        children += CAPTURE_CHILDREN
+        children = tuple(c for c in children + CAPTURE_CHILDREN if c[0] not in graph.skip)
     elif table_copy:
         children += (("session_cameras", "session_id", "mocap_sessions", "id"),)
         if scope not in {"full", "detection-only"}:

@@ -48,8 +48,8 @@ IDS = {table: f"SELECT id FROM {table} ORDER BY id" for table in (
 def test_ids_stay_the_same_on_a_computer_with_its_own_registry(rig, tmp_path) -> None:  # noqa: F811
     folder = _laptop_capture(rig)
     laptop = _path(rig.session)
-    for capture, vid, sha in _rows(laptop, "SELECT shot_id, id, sha256 FROM capture_videos"):
-        assert vid == video_id_for(capture, sha)
+    for capture, vid, path in _rows(laptop, "SELECT shot_id, id, file_path FROM capture_videos"):
+        assert vid == video_id_for(capture, path)
     _rows(laptop, "INSERT INTO trials (id, capture_id, name) SELECT 'trial', id, 'Ikkyo' FROM captures")
     _write(laptop, rig.registry_path)
     pc, registry = _workstation(tmp_path)

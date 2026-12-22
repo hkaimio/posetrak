@@ -12,9 +12,10 @@ from posetrak.analysis import wand_capture
 from posetrak.analysis import wand_demonstrator as service
 from posetrak.cli.main import main
 from posetrak.db.camera_timings import choose, read_cameras
-from posetrak.db.capture_db import import_capture_db, write_capture_db
+from posetrak.db.capture_db import import_capture_db, open_capture_db, take_charge, write_capture_db
 from posetrak.db.capture_json import copy_timing
 from posetrak.db.db import create_session, open_session
+from posetrak.db.folder_writer import folder_state, write_folder
 from posetrak.db.sync_repository import same_timing
 from posetrak.db.trial_sync import (
     create_pinned_trial, set_trial_effective_config, trial_effective_config, trial_timing, trial_work_timings,
@@ -289,6 +290,50 @@ def test_finished_cameras_move_with_the_capture_folder(rig, tmp_path):
     assert rig.selected()
     result = rig.run("v0 v1 v2 v3", "on-pc")
     assert rig.calls == [] and list(result["left_out"]) == ["camera3"]
+
+
+def test_the_capture_folder_follows_each_stored_camera(rig, tmp_path, monkeypatch):
+    """Also the cameras of a stopped analysis, which are in no timing of the capture."""
+    rig.make(3)
+    folder = tmp_path / "capture-001"
+    folder.mkdir()
+    take_charge(rig.conn, "capture", folder)
+    rig.conn.commit()
+
+    def state():
+        return folder_state(rig.conn, "capture").state
+
+    def in_folder():
+        with open_capture_db(folder) as conn:
+            return dict(conn.execute("SELECT video_id, bundle FROM camera_timings"))
+
+    write_folder(rig.conn, "capture", folder)
+    assert state() == "current" and in_folder() == {}
+
+    decode = decoder(rig.bundle, rig.calls)
+
+    def stop(request, **kw):
+        if request["videos"][0]["video_id"] == "v2":
+            raise InterruptedError("stopped")
+        decode(request, **kw)
+
+    monkeypatch.setattr(wand_capture, "analyze_reusable_wand_capture", stop)
+    request, sources = service.capture_inputs("capture", list_wand_videos(rig.conn, "capture"), rig.target, {})
+    with pytest.raises(InterruptedError):
+        service.analyze(rig.conn, "capture", request=request, sources=sources, workers=1,
+                        output=tmp_path / "runs" / "stopped")
+    rig.conn.commit()
+    assert state() == "pending"
+    write_folder(rig.conn, "capture", folder)
+    assert state() == "current" and set(in_folder()) == {"v0", "v1"}
+    assert all(read_cameras(folder / bundle)[0].video_id == video for video, bundle in in_folder().items())
+
+    # Where the files are on this computer is nothing the folder has to know.
+    assert rig.conn.execute("UPDATE camera_timings SET bundle = 'elsewhere'").rowcount == 2
+    rig.conn.commit()
+    assert state() == "current"
+    rig.conn.execute("DELETE FROM camera_timings WHERE video_id = 'v1'")
+    assert state() == "pending"
 
 
 def test_an_older_session_gets_the_table_and_who_chose_each_trials_timing(rig):

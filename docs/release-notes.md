@@ -287,6 +287,11 @@ Coded-marker and reflective dot detection, adding dots to a person sequence
 (`sequence add-dots`), dot proposals and review, and the mask filter for dots work on wand
 timing. Dot detection needs one video file per camera.
 
+Each camera is timed once. A camera whose video arrives later, or that failed, is added without reading
+the other videos again (`posetrak sync analyze --capture N`, or `--camera LABEL` for one camera), and a
+newer timing takes the place of one that was selected automatically, never of one you selected. See
+[the guide](user-guide/wand-sync.md#concepts).
+
 `posetrak extrinsics set-floor` chooses the floor of a stored wand result again from one or more
 of the times the wand lay still, without a new analysis. Results made before this update have to
 be analysed again first.

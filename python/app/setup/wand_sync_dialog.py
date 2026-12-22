@@ -485,6 +485,8 @@ class CreateWandSyncDialog(QDialog):
             text = f"decoding {event['percent']} %"
         elif stage == "tracking" and "frames" in event:
             text = f"tracking, {event['frames']} frames"
+        elif stage == "clock_validation":
+            text = "checking the clock"
         elif stage == "finished":
             text = f"finished: {event.get('status', 'unknown')}"
         if row in self._first_pass:
@@ -517,6 +519,8 @@ class CreateWandSyncDialog(QDialog):
             *level_lines(qualification.get("camera_levels"), camera_names(self._conn)),
             *explain(qualification["reasons"], camera_names(self._conn)),
         ]
+        names = camera_names(self._conn)
+        lines += [f"{names.get(c, c)} is left out: {why}" for c, why in result.get("left_out", {}).items()]
         if self._reused_analysis:
             lines.append("The stored analysis of the same inputs was used; "
                          "the videos were not analysed again.")

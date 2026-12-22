@@ -603,11 +603,16 @@ class CalibrateWindow(_JobWindow):
         self.name_edit.setPlaceholderText(f"{subject} placements {n}")
         self.setWindowTitle(f"Calibrate markers · {subject}")
 
+    def _poses_on(self, sync: str | None) -> list[Candidate]:
+        """The pose runs on the given timing or on none; all of them without a timing."""
+        from posetrak.db.sync_repository import same_timing
+        return [c for c in self._pose_all if None in (sync, c.sync_id) or same_timing(self._conn, sync, c.sync_id)]
+
     def _choose_runs(self) -> None:
         t0, t1 = self.time.range
         self.dots_line.set_candidates(self._dots, t0, t1, self._manual.get("dots"), self._prefer_dots)
         sync = self.dots_line.current.sync_id if self.dots_line.current else None
-        poses = [c for c in self._pose_all if sync is None or c.sync_id in (None, sync)]
+        poses = self._poses_on(sync)
         self.pose_line.set_candidates(poses, t0, t1, self._manual.get("pose"))
         self.mask_line.set_candidates(self._masks, t0, t1, self._manual.get("mask"), only_covering=True)
         self._fill_parts()
@@ -620,7 +625,7 @@ class CalibrateWindow(_JobWindow):
 
         dots = pick("dots", self._dots)
         sync = dots.sync_id if dots else None
-        pose = pick("pose", [c for c in self._pose_all if sync is None or c.sync_id in (None, sync)])
+        pose = pick("pose", self._poses_on(sync))
         return [("dots", dots.spans if dots else []), ("pose", pose.spans if pose else [])]
 
     def _fill_parts(self) -> None:

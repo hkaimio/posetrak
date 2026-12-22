@@ -1984,6 +1984,30 @@ BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_sync_recording_spaces_delete BEFORE DELETE ON sync_recording_spaces
 BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
 
+-- The timing of one camera of a capture: what an analysis read from one video, by itself. A row is never
+-- changed, except for `bundle`; a better timing of the same video is another row. Written by `posetrak sync
+-- analyze`, the timing dialog, the capture daemon and `posetrak capture import`. The capture's timing
+-- (sync_configs with sync_wand_analyses) is put together from these without reading the videos again; its
+-- manifest names the rows it was made from.
+CREATE TABLE IF NOT EXISTS camera_timings (
+    id                        TEXT PRIMARY KEY, -- SHA-256 over the inputs, the result and the evidence files, so the same timing has the same id on every computer
+    video_id                  TEXT NOT NULL REFERENCES capture_videos(id), -- the video that was timed
+    video_sha256              TEXT NOT NULL, -- SHA-256 of the file that was read
+    mode                      TEXT NOT NULL CHECK (mode IN ('whole')), -- how much of the video was read: 'whole' = the analysis of the whole take
+    status                    TEXT NOT NULL CHECK (status IN ('fine_decoded', 'ambiguous', 'coarse_only', 'not_found')), -- what the decoder found: a fine clock, contradicting ones, the slow code only, or nothing
+    input_sha256              TEXT NOT NULL, -- SHA-256 over everything the result depends on (video, target, options, camera mode, lens, readout), not the decoder version; a video with a usable row of the same value is not decoded again
+    target_sha256             TEXT NOT NULL, -- fingerprint of the wand or beacon target
+    camera_mode_id            TEXT NOT NULL, -- camera_modes.id the video was recorded in
+    intrinsics_calibration_id TEXT, -- intrinsics_calibrations.id of the lens used; NULL if the analysis named none
+    readout_ms                REAL, -- sensor readout given to the analysis, milliseconds; NULL when it was fitted from the video (moving target)
+    options_json              TEXT NOT NULL, -- JSON: the decoder options, defaults included
+    clocks_json               TEXT NOT NULL, -- JSON list, one per run of continuous time stamps in the file: pts_segment, rate (s/s) and offset_s of beacon time = file time * rate + offset_s; both null without a fine clock
+    decoder_json              TEXT, -- JSON: package, version, algorithm and source hash of the decoder; NULL if the result did not record it
+    bundle                    TEXT NOT NULL, -- folder of the evidence files on this computer; in a capture.db the path relative to the capture folder
+    created_at                TEXT NOT NULL  -- UTC time the row was written, ISO 8601
+);
+CREATE INDEX IF NOT EXISTS idx_camera_timings_input ON camera_timings(video_id, input_sha256);
+
 -- Completed immutable analysis manifests and qualification, alongside normalized maps.
 -- External artifact paths are relative names/content hashes in the manifest, not DB owners.
 CREATE TABLE IF NOT EXISTS sync_wand_analyses (
@@ -1994,8 +2018,9 @@ CREATE TABLE IF NOT EXISTS sync_wand_analyses (
     qualification_sha256 TEXT NOT NULL -- SHA256 of canonical qualification_json; detects changed qualification contents
 );
 
--- The selected wand timing of a capture. Written by `posetrak sync select` and the timing dialog, and for a
--- ready result of a capture without a row by the capture daemon and `posetrak capture import`.
+-- The selected wand timing of a capture. Written by `posetrak sync select` and the timing dialog, and by the
+-- capture daemon and `posetrak capture import` for a usable result when the capture has no row, or one that
+-- was not chosen by a person and covers no camera that the result lacks.
 -- Existing automatic legacy selection/readers do not consult this opt-in pointer.
 CREATE TABLE IF NOT EXISTS capture_sync_selections (
     capture_id TEXT PRIMARY KEY REFERENCES captures(id) ON DELETE CASCADE, -- owning captures.id
@@ -2010,6 +2035,7 @@ CREATE TABLE IF NOT EXISTS trial_sync_config_history (
     sync_config_id TEXT NOT NULL REFERENCES sync_configs(id), -- configuration made effective
     set_at TEXT NOT NULL, -- UTC time of the change
     reason TEXT, -- optional operator explanation
+    selected_by TEXT NOT NULL DEFAULT 'manual' CHECK (selected_by IN ('manual', 'automatic')), -- who chose it: 'manual' a person, 'automatic' the program, at the trial's first run or as the default of a new trial. An 'automatic' choice follows versions of the same timing that cover more cameras
     UNIQUE (trial_id, id)
 );
 

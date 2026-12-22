@@ -145,7 +145,7 @@ python/
 │   └── mcp/                Read-only MCP diagnostic server (posetrak-mcp)
 │
 ├── pipeline/               Standalone pipeline tools
-├── tools/                  Utility scripts (param_sweep.py, etc.)
+├── tools/                  Utility scripts
 └── tests/                  pytest suite
 ```
 

@@ -5,6 +5,7 @@
 import json
 from pathlib import Path
 import threading
+import time
 
 import pytest
 from click.testing import CliRunner
@@ -149,7 +150,8 @@ def test_service_refusal_is_shown_verbatim(qapp, wand, monkeypatch):
     seen = {}
 
     def refuse(request, *, sources, output, **_):
-        seen.update(request=request, sources=sources, output=output)
+        seen.setdefault("sources", set()).update(sources)
+        seen["output"] = output
         raise ValueError("Ordered complete chapters required")
 
     monkeypatch.setattr(wand_demonstrator, "_decoder_required", lambda: None)
@@ -161,8 +163,8 @@ def test_service_refusal_is_shown_verbatim(qapp, wand, monkeypatch):
     _finish(qapp, dialog)
 
     assert dialog.status.text().splitlines()[0] == "Ordered complete chapters required"
-    assert set(seen["sources"]) == {"v0", "v1", "v2"}
-    assert str(seen["output"]).startswith(output)
+    assert seen["sources"] == {"v0", "v1", "v2"}
+    assert Path(output).parent / "cameras" in seen["output"].parents
     assert dialog.output_edit.text() != "" and _configs(conn) == before
     assert dialog.start_button.isEnabled()
 
@@ -350,10 +352,15 @@ def test_short_memory_runs_fewer_files_at_once(qapp, wand, monkeypatch):
     one = max(wand_capture.worker_memory_bytes(*size) for size in sizes)
     monkeypatch.setattr("app.setup.wand_sync_dialog._available_memory",
                         lambda: 2 * one / wand_capture.MEMORY_SHARE)
-    seen = {}
+    now, most, lock = [], [], threading.Lock()
 
     def run(request, *, workers, **_):
-        seen["workers"] = workers
+        with lock:
+            now.extend([1] * workers)
+            most.append(len(now))
+        time.sleep(0.1)
+        with lock:
+            now.pop()
         raise ValueError("stop here")
 
     monkeypatch.setattr(wand_demonstrator, "_decoder_required", lambda: None)
@@ -363,7 +370,7 @@ def test_short_memory_runs_fewer_files_at_once(qapp, wand, monkeypatch):
 
     dialog.start_button.click()
     _finish(qapp, dialog)
-    assert seen["workers"] == 2
+    assert max(most) == 2
 
 
 def test_no_start_without_memory_for_one_file(qapp, wand, monkeypatch):

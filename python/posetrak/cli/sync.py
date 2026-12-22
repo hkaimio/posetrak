@@ -13,6 +13,7 @@ from pathlib import Path
 import click
 from posetrak.analysis import wand_demonstrator as service
 from posetrak.analysis.wand_first_pass import first_pass_dir
+from posetrak.cli._camera import resolve_camera_instance
 from posetrak.cli.session import sync_group
 
 
@@ -58,6 +59,9 @@ def session_database(function):
 @sync_group.command("analyze")
 @session_database
 @click.option("--capture", "capture_id", required=True, help="Capture number, id or unique id prefix.")
+@click.option("--camera", "cameras", multiple=True, metavar="LABEL",
+              help="Time this camera and put it together with those timed before; repeat for several "
+                   "(default: every camera that is not timed yet).")
 @click.option("--output", type=click.Path(path_type=Path),
               help="New analysis directory. Default: <session>.wand-analyses/<time> beside the session.")
 @click.option("--bundle", type=click.Path(exists=True, file_okay=False, path_type=Path))
@@ -77,6 +81,7 @@ def analyze(
     ctx,
     database,
     capture_id,
+    cameras,
     output,
     bundle,
     request,
@@ -87,7 +92,12 @@ def analyze(
     resource_cap,
     cache,
 ):
-    """Run native decode, numerical validation, qualification and idempotent storage.
+    """Time the cameras that are not timed yet and store the timing of the capture.
+
+    Each camera is timed once, by itself, and stays as it is; the capture's timing is put
+    together from the cameras without reading their videos again. After a stop or a failure the
+    same command goes on with the cameras that are missing. A camera that failed or does not
+    agree with the others is left out of the timing and named.
 
     With neither --bundle nor --request and --sources, the capture's videos are
     analyzed as the "Create wand sync" dialog does by default: every video with
@@ -98,8 +108,8 @@ def analyze(
     Use --bundle to reuse retained numeric artifacts instead of decoding videos.
     Analysis never selects. Progress is JSONL on stderr; final output follows --json.
     """
-    if (target or check_windows) and (bundle or request or sources):
-        raise click.UsageError("--target and --check-windows replace --request/--sources and --bundle")
+    if (target or check_windows or cameras) and (bundle or request or sources):
+        raise click.UsageError("--camera, --target and --check-windows replace --request/--sources and --bundle")
     request = service.read_request(request) if request else None
     sources = service.read_json(sources) if sources else None
     output = output or service.default_output(database)
@@ -120,8 +130,11 @@ def analyze(
             _prepare_videos(conn, database, capture_id, static)
             request, sources = service.default_inputs(
                 conn, capture_id, target_path=target, validation_windows=check_windows)
-            click.echo(f"Analyzing {len(sources)} video(s), {request['options']['validation_windows']} "
-                       f"check windows per camera, into {output}", err=True)
+            if cameras:
+                sources = _only(conn, capture_id, sources, {resolve_camera_instance(conn, c): c for c in cameras})
+                request["videos"] = [v for v in request["videos"] if v["video_id"] in sources]
+            click.echo(f"Timing {len(sources)} camera(s), those timed before without reading their videos, "
+                       f"into {output}", err=True)
         result = service.analyze(
             conn,
             capture_id,
@@ -140,6 +153,39 @@ def analyze(
         if ctx.obj.get("json_mode")
         else service.render_summary(result)
     )
+
+
+def _only(conn, capture_id, sources, cameras):
+    """Keep the sources of *cameras* and of the cameras timed before.
+
+    Args:
+        conn: The session.
+        capture_id: The capture.
+        sources: ``{video id: source}`` of the cameras that can be timed.
+        cameras: ``{camera instance id: the name given}``.
+
+    Returns:
+        The kept ``{video id: source}``.
+
+    Raises:
+        ValueError: If one of *cameras* has no video that can be timed.
+    """
+    missing = cameras.keys() - {s["camera_id"] for s in sources.values()}
+    if missing:
+        raise ValueError("No video that can be timed: " + ", ".join(sorted(cameras[c] for c in missing)))
+    timed = {row[0] for row in conn.execute(
+        "SELECT t.video_id FROM camera_timings t JOIN capture_videos v ON v.id=t.video_id WHERE v.shot_id=?",
+        (capture_id,))}
+    return {key: s for key, s in sources.items() if s["camera_id"] in cameras or key in timed}
+
+
+def _camera_lines(conn, capture_id):
+    """One dict per camera of the capture: its label and, when it is timed, its newest stored timing."""
+    return [dict(camera=label, status=status, created_at=created, timings=count) for label, status, created, count
+            in conn.execute(
+                "SELECT c.label,t.status,MAX(t.created_at),COUNT(t.id) FROM capture_videos v "
+                "JOIN camera_instances c ON c.id=v.camera_instance_id LEFT JOIN camera_timings t ON t.video_id=v.id "
+                "WHERE v.shot_id=? GROUP BY c.id ORDER BY c.label", (capture_id,))]
 
 
 def _prepare_videos(conn, database, capture_id, static=False):
@@ -250,7 +296,7 @@ def select(
 @session_database
 @click.option("--sync-config", "config_id", help="Report this stored timing in full.")
 @click.option("--capture", "capture_id", metavar="N|ID",
-              help="List the stored timings of a capture (its number or id) and its ingestion analysis.")
+              help="List the stored timings of a capture (its number or id), its cameras and its ingestion analysis.")
 @click.option("--state-root", type=click.Path(path_type=Path),
               help="The capture daemon's wand_output_dir, when it is not beside the session.")
 @click.pass_context
@@ -277,11 +323,17 @@ def summary(ctx, database, config_id, capture_id, state_root):
                 state = dict(capture_id=capture_id, state="stored", reason=None,
                              config_id=current.config_id, outcome=current.status)
             if ctx.obj.get("json_mode"):
-                click.echo(json.dumps(dict(state, timings=[asdict(t) for t in stored])))
+                click.echo(json.dumps(dict(state, timings=[asdict(t) for t in stored],
+                                           camera_timings=_camera_lines(conn, capture_id))))
                 return
             click.echo(f"Capture {capture_id}: {len(stored)} stored timing{'' if len(stored) == 1 else 's'}")
             for timing in stored:
                 click.echo(_timing_line(timing))
+            for line in _camera_lines(conn, capture_id):
+                state_text = "not timed" if line["status"] is None else (
+                    f"timed {line['created_at'][:16].replace('T', ' ')} UTC"
+                    + ("" if line["status"] == "fine_decoded" else f", without fine timing ({line['status']})"))
+                click.echo(f"  camera {line['camera']}: {state_text}")
             if analysed_here or not stored:
                 view = timing_view(state)
                 click.echo(f"Ingestion analysis: {view_line(view)}")

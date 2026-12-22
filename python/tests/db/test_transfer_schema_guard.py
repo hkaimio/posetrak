@@ -43,6 +43,8 @@ OMITTED_TABLES = frozenset({"capture_folder_writes", "trial_sync_config_pointers
 
 COLUMN_EXCEPTIONS = {
     ("camera_mode_readouts", "sync_config_id"): "Provenance of a readout, possibly of another session; the table is not transferred.",
+    ("camera_timings", "camera_mode_id"): "What the camera was timed with; a record, not followed.",
+    ("camera_timings", "intrinsics_calibration_id"): "What the camera was timed with; a record, not followed.",
     ("capture_import_rows", "source_session_id"): "The session on another computer that the capture came from.",
     ("capture_folder_writes", "file_id"): "The name of a file, not a row ID.",
     ("capture_folder_writes", "writing_id"): "The name of a file, not a row ID.",

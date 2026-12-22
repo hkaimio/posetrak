@@ -53,7 +53,7 @@ a digest of the decoder package's code), covered by the bundle's artifact hashes
 
 `CaptureOffloader._run` calls the hook when a copy has ended, with every camera that recorded the capture
 (its start events, its manifest and the cameras of the copy) and why the video of some did not arrive.
-The cameras that can be analysed are analysed, from two up. A camera can be when it has exactly one
+The cameras that can be analysed are analysed, also a single one. A camera can be when it has exactly one
 registered video with `verify_status='ok'`, collection provenance, source SHA-256, the mode it was armed
 with and a lens, and for a static target a stored readout of its mode. Every other camera is listed in
 the record's `cameras` with its reason (copying failed, copy by hand, no lens and the commands that give
@@ -63,10 +63,45 @@ Each camera has its own model, mode, readout and lens; they need not be the same
 for HERO13 cameras in Linear 4K/120 mode only, so this does not establish the accuracy of other camera
 families or of mixed frame rates. A take in several files per camera is not supported.
 
-A camera whose video arrives while its capture is analysed starts another analysis afterwards. A stored
-analysis is bound to the videos it was made from, so it stays valid when another camera's video is added.
-A selected timing is not replaced by a later one with more cameras; the state says so and names the
-command that selects it.
+A camera whose video arrives while its capture is analysed starts another analysis afterwards, which
+reads only that camera's video. A stored analysis is bound to the videos it was made from, so it stays
+valid when another camera's video is added.
+
+## One timing per camera, and one per capture
+
+**A camera is timed by itself.** The analysis of a video uses nothing of the other cameras. Its result is a
+`camera_timings` row and a bundle folder with only that camera. The row never changes; its `input_sha256`
+covers what the result depends on: the video's hash, the target, the decoder options, the camera mode, the
+lens and the readout. A video with a usable row of the same inputs is not decoded again, on whichever
+computer it was made. After another choice of lens or target the camera is timed again and gets a second row.
+The decoder version is recorded and is not part of the inputs, so an update of the decoder does not make
+finished work obsolete. The number of check windows is not either: a camera checked with at least as many as
+wanted is used.
+
+**The capture's timing is put together from these without decoding** (`posetrak/db/camera_timings.py`). The
+combined bundle has the files of an analysis of all cameras at once, and the per-camera arrays are copied
+byte for byte, so a camera's clock is the same in every version. Each version is a new `sync_configs` row;
+the earlier ones stay. The same cameras always give the same bundle.
+
+**Every camera is checked against the others before a version is stored.** A camera is left out, and named
+with the reason, when
+
+- its recording starts more than 10 s away from the time logged for it, or shares no moment with the group
+  that the cameras timed before belong to: its video is of another take;
+- its analysis failed twice;
+- it is what makes the timing need a look, and the timing of the others is usable without it.
+
+The cameras of the timing in use are never the ones left out for a newcomer. When two new cameras disagree,
+nothing tells which is wrong: both stay, and the timing needs a look.
+
+**Versions that only add cameras are one timing.** When every clock of one version is in the other unchanged,
+work made on either is used on both: a trial whose runs used two versions asks nothing, and dot detections
+made on the earlier one are found (`sync_repository.same_timing`).
+
+**Stop, failure and moves.** Each camera is committed when it is done. After a stop, a crash or a failed camera
+the next analysis goes on with the cameras that are missing; a camera whose files are damaged is read again.
+The finished cameras are in the capture folder (`timing/`), so the same holds after a move to another
+computer.
 
 Preparation reads the explicit session through its own read-only connection off the event loop.
 It authenticates the copied bytes and checks file identity/size/mtime across a settling interval;
@@ -103,7 +138,8 @@ Normal cancellation follows the existing bounded sibling-cleanup and numeric-val
 There are at most **two analysis attempts per unchanged input identity**, including attempts interrupted
 by a killed daemon; a daemon that is stopped uses up none. Worker failure gets one immediate retry; there is no infinite retry loop or timer. Missing
 inputs/decoder, stale input and explicit cancellation are not automatically retried. New verified inputs
-produce a new identity. A retry asked for by a person starts the count again: it always tries.
+produce a new identity. A camera that fails is tried once more at once and then left out until a retry;
+the record's `failed_cameras` keeps its reason. A retry asked for by a person starts the count again: it always tries.
 A source mode change requires corrected/re-finalized registration, not an acknowledgement override.
 
 **Recording comes first.** From START to the end of STOP no analysis starts, and a running one pauses: its
@@ -119,23 +155,36 @@ preserved.
 
 ## Automatic selection
 
-When a capture has no selected timing, a `ready` result is selected: by the daemon when it has stored
-the result, and by `posetrak capture import` for a result that came with the capture folder. Both go
-through `select_ready_timing`, which uses the same revalidation and writes the same record as
-`posetrak sync select`. A `partial` or `needs-attention` result is never selected automatically, and an
-existing selection is never replaced. If the revalidation refuses, the result stays stored and
+A `ready` result is selected by itself: by the daemon when it has stored the result, and by
+`posetrak capture import` for a result that came with the capture folder. So is a `partial` one whose only
+notes are that its two cameras could not be compared, or that a camera has no fine timing
+(`wand_qualification.selects_itself`). Both go through `select_ready_timing`, which uses the same
+revalidation and writes the same record as `posetrak sync select`. Any other `partial` and every
+`needs-attention` result waits for a person. If the revalidation refuses, the result stays stored and
 unselected; the daemon records the reason as `selection_error`, the import prints it.
 
 `capture_sync_selections.selected_by` says who chose: `daemon`, `import`, or `manual` for a person. A person's
 choice made on the capture computer stays `manual` after the import (`selected_by` in `capture.json`), and a
-person who selects a timing that was chosen automatically makes it theirs. Only an automatic choice may ever
-be replaced automatically; today none is.
+person who selects a timing that was chosen automatically makes it theirs. Only an automatic choice is
+replaced automatically, and only by a result that has all its cameras. After a person's choice the state says
+"A newer timing is available" with the command that selects it.
+
+A trial's fixed timing records the same (`trial_sync_config_history.selected_by`). One that was fixed
+automatically follows to a version of the same timing with more cameras; a person's stays where it is.
+
+| Cameras | Result |
+|---|---|
+| one timed | *1 of 5 cameras timed*; nothing is selected |
+| two that agree | *Ready*, selected |
+| two that share too little to be compared | *Ready, see notes*, selected with the note |
+| two that disagree | *Needs a look*; nothing is selected and neither is left out |
+| three and more | a camera that does not fit is left out and named; the rest is judged without it |
 
 ## Visibility and operator commands
 
 The existing `GET /api/state` and WebSocket event stream expose `wand_analysis` state/events. States
 are `queued`, `running`, `stored` (plus qualification outcome), `not_analyzed` (plus reason/last error),
-and `stale`. A stored result can be `partial` or `needs-attention`; those are stored unselected.
+and `stale`. A stored result can be `partial` or `needs-attention`; see [Automatic selection](#automatic-selection).
 The operational record includes attempts, progress, timing and the immutable configuration ID/summary.
 
 Each record comes with a `view`: the state in the words an operator reads. `timing_view` builds it for the
@@ -143,7 +192,7 @@ phone page and `posetrak sync show`, so that both say the same.
 
 | Words | State |
 |---|---|
-| Waiting for videos | fewer than two cameras' videos are here |
+| Waiting for videos | no camera's video is here |
 | Queued | waits for its turn |
 | Timing… · 3 of 5 cameras · 40 % | runs; the percentage covers reading the videos of all cameras |
 | Paused while recording | continues after STOP |
@@ -167,8 +216,9 @@ posetrak -s /data/session.db --json sync show --sync-config CONFIG
 ```
 
 The capture form (a capture number or id) lists every timing stored for the capture, wherever it was
-analysed, with its state in words and which one is selected; it adds the operational record when that is
-not simply `stored`. With `--json` the timings are under `timings`. Stored status describes the completed
+analysed, with its state in words and which one is selected, and every camera with when it was timed or
+*not timed*; it adds the operational record when that is
+not simply `stored`. With `--json` the timings are under `timings` and the cameras under `camera_timings`. Stored status describes the completed
 job; after external input changes, re-finalize/retry to update that status. The config-ID form revalidates
 stored host bindings. Neither form selects; `posetrak sync select` does.
 

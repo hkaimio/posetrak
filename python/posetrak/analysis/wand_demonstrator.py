@@ -2,16 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """Offline, explicitly addressed wand admission on disposable session copies."""
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 import datetime
 import json
 import math
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from posetrak.analysis.native_video import (
@@ -19,10 +22,12 @@ from posetrak.analysis.native_video import (
     check_calibration_orientation,
     file_view,
 )
+from posetrak.db import camera_timings
 from posetrak.db.db import SESSION_SCHEMA_VERSION
 from posetrak.db.wand_analysis import (
     _bindings,
     _transaction,
+    list_wand_videos,
     read_wand_bundle,
     load_wand_analysis,
     store_wand_candidate,
@@ -37,6 +42,18 @@ from posetrak.sync.qualification_text import state_word
 
 class StaleInputs(ValueError):
     """Previously admitted inputs no longer match their authenticated bindings."""
+
+
+class CamerasFailed(RuntimeError):
+    """No camera of an analysis could be timed.
+
+    Args:
+        errors: Camera id -> why.
+    """
+
+    def __init__(self, errors):
+        super().__init__("; ".join(dict.fromkeys(errors.values())))
+        self.errors = errors
 
 
 def read_json(path):
@@ -251,7 +268,6 @@ def default_inputs(session, capture_id, *, videos=None, target_path=None, valida
         OSError: If the target file cannot be read.
     """
     from posetrak.data.wand import TARGET_PATH
-    from posetrak.db.wand_analysis import list_wand_videos
 
     target, options = read_target(target_path or TARGET_PATH)
     if videos is None:
@@ -362,6 +378,7 @@ def render_summary(value):
         f"  {r['camera_id']} {r['video_id']} [{r['first_frame']}, {r['end_frame']}): {r['reason']}"
         for r in value["excluded_intervals"]
     )
+    lines.extend(f"Left out {camera}: {why}" for camera, why in value.get("left_out", {}).items())
     lines.extend(
         f"Earlier analysis {s['sync_config_id']} not compared: {s['reason']}"
         for s in value.get("skipped_analyses", ())
@@ -472,6 +489,145 @@ def _publish_indexes(recordings, request, sources, folder, progress):
         progress(dict(stage="frame_index", video_id=video_id, message=message))
 
 
+def _register_earlier(session, capture_id, manifest):
+    """Store the cameras of an analysis stored before cameras were stored by themselves, if its files are there."""
+    path = manifest.get("offline_admission", {}).get("bundle") or manifest.get("carried", {}).get("path")
+    if "camera_timings" in manifest or not path:
+        return
+    try:
+        camera_timings.register(session, capture_id, path)
+    except (OSError, ValueError):
+        pass  # its videos are read again
+
+
+def _wanted_windows(session, capture_id, request):
+    """``{video id: check windows}`` of a request.
+
+    The number :func:`capture_inputs` takes by default follows from the longest video; each camera gets the
+    number for its own video instead, so that no other camera changes what is read of it.
+    """
+    durations = {v.video_id: v.duration_s for v in list_wand_videos(session, capture_id)}
+    videos = [v["video_id"] for v in request["videos"]]
+    asked = request.get("options", {}).get("validation_windows")
+    if asked != check_windows([durations.get(v) for v in videos]):
+        return dict.fromkeys(videos, asked)
+    return {v: check_windows([durations.get(v)]) for v in videos}
+
+
+def _time_cameras(session, capture_id, request, sources, *, camera_dir, output, workers, resource_cap, cache,
+                  cancelled, progress, first_pass_dir, pause):
+    """The timing of each camera of *request*: the stored one, or read from its video now.
+
+    Every camera is stored and committed as soon as it is finished, unless the caller has a transaction
+    open. One that fails is tried once more and then left out; the others go on.
+
+    Args:
+        camera_dir: Folder of the cameras' own bundles, one folder per input. What a stopped analysis
+            finished there is taken up.
+        output: Folder for temporary files.
+        Others: As :func:`analyze`.
+
+    Returns:
+        ``(cameras, failed)``: the ``CameraTiming`` of the finished ones, and camera id -> the error of the
+        others.
+    """
+    windows = _wanted_windows(session, capture_id, request)
+    found, todo = [], {}
+    for video in request["videos"]:
+        key = video["video_id"]
+        options = dict(request.get("options", {}))
+        if windows[key] is not None:
+            options["validation_windows"] = windows[key]
+        one = dict(request, videos=[video], options=options)
+        digest = camera_timings.camera_input(one, sources[key], key)
+        stored = camera_timings.stored_camera(session, key, digest, windows[key] or 0)
+        if stored:
+            found.append(stored)
+            progress(dict(stage="finished", video_id=key, status=stored.video["status"], reused=True))
+        else:
+            todo[key] = (one, Path(camera_dir) / f"{digest[:16]}-{windows[key] or 0}")
+    failed = {}
+    if not todo:
+        return found, failed
+    _decoder_required()
+    from .wand_capture import analyze_reusable_wand_capture
+
+    commits = not session.in_transaction
+    stop = threading.Event()
+    stopped = lambda: stop.is_set() or cancelled()
+    workers = min(workers, len(todo))
+    cap = max(1, (resource_cap or min(24, os.process_cpu_count() or 1)) // workers)
+    waiting = dict(request, videos=[one["videos"][0] for one, _ in todo.values()])
+    recordings = {waiting["videos"][i]["video_id"]: r
+                  for i, r in _index_recordings(session, waiting, sources, cancelled).items()}
+
+    def read(key, indexes):
+        one, folder = todo[key]
+        for last in (False, True):
+            folder.mkdir(parents=True, exist_ok=True)
+            try:
+                if not (folder / "validated").exists():
+                    if not (folder / "native").exists():
+                        lists = Path(indexes) / folder.name
+                        lists.mkdir(exist_ok=True)
+                        analyze_reusable_wand_capture(
+                            one, sources={key: sources[key]}, output=folder / "native", capture_id=capture_id,
+                            workers=1, resource_cap=cap, cache=cache, cancelled=stopped, progress=progress,
+                            first_pass_dir=first_pass_dir,
+                            **(dict(frame_index_dir=lists) if key in recordings else {}),
+                            **(dict(pause=pause) if pause is not None else {}))
+                    progress(dict(stage="clock_validation", video_id=key))
+                    _validation(folder / "native", folder / "validated", stopped)
+                return read_wand_bundle(folder / "validated")
+            except (InterruptedError, StaleInputs):
+                raise
+            except Exception:
+                if last or stopped():
+                    raise
+                # What is there may be damaged, as after a power failure.
+                shutil.rmtree(folder, ignore_errors=True)
+
+    with tempfile.TemporaryDirectory(prefix="frame-index-", dir=output) as indexes, \
+            ThreadPoolExecutor(workers) as pool:
+        jobs = {pool.submit(read, key, indexes): key for key in todo}
+        try:
+            for job in as_completed(jobs):
+                key = jobs[job]
+                one, folder = todo[key]
+                try:
+                    content = job.result()
+                except (InterruptedError, StaleInputs):
+                    raise
+                except Exception as error:
+                    failed[sources[key]["camera_id"]] = str(error)
+                    progress(dict(stage="finished", video_id=key, status=f"failed: {error}"))
+                    continue
+                found += camera_timings.register(session, capture_id, folder / "validated", content)
+                if key in recordings and (Path(indexes) / folder.name).exists():
+                    _publish_indexes({0: recordings[key]}, one, sources, Path(indexes) / folder.name, progress)
+                if commits:
+                    session.commit()
+        except BaseException:
+            stop.set()
+            raise
+    return found, failed
+
+
+def _logged_starts(session, capture_id):
+    """``{video id: start}`` in seconds of the daemon's clock, for the cameras whose recording it started."""
+    from posetrak.db.bookmark_time import _cameras
+
+    return {c.chapters[0][0]: c.start[0] for c in _cameras(session, capture_id) if c.start and c.chapters}
+
+
+def _timed_before(session, capture_id, analyses):
+    """The video ids of the timing in use: the capture's selected one, else the newest usable one."""
+    usable = [k for k, a in analyses.items() if a["qualification"]["status"] != "needs-attention"]
+    selected = selected_wand_config_id(session, capture_id)
+    key = selected if selected in analyses else next(reversed(usable), None)
+    return set(analyses[key]["manifest"]["sources"]) if key else set()
+
+
 def analyze(
     session,
     capture_id,
@@ -488,8 +644,15 @@ def analyze(
     input_guard=lambda session: None,
     first_pass_dir=None,
     pause=None,
+    camera_dir=None,
 ):
     """Authenticate, analyze, qualify and append once. Never changes selection.
+
+    Each camera is timed by itself and stored (:mod:`posetrak.db.camera_timings`); a camera timed before
+    from the same inputs is not read again. The capture's timing is then put together from them. A camera
+    that failed, or that would spoil the timing of the others, is left out of it and named in the
+    result's ``left_out`` (camera id -> reason); ``failed`` lists the ids of those that failed.
+    *camera_dir* holds the cameras' own bundles; None for ``cameras`` beside *output*.
 
     *pause* is a multiprocessing event that holds the camera workers while it is set; the
     caller's *cancelled* has to hold this process the same way
@@ -501,6 +664,7 @@ def analyze(
     """
     started = time.monotonic()
     times = {}
+    left_out, failed = {}, []
     output = Path(output).resolve()
     if (bundle is not None and (request is not None or sources is not None)) or (
         bundle is None and (request is None or sources is None)
@@ -508,6 +672,10 @@ def analyze(
         raise ValueError("Supply either --bundle or both --request and --sources")
     if bundle is not None:
         bundle = Path(bundle).resolve()
+        beside = bundle.parent / "run.json"  # of the analysis that made it, which knows what it left out
+        made = read_json(beside) if beside.is_file() else {}
+        if made.get("bundle") == str(bundle):
+            left_out, failed = made.get("left_out", {}), made.get("failed", [])
         values, q, files = read_wand_bundle(bundle)
         request, sources = values["request"], values["sources"]
     else:
@@ -542,7 +710,7 @@ def analyze(
     if not output.exists() and bundle is None:
         for earlier in readable.values():
             record = earlier["manifest"].get("offline_admission")
-            if record and record["input_sha256"] == input_id:
+            if record and record["input_sha256"] == input_id and not record.get("failed"):
                 retained_run = record
                 bundle = Path(record["bundle"])
                 progress(dict(stage="reuse_analysis"))
@@ -561,30 +729,23 @@ def analyze(
     else:
         output.mkdir(parents=True)
         if bundle is None:
-            _decoder_required()
-            from .wand_capture import analyze_reusable_wand_capture
-
+            for earlier in readable.values():
+                _register_earlier(session, capture_id, earlier["manifest"])
             progress(dict(stage="decode"))
             stage = time.monotonic()
-            recordings = _index_recordings(session, request, sources, cancelled)
-            with tempfile.TemporaryDirectory(prefix="frame-index-", dir=output) as indexes:
-                analyze_reusable_wand_capture(
-                    request,
-                    sources=sources,
-                    output=output / "native",
-                    capture_id=capture_id,
-                    workers=workers,
-                    resource_cap=resource_cap,
-                    cache=cache,
-                    cancelled=cancelled,
-                    progress=progress,
-                    first_pass_dir=first_pass_dir,
-                    **(dict(frame_index_dir=indexes) if recordings else {}),
-                    **(dict(pause=pause) if pause is not None else {}),
-                )
-                _publish_indexes(recordings, request, sources, indexes, progress)
+            cameras, errors = _time_cameras(
+                session, capture_id, request, sources, camera_dir=camera_dir or output.parent / "cameras",
+                output=output, workers=workers, resource_cap=resource_cap, cache=cache, cancelled=cancelled,
+                progress=progress, first_pass_dir=first_pass_dir, pause=pause)
             times["native_analysis"] = time.monotonic() - stage
-            bundle = output / "native"
+            if not cameras:
+                raise CamerasFailed(errors)
+            combination, left_out = camera_timings.choose(
+                cameras, capture_id, _timed_before(session, capture_id, readable), _logged_starts(session, capture_id))
+            left_out.update((camera, f"its timing failed: {error}") for camera, error in errors.items())
+            failed = sorted(errors)
+            bundle = output / "combined"
+            camera_timings.write(combination, bundle)
         if not (bundle / "clock-validation.json").exists():
             _decoder_required()
             progress(dict(stage="clock_validation"))
@@ -605,12 +766,14 @@ def analyze(
     )
     if expected_files is not None and expected_files != fingerprint(files):
         raise StaleInputs("Stored receipt bundle artifacts changed")
-    if (
-        values["request"] != request
-        or values["sources"] != sources
-        or values["candidate"]["capture_id"] != capture_id
-    ):
+    if not covers(request, sources, values) or values["candidate"]["capture_id"] != capture_id:
         raise StaleInputs("Bundle does not match requested capture inputs")
+    record = old if receipt_path.exists() else retained_run or dict(left_out=left_out, failed=failed)
+    left_out, failed = record.get("left_out", {}), record.get("failed", [])
+    # From here on only the cameras that are in the timing count.
+    sources = values["sources"]
+    bindings = dict(capture_membership=[m for m in bindings["capture_membership"] if m[0] in sources],
+                    video_bindings={k: v for k, v in bindings["video_bindings"].items() if k in sources})
     if cancelled():
         raise InterruptedError("Wand admission cancelled")
     progress(dict(stage="store"))
@@ -650,6 +813,8 @@ def analyze(
                 bundle=str(bundle),
                 bundle_sha256=fingerprint(files),
                 initial_timings_s=dict(times),
+                left_out=left_out,
+                failed=failed,
             )
             session.execute(
                 "UPDATE sync_wand_analyses SET manifest_json=?,manifest_sha256=? WHERE sync_config_id=?",
@@ -664,6 +829,7 @@ def analyze(
             else (retained_run["initial_timings_s"] if retained_run else times)
         )
         result["original_run_timings_s"] = initial_times
+        result["left_out"], result["failed"] = left_out, failed
         if skipped:
             result["skipped_analyses"] = skipped
         if cancelled():
@@ -678,12 +844,34 @@ def analyze(
                 bundle=str(bundle),
                 bundle_sha256=fingerprint(files),
                 sync_config_id=key,
+                left_out=left_out,
+                failed=failed,
             ),
         )
         write_json(output / "summary.json", result)
         (output / "summary.txt").write_text(render_summary(result), encoding="utf-8")
     progress(dict(stage="complete", sync_config_id=key, reused=reused))
     return result
+
+
+def covers(request, sources, values):
+    """Whether an analysis answers a request for some or all of its videos.
+
+    Args:
+        request: The decode request.
+        sources: Its sources.
+        values: ``request`` and ``sources`` of the analysis (:func:`read_wand_bundle`).
+
+    Returns:
+        True if the target and options are the same, except for the number of check windows, and every
+        video of the analysis is one of the request with the same inputs.
+    """
+    timed = {v["video_id"]: v for v in request["videos"]}
+    return all(
+        v["video_id"] in sources and timed.get(v["video_id"], {}).get("path") == v["path"]
+        and camera_timings.camera_input(values["request"], values["sources"][v["video_id"]], v["video_id"])
+        == camera_timings.camera_input(request, sources[v["video_id"]], v["video_id"])
+        for v in values["request"]["videos"])
 
 
 def select(session, capture_id, config_id, bundle, **acks):

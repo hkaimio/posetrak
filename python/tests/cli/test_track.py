@@ -1187,7 +1187,7 @@ def test_trial_sync_default_and_explicit_override(mock_bin, mock_multi, mock_sin
         ).fetchone()
         conn.execute("INSERT INTO sync_configs(id,shot_id) VALUES ('effective',?)", (capture,))
         conn.execute(
-            "INSERT INTO trial_sync_config_history VALUES ('history',?,'effective','test',NULL)",
+            "INSERT INTO trial_sync_config_history (id,trial_id,sync_config_id,set_at) VALUES ('history',?,'effective','test')",
             (trial,),
         )
         conn.execute("INSERT INTO trial_sync_config_pointers VALUES (?,'history')", (trial,))

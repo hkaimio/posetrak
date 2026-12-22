@@ -142,7 +142,7 @@ The three spread parameters `alpha`, `beta`, `kappa` control sigma point placeme
 - $\text{NIS}/\text{dof} < 1$ → filter is **underconfident** — covariance is too large.  Decrease noise parameters.
 - High `cov_condition_number` ($> 10^6$) → covariance is becoming ill-conditioned.  Try reducing `velocity_half_life_s` (shorter damping keeps condition numbers lower).
 
-The parameter sweep tool (`python/tools/param_sweep.py`) automates a grid search over these parameters and ranks configurations by a score that combines NIS consistency, tracking-lost rate, and covariance condition number.  See the tool's docstring for usage.
+`docs/ukf-parameter-sweep.md` compares combinations of these parameters by a score that combines NIS consistency, tracking-lost rate, and covariance condition number.
 
 ---
 

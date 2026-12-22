@@ -261,6 +261,29 @@ def test_dots_of_a_camera_the_sequence_has_no_frame_numbering_for_are_refused(se
     assert add_dots_to_sequence(conn, dots, "one-camera", cameras={"camera0"}).inserted == 30
 
 
+def test_dots_made_on_a_version_with_more_cameras_are_added_without_the_others(session, monkeypatch):
+    conn, fixture = session
+    mapped, dots = _coded_sequence_and_dots_run(conn, fixture.config_id)
+    # The sequence is on a version of the timing that has the first camera only.
+    conn.execute("PRAGMA foreign_keys=OFF")
+    for table in [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]:
+        columns = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+        key = "id" if table == "sync_configs" else "sync_config_id"
+        if key not in columns or not table.startswith("sync_"):
+            continue
+        only = " AND shot_video_id='video0'" if "shot_video_id" in columns else ""
+        values = ",".join("'smaller'" if c == key else c for c in columns)
+        conn.execute(f"INSERT INTO {table} SELECT {values} FROM {table} WHERE {key}=?{only}", (fixture.config_id,))
+    conn.execute("UPDATE pose_observation_sequences SET sync_config_id='smaller' WHERE id=?", (mapped,))
+    conn.execute("DELETE FROM sync_observation_spaces WHERE sequence_id=? AND shot_video_id!='video0'", (mapped,))
+    conn.commit()
+    with pytest.raises(ValueError, match="sync_config_id mismatch"):  # another timing, as far as is known
+        add_dots_to_sequence(conn, dots, mapped)
+    monkeypatch.setattr("posetrak.db.sequence_dots.same_timing", lambda *a: True)
+    added = add_dots_to_sequence(conn, dots, mapped)
+    assert (added.inserted, added.skipped_no_timestamp) == (30, 30)
+
+
 def _newer_manual_config(conn):
     """A manual sync configuration newer than the others, on another time origin."""
     insert(conn, "sync_configs", id="newer", shot_id="capture")

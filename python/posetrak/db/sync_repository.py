@@ -171,13 +171,45 @@ def resolve_config_id(connection, config_id):
     return duplicate_timings(connection, row[0]).get(config_id, config_id) if row else config_id
 
 
+def _clocks(connection, config_id):
+    """{video id: its stored clock models} of a timing."""
+    clocks = {}
+    for video, payload in connection.execute(
+            "SELECT v.shot_video_id,m.payload_json FROM sync_map_videos v LEFT JOIN sync_clock_models m "
+            "ON m.sync_config_id=v.sync_config_id AND m.shot_video_id=v.shot_video_id "
+            "WHERE v.sync_config_id=? ORDER BY v.shot_video_id,m.payload_json", (config_id,)):
+        clocks.setdefault(video, []).append(payload)
+    return clocks
+
+
 def equivalent_config_ids(connection, config_id):
-    """The representative of *config_id* and every duplicate of it, for matching rows stored on either."""
+    """The timings that are the same as *config_id*, for matching rows stored on any of them.
+
+    Its representative first, then its duplicates and the versions that only add cameras to it or that it
+    adds cameras to: every camera of the smaller one has exactly the same clock in the other.
+    """
     rep = resolve_config_id(connection, config_id)
     if rep is None:
         return []
     row = connection.execute("SELECT shot_id FROM sync_configs WHERE id=?", (rep,)).fetchone()
-    return [rep] + [d for d, r in duplicate_timings(connection, row[0]).items() if r == rep] if row else [rep]
+    if row is None:
+        return [rep]
+    duplicates = duplicate_timings(connection, row[0])
+    same = {rep}
+    mine = _clocks(connection, rep)
+    # Overlays and requalifications, which _IDENTITY_SQL leaves out, are versions of their own.
+    versions = [r[0] for r in connection.execute(_IDENTITY_SQL, (row[0], POLICY)) if r[0] not in duplicates]
+    for other in versions if rep in versions and mine else ():
+        clocks = _clocks(connection, other)
+        small, large = sorted((mine, clocks), key=len)
+        if small and small.items() <= large.items():
+            same.add(other)
+    return [rep, *(same - {rep}), *(d for d, r in duplicates.items() if r in same)]
+
+
+def same_timing(connection, a, b):
+    """Whether two timings are the same one: identical, or one only adds cameras to the other."""
+    return a == b or (a is not None and b is not None and b in equivalent_config_ids(connection, a))
 
 
 class SyncConfigRepository:

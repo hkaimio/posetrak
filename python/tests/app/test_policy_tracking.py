@@ -88,7 +88,7 @@ def _select_other_config_for_the_trial(conn):
     capture, trial = conn.execute("SELECT shot_id, trial_id FROM detection_runs").fetchone()
     conn.execute("INSERT INTO sync_configs(id,shot_id,format) VALUES ('other',?,'policy-time-map-v2')",
                  (capture,))
-    conn.execute("INSERT INTO trial_sync_config_history VALUES ('history',?,'other','test',NULL)", (trial,))
+    conn.execute("INSERT INTO trial_sync_config_history (id,trial_id,sync_config_id,set_at) VALUES ('history',?,'other','test')", (trial,))
     conn.execute("INSERT OR REPLACE INTO trial_sync_config_pointers VALUES (?,'history')", (trial,))
     conn.commit()
 

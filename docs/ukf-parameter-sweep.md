@@ -1,61 +1,16 @@
 # UKF Parameter Sweep
 
-Guide for running the parameter sweep script to tune UKF noise parameters.
+How combinations of the UKF noise parameters were compared, and what came out best. The script that ran the
+comparison is not part of the repository.
 
-## Script
+## Method
 
-`python/tools/param_sweep.py`
+Every combination of a grid of `process_noise_std`, `process_noise_vel_std` and `velocity_half_life_s` was tracked
+on the same 10 s of one sequence, each with a child tracker config of its own, and ranked by
 
-## Usage
+    score = |NIS/dof - 1| + 0.5 * (tracking_lost_pct / 100) + log10_cond_penalty
 
-```bash
-uv run python/tools/param_sweep.py \
-    --session-db /mnt/d/mocap/<session>/session.db \
-    --config     <base-tracker-config-id-or-prefix> \
-    [--sequence  <pose-observation-sequence-id>] \
-    [--skeleton  <skeleton-id>] \
-    [--out-dir   /tmp/posetrak_sweep]
-```
-
-`--sequence` and `--skeleton` are optional — if omitted the script resolves them
-from the most recent tracking run that used the given base config.
-
-`--config` accepts a UUID prefix (first few characters are enough).
-
-## What it does
-
-1. Resolves the base `tracker_config` row and the sequence/skeleton to use.
-2. Iterates over all combinations in `SWEEP_GRID` (Cartesian product).
-3. For each combination: creates a child `tracker_config` row via `edit_config()`,
-   then invokes `optbuild/cli/posetrak track --session-db ...` with a fixed time
-   window (`TIME_RANGE`, default `0.0–10.0 s`).
-4. Queries `tracking_results` in the session DB for NIS, condition number, inlier
-   count, and tracking-lost rate.
-5. Ranks by score = `|NIS/dof − 1| + 0.5*(lost%) + log10_cond_penalty`.
-6. Prints the top-15 ranked configs and saves the full table to
-   `<out-dir>/sweep_summary.csv`.
-
-All child configs and tracking runs are stored in the session DB, so results can
-be inspected with the tracker_debug Marimo app using their `run_id`.
-
-## Editing the grid
-
-Edit `SWEEP_GRID` and `FIXED_PARAMS` at the top of the script:
-
-```python
-SWEEP_GRID: dict[str, list] = {
-    "process_noise_std":     [0.05, 0.1, 0.2],
-    "process_noise_vel_std": [0.2, 0.5, 1.0],
-    "velocity_half_life_s":  [0.25, 0.5, 1.0],
-}
-
-FIXED_PARAMS: dict[str, float | int | None] = {
-    "measurement_noise_std": 60.0,
-    "outlier_threshold":     4.0,
-}
-
-TIME_RANGE = (0.0, 10.0)
-```
+NIS, condition number, inlier count and lost frames come from `tracking_results` in the session database.
 
 ## Score interpretation
 

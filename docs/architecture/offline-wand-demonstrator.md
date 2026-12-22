@@ -91,7 +91,9 @@ chosen; one file per camera is supported. Files are read completely, because the
 time range. A moving wand fits each camera's readout; for a static target the stored readout of each
 camera's mode is passed (see [Static targets](#static-targets-and-the-camera-readout)). The analysis
 directory is created beside the session and must be kept: selecting the result needs it. The
-result is listed under **Details…** of the Timing step; analysis never selects it. An earlier analysis that was not
+result is listed under **Details…** of the Timing step; analysis never selects it. Cameras timed before are
+not read again (see [One timing per camera](wand-capture-ingestion.md#one-timing-per-camera-and-one-per-capture)); their folders are in
+`cameras/` beside the analysis directory and must be kept too. An earlier analysis that was not
 compared is named in the result. To keep the application away from the user's registry, set
 `POSETRAK_REGISTRY` as described under [Analyze](#analyze).
 

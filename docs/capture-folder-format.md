@@ -12,7 +12,8 @@ capture-034/
   gopro13_01/100GOPRO/GX010123.MP4
   gopro13_01/100GOPRO/GX010123.MP4.json   copy sidecar: size, sha256, camera_info
   timing/<candidate id>/     a wand analysis bundle of the capture (request, result, candidate,
-                             sources, per video index, evidence and traces)
+                             sources, per video index, evidence and traces), or of one camera that
+                             is timed but in none of these
   ...
 ```
 
@@ -218,7 +219,11 @@ bundle (`timing <candidate id>`), the state in words and where it was analysed. 
 | The bundle's files differ from the `artifacts_sha256` listed | not imported, with that reason |
 | A video uses another lens than the one analysed | imported, with a note naming both lenses. The lens is an input of the LED search (tag pose, LED projection), not of the clock fit, so it is never a reason to refuse a timing result. Admitting an analysis on the computer that ran it keeps the strict lens check: there a changed lens means the analysis ran on inputs that are no longer the capture's |
 | Made by another or an older decoder | imported as it is (the bundle is self-contained evidence); the line names the decoder it was made with and this computer's |
-| `ready` | the capture's selected timing becomes this result, unless one is already selected on the importing computer. Of several, the one with `selected` goes first. The output line says what was selected and why |
-| not `ready` | imported unselected, also when it was `selected` on the capture computer; select it with `posetrak sync select --capture NUMBER` |
+| usable without a decision (see [Automatic selection](architecture/wand-capture-ingestion.md#automatic-selection)) | the capture's selected timing becomes this result, unless a person selected one on the importing computer or the selected one covers a camera that this one lacks. Of several, the one with `selected` goes first. The output line says what was selected and why |
+| any other | imported unselected, also when it was `selected` on the capture computer; select it with `posetrak sync select --capture NUMBER` |
 
 Importing again stores nothing new: the same time map is recognised and reused.
+
+Every camera in these bundles is stored as a `camera_timings` row too, and so is a camera whose bundle is in
+`timing/` but in no listed result (one that was left out, or finished before the analysis was stopped). An
+analysis on the importing computer therefore reads only the videos of the cameras that are not timed yet.

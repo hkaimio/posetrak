@@ -194,13 +194,42 @@ def _stored_analyses(session: sqlite3.Connection, capture_id: str) -> list[tuple
     ]
 
 
+def _copy_bundle(source: Path, destination: Path, files: dict[str, Any] | None = None) -> bool:
+    """Copy a bundle folder, if it is there and not copied before; it takes its name when it is checked.
+
+    Args:
+        source: The bundle.
+        destination: Its place in the capture folder.
+        files: The hashes the copy must have (``wand_analysis._files``); None for those of the source.
+
+    Returns:
+        Whether it was copied.
+
+    Raises:
+        ValueError: If the copy differs.
+    """
+    from posetrak.db.wand_analysis import _files
+
+    if not source.name or not source.is_dir() or destination.exists():
+        return False
+    partial = destination.with_name(destination.name + ".partial")
+    shutil.rmtree(partial, ignore_errors=True)
+    shutil.copytree(source, partial)
+    if _files(partial) != (files or _files(source)):
+        shutil.rmtree(partial, ignore_errors=True)
+        raise ValueError(f"{source}: the copy differs from the stored analysis' artifacts")
+    os.replace(partial, destination)
+    return True
+
+
 def copy_timing(session: sqlite3.Connection, capture_id: str, folder: Path) -> list[Path]:
     """Copy the bundle of each stored wand analysis of a capture into ``<folder>/timing/<candidate id>/``.
 
     Only analyses whose manifest names the bundle they were admitted from (``offline_admission``)
     and whose bundle still exists are copied; a bundle already in the folder is left as it is. The
     copy is checked against the manifest's artifact hashes before it takes its name, so a reader
-    never sees half a bundle. The analysis' scratch (session copy, attempts, receipts) stays
+    never sees half a bundle. A camera timed by itself that is in none of them gets its own folder,
+    ``timing/<camera_timings.id>/``. The analysis' scratch (session copy, attempts, receipts) stays
     where it is.
 
     Args:
@@ -214,24 +243,20 @@ def copy_timing(session: sqlite3.Connection, capture_id: str, folder: Path) -> l
     Raises:
         ValueError: If a copy differs from the hashes its manifest records.
     """
-    from posetrak.db.wand_analysis import _files
+    from posetrak.db.camera_timings import folder_names
 
     written = []
     for _, manifest, _ in _stored_analyses(session, capture_id):
         source = Path((manifest.get("offline_admission") or {}).get("bundle") or "")
-        if not source.name or not source.is_dir():
-            continue
         destination = Path(folder) / TIMING_DIR / manifest["candidate_id"]
-        if destination.exists():
-            continue
-        partial = destination.with_name(destination.name + ".partial")
-        shutil.rmtree(partial, ignore_errors=True)
-        shutil.copytree(source, partial)
-        if _files(partial) != manifest["artifacts"]:
-            shutil.rmtree(partial, ignore_errors=True)
-            raise ValueError(f"{source}: the copy differs from the stored analysis' artifacts")
-        os.replace(partial, destination)
-        written.append(destination)
+        if _copy_bundle(source, destination, manifest["artifacts"]):
+            written.append(destination)
+    for key, name in folder_names(session, capture_id).items():
+        if key == name:
+            source, = session.execute("SELECT bundle FROM camera_timings WHERE id = ?", (key,)).fetchone()
+            destination = Path(folder) / TIMING_DIR / name
+            if _copy_bundle(Path(source), destination):
+                written.append(destination)
     return written
 
 
@@ -481,9 +506,11 @@ def add_timing(session: sqlite3.Connection, capture_id: str, folder: Path, doc: 
     authenticates it and checks its sources against the capture's videos (hashes, cameras, modes).
     A result whose videos differ is not stored and its line says why. A lens that differs from the
     one the result was analysed with is no reason to refuse it: the line notes it. A result made
-    by another decoder is stored as it is, with the decoder's identity in its manifest. When the
-    capture has no selected timing here, a ``ready`` result is selected, the one selected on the
-    capture computer before others. Importing the same bundle again stores nothing new.
+    by another decoder is stored as it is, with the decoder's identity in its manifest. When
+    the capture has no selected timing here, a result that needs no decision is selected, the one selected
+    on the capture computer before others; that one also replaces an older automatic selection
+    (:func:`~posetrak.db.wand_analysis.select_ready_timing`). Cameras timed by themselves are stored too.
+    Importing the same bundle again stores nothing new.
 
     Args:
         session: The destination session, with the capture's videos already written.
@@ -494,6 +521,7 @@ def add_timing(session: sqlite3.Connection, capture_id: str, folder: Path, doc: 
     Returns:
         One line per ``timing`` entry, then its notes.
     """
+    from posetrak.db.camera_timings import register
     from posetrak.db.wand_analysis import (
         _files, load_wand_analysis, select_ready_timing, selected_wand_config_id, store_wand_candidate,
     )
@@ -529,21 +557,21 @@ def add_timing(session: sqlite3.Connection, capture_id: str, folder: Path, doc: 
             lines.append(f"{name} not imported: {exc}; {rerun}")
             continue
         chosen = selected_wand_config_id(session, capture_id)
-        if chosen is not None:
-            selected = ("selected already" if chosen == config
-                        else "not selected: the capture has another selected timing")
-        elif status != "ready":
-            selected = "not selected: only a Ready result is selected automatically"
-        else:
-            try:
-                # A folder without selected_by dates from when only a person could select.
-                by_person = entry.get("selected") and entry.get("selected_by") not in ("daemon", "import")
-                select_ready_timing(session, capture_id, config, bundle,
-                                    selected_by="manual" if by_person else "import")
+        # A folder without selected_by dates from when only a person could select.
+        by_person = entry.get("selected") and entry.get("selected_by") not in ("daemon", "import")
+        try:
+            if chosen == config:
+                selected = "selected already"
+            elif (chosen is None or entry.get("selected")) and select_ready_timing(
+                    session, capture_id, config, bundle, selected_by="manual" if by_person else "import"):
                 selected = ("selected as on the capture computer" if entry.get("selected")
                             else "selected: it is Ready and the capture had no selected timing")
-            except (OSError, ValueError) as exc:
-                selected = f"not selected: {exc}"
+            elif chosen is not None:
+                selected = "not selected: the capture has another selected timing"
+            else:
+                selected = "not selected: only a Ready result is selected automatically"
+        except (OSError, ValueError) as exc:
+            selected = f"not selected: {exc}"
         # A map stored here before from the same analysis is reused and keeps its own record.
         record = stored["manifest"].get("carried")
         notes = list((record or {}).get("lens_notes") or [])
@@ -551,4 +579,11 @@ def add_timing(session: sqlite3.Connection, capture_id: str, folder: Path, doc: 
         lines.append(f"{name}: {state_word(status)} (analysed on the capture computer), {selected}")
         lines.extend("  lens: " + n for n in notes)
         lines.extend(["  decoder: " + decoder] if decoder else [])
+    listed = {(Path(folder) / str(e.get("bundle", ""))).resolve() for e in doc.get("timing") or []}
+    for bundle in sorted(set(root.glob("*")) - listed):
+        if not bundle.name.endswith(".partial"):
+            try:
+                register(session, capture_id, bundle)
+            except (OSError, ValueError) as exc:
+                lines.append(f"timing {bundle.name[:12]} not imported: {exc}; {rerun}")
     return lines

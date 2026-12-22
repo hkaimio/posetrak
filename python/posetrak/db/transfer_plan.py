@@ -91,6 +91,7 @@ CHILDREN = (
     ("sync_recording_spaces", "sequence_id", "pose_observation_sequences", "id"),
 
     ("capture_videos", "shot_id", "captures", "id"),
+    ("camera_timings", "video_id", "capture_videos", "id"),
     ("sync_configs", "shot_id", "captures", "id"),
     ("sync_anchors", "shot_id", "captures", "id"),
     ("sync_points", "sync_config_id", "sync_configs", "id"),

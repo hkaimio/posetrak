@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import queue
 import tempfile
+import threading
 import time
 
 from .decoder_configuration import DecoderConfiguration, opencv_thread_budget
@@ -19,6 +20,8 @@ from .native_source import source_hash
 from .video_index import PassRecorder
 from .reusable_wand import NativeWandFrames, NativeWandMarkers, analyze_reusable_wand_video, _decoder_api, decoder_identity
 
+# Held while a worker starts with a changed environment: several threads may each analyse a camera.
+_ENVIRONMENT = threading.Lock()
 PRODUCER = 'posetrak.pyav-native-order.v1'
 
 # Memory of one worker: an interpreter with NumPy, OpenCV and PyAV, plus the pictures the decoder
@@ -163,14 +166,15 @@ def _run_workers(tasks, workers, cancelled, progress):
             # Spawned interpreters import NumPy before entering the worker. Bound
             # BLAS/OpenMP pools in their inherited environment, then restore ours.
             names = ('OPENBLAS_NUM_THREADS','OMP_NUM_THREADS','MKL_NUM_THREADS')
-            previous = {name:os.environ.get(name) for name in names}
-            try:
-                for name in names: os.environ[name] = '1'
-                process.start()
-            finally:
-                for name,value in previous.items():
-                    if value is None: os.environ.pop(name,None)
-                    else: os.environ[name] = value
+            with _ENVIRONMENT:
+                previous = {name:os.environ.get(name) for name in names}
+                try:
+                    for name in names: os.environ[name] = '1'
+                    process.start()
+                finally:
+                    for name,value in previous.items():
+                        if value is None: os.environ.pop(name,None)
+                        else: os.environ[name] = value
             running[task['index']] = process
     try:
         for _ in range(min(workers,len(tasks))): start()

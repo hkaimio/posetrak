@@ -26,7 +26,7 @@ Optional similarity transform (scale only for now; origin/axis via --floor-z):
 
 Output
 ------
-cameras.toml   Pose2Sim-compatible.  Import with: posetrak-db extrinsics import
+cameras.toml   Pose2Sim-compatible.  Import with: posetrak extrinsics import
 """
 
 from __future__ import annotations
@@ -265,7 +265,10 @@ def main() -> None:
     toml_str = to_toml_string(result)
     Path(args.output).write_text(toml_str)
     print("Done.")
-    print(f"\nTo import: posetrak-db extrinsics import --session-db {args.session_db} {args.output}")
+    cameras = " ".join(f"--camera-instance {label}=CAMERA_ID" for label in
+                       (s.label for s in result.cameras.values() if s.R is not None))
+    print(f"\nTo import: posetrak --session {args.session_db} extrinsics import --calib {args.output} "
+          f"{cameras} --capture {args.shot_id}")
 
 
 if __name__ == "__main__":

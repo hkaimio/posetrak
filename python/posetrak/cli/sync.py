@@ -116,7 +116,8 @@ def analyze(
     a camera mode, lens and file, automatic check windows, and without --target
     the target chosen from the markers seen in the capture: a beacon target stored
     with the session (beacon calibrate) whose markers are seen, else the target of the
-    capture daemon that records this session, else the bundled T-wand target. A video without a recorded file hash is hashed first.
+    capture daemon that records this session, else the bundled T-wand target.
+    A video without a recorded file hash is hashed first.
     Use --bundle to reuse retained numeric artifacts instead of decoding videos.
     A capture without a selected timing gets this one if it is Ready, by the capture daemon's
     rule. A timing that was selected automatically is replaced by a better one, and a

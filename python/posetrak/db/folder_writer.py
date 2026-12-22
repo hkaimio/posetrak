@@ -165,8 +165,10 @@ def _keeper(row: dict) -> str:
     return row["kept_by"] if Path(row["kept_by"]).is_file() else ""
 
 
-def _foreign_work(folder: Path, row: dict) -> str:
+def _foreign_work(session: sqlite3.Connection, capture_id: str, folder: Path, row: dict) -> str:
     """Why the folder's ``capture.db`` must not be replaced; "" if it may be."""
+    if capture_json.holds_other_capture(session, capture_id, folder):
+        return f"{folder} holds another capture"
     there = capture_db_id(folder)
     if there is None or there in (row["file_id"], row["writing_id"]):
         return ""
@@ -202,7 +204,7 @@ def folder_state(session: sqlite3.Connection, capture_id: str) -> FolderState:
     if not _in_charge(session, row):
         return FolderState("unkept", folder, keeper=_keeper(row))
     found = FolderState("pending", folder, row["written_at"], row["error"] or "", row["duration_s"])
-    if foreign := _foreign_work(folder, row):
+    if foreign := _foreign_work(session, capture_id, folder, row):
         return dataclasses.replace(found, state="failed", reason=foreign)
     if found.reason:
         return dataclasses.replace(found, state="failed")
@@ -241,7 +243,7 @@ def write_folder(session: sqlite3.Connection, capture_id: str, folder: Path, reg
     """
     folder = Path(folder).resolve()
     try:
-        if foreign := _foreign_work(folder, _row(session, capture_id)):
+        if foreign := _foreign_work(session, capture_id, folder, _row(session, capture_id)):
             raise ValueError(foreign)
         # Taken first: what changes during the write differs from it, and is written the next time.
         content, name, started = capture_state_sha256(session, capture_id), str(uuid.uuid4()), time.monotonic()

@@ -31,6 +31,7 @@ from pipeline.capture import register as registration
 from pipeline.capture.collect import is_video, mark_deleted, offload_camera, recorded_hash, sidecar_path
 from pipeline.capture.devices import CameraDriver, LinkState, MediaFile, OffloadError
 from pipeline.capture.events import EventBus
+from posetrak.db.capture_json import holds_other_capture
 from posetrak.db.db import DEFAULT_REGISTRY_PATH, open_registry
 from posetrak.db.video_hashes import hash_file
 
@@ -279,6 +280,9 @@ class CaptureOffloader:
         gate = asyncio.Semaphore(self._concurrency)
         registry: sqlite3.Connection | None = None
         try:
+            if holds_other_capture(self._session, capture_id, root):
+                raise OffloadError(f"{root} holds another capture. The videos are still on the cameras: move that "
+                                   "folder away, then copy again")
             if self._registrar is None:
                 registry = open_registry(self._registry_path or DEFAULT_REGISTRY_PATH)
             opened = registry

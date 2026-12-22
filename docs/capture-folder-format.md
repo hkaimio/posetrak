@@ -19,6 +19,11 @@ capture-034/
 
 `manifest.json` and the sidecars are described in `python/posetrak/db/capture_folder.py`.
 
+The number is the capture's. A new take gets one that is higher than those of the session and of every
+`capture-NNN` folder in the destination, whichever session made it. If the destination cannot be read when the
+cameras are armed, the session's own next number is used; should that folder turn out to be another capture's,
+nothing is put into it, and copying says so and leaves the videos on the cameras.
+
 ## capture.json
 
 Schema id `posetrak.capture-folder.v1`. Written by the daemon when recording starts and rewritten,

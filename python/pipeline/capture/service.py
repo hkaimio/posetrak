@@ -62,6 +62,7 @@ logger = logging.getLogger(__name__)
 
 BATTERY_LOW_PCT = 15
 STORAGE_LOW_S = 300
+SCAN_TIMEOUT_S = 3.0  # how long arming waits for a destination that does not answer
 
 
 class CapturePhase(enum.StrEnum):
@@ -249,6 +250,9 @@ class CaptureController:
         self._clock = clock
         self.phase = CapturePhase.IDLE
         self.capture_id: str | None = None
+        self._used_number = 0  # the highest number of a capture folder in the destination
+        self._destination_read = False  # whether the destination could be read when the cameras were armed
+        self._scan: asyncio.Future[int] | None = None
         #: capture_plans.id the next capture gets; reset to None (no plan) when a capture starts
         self.next_plan_id: str | None = None
         #: (start sent, stop confirmed) of the current capture on the daemon's clock; bookmarks fall inside it
@@ -414,7 +418,8 @@ class CaptureController:
             for cam in self._cameras.values():
                 cam.in_capture = cam.overridden = False
                 cam.start = cam.stop = None
-            results = await asyncio.gather(*(self._arm_one(c) for c in cams))
+            results, _ = await asyncio.gather(
+                asyncio.gather(*(self._arm_one(c) for c in cams)), self._find_used_numbers())
             await self._offloader.take_baseline([self._offload_target(c) for c in cams])
             arm_results = {c.label: r for c, r in zip(cams, results)}
             problems: dict[str, tuple[str, ...]] = {}
@@ -462,8 +467,10 @@ class CaptureController:
             if not participants:
                 raise CaptureStateError("no armed camera to start")
             self._set_phase(CapturePhase.STARTING)
+            own = self._session.execute(
+                "SELECT MAX(capture_number) FROM captures WHERE session_id = ?", (self._session_id,)).fetchone()[0]
             self.capture_id = create_capture(
-                self._session, self._session_id, label=(label or "").strip(), notes=(notes or "").strip()
+                self._session, self._session_id, capture_number=max(own or 0, self._used_number) + 1, label=(label or "").strip(), notes=(notes or "").strip()
             )
             if self.next_plan_id is not None:
                 plan = next((p for p in self.plans() if p["id"] == self.next_plan_id), None)
@@ -486,13 +493,8 @@ class CaptureController:
                     notes="start pending" if cam.in_capture else "not armed, left out of capture",
                     start_cmd_ts=now if cam.in_capture else None,
                 )
-            if (folder := self.capture_folder()) is not None:
-                try:
-                    with self._session:
-                        take_charge(self._session, self.capture_id, folder)
-                except sqlite3.Error:  # never a reason not to record
-                    logger.exception("could not note the folder of capture %s", self.capture_id)
-            self._mirror()
+            if self._destination_read:  # else only once the cameras record: a missing drive can block for long
+                self._open_folder()
             outcomes = dict(
                 await asyncio.gather(*(self._command(c, "start") for c in participants))
             )
@@ -512,7 +514,7 @@ class CaptureController:
                 else:
                     self._set_state(cam, DeviceState.FAULT, out.error)
                     self._raise_alert(cam.label, "start_failed", f"start failed: {out.error}")
-            self._mirror()
+            self._open_folder()
             started = any(o.ok for o in outcomes.values())
             self._set_phase(CapturePhase.RECORDING if started else CapturePhase.IDLE)
             return CaptureReport(self.capture_id, outcomes)
@@ -739,6 +741,35 @@ class CaptureController:
         row = self._session.execute("SELECT capture_number FROM captures WHERE id = ?", (capture_id,)).fetchone()
         return offload_manifest.capture_dir(destination, row[0]) if row else None
 
+    async def _find_used_numbers(self) -> None:
+        """Note the highest capture number in the destination, so that a new take gets a folder of its own.
+
+        Done while arming, as a drive that does not answer must not delay the start of a recording. Without an
+        answer the next take is numbered by the session, and :func:`~posetrak.db.capture_json.holds_other_capture`
+        keeps it out of a folder that turns out to be there.
+        """
+        self._destination_read = False
+        if (destination := self._offloader.destination) is None:
+            return
+        if self._scan is None or self._scan.done():  # one that still waits for the drive is not started again
+            self._scan = asyncio.ensure_future(asyncio.to_thread(offload_manifest.highest_number, destination))
+        try:
+            self._used_number = max(
+                self._used_number, await asyncio.wait_for(asyncio.shield(self._scan), SCAN_TIMEOUT_S))
+            self._destination_read = True
+        except (OSError, asyncio.TimeoutError) as exc:
+            logger.warning("%s cannot be read, takes are numbered by the session only: %r", destination, exc)
+
+    def _open_folder(self) -> None:
+        """Take charge of the current capture's folder and put its ``capture.json`` there."""
+        if (folder := self.capture_folder()) is not None:
+            try:
+                with self._session:
+                    take_charge(self._session, self.capture_id, folder)
+            except sqlite3.Error:  # never a reason not to record
+                logger.exception("could not note the folder of capture %s", self.capture_id)
+        self._mirror()
+
     def _mirror(self, capture_id: str | None = None) -> None:
         """Rewrite the ``capture.json`` of a capture's folder from the session, and have its ``capture.db`` follow.
 
@@ -757,6 +788,9 @@ class CaptureController:
             return
         registry = None
         try:
+            if capture_json.holds_other_capture(self._session, capture_id, folder):
+                logger.error("%s holds another capture; nothing of capture %s is put there", folder, capture_id)
+                return
             path = self._snapshot_registry
             if path is not None and Path(path).is_file():
                 registry = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)

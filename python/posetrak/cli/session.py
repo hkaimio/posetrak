@@ -28,8 +28,6 @@ from posetrak.db.db import (
     update_mocap_session,
 )
 from posetrak.db.import_extrinsics import import_extrinsics
-from posetrak.db.import_session_yaml import import_session_yaml
-from posetrak.db.import_sync_json import import_sync_json
 from posetrak.db.reassign_camera import Assignment, CameraReassignError, reassign_cameras
 from posetrak.db.trial_export import open_source_readonly
 from posetrak.db.video_hashes import verified_sha256
@@ -216,66 +214,6 @@ def session_edit(obj: dict, session_id: str, location: str | None, notes: str | 
     finally:
         conn.close()
     click.echo(f"session_id: {resolved}")
-
-
-@session_group.command("import-yaml")
-@click.argument("yaml_file", metavar="YAML_FILE")
-@click.option("--session-label", default="", metavar="S",
-              help="Override the 'name' field from the YAML as the session notes")
-@click.option("--dry-run", is_flag=True, default=False,
-              help="Print what would be created without writing to the database")
-@click.pass_obj
-def session_import_yaml(
-    obj: dict, yaml_file: str, session_label: str, dry_run: bool
-) -> None:
-    """Import a capture project YAML into a session database."""
-    registry = _open_registry(obj)
-
-    path = obj.get("session")
-    if not path:
-        registry.close()
-        raise click.UsageError(
-            "A session DB path is required. Use --session PATH or set $POSETRAK_SESSION_DB."
-        )
-    sess_path = Path(path)
-    is_new = not sess_path.exists()
-    try:
-        session_conn = open_session(sess_path) if not is_new else create_session(sess_path)
-    except (FileNotFoundError, ValueError) as exc:
-        registry.close()
-        raise click.ClickException(f"Error opening session db: {exc}") from exc
-
-    if is_new:
-        # See session_create's identical seeding for why: create_session()
-        # doesn't seed bundled defaults on its own (2026-08-23 e2e-testing
-        # follow-up).
-        seed_bundled_defaults(session_conn)
-
-    try:
-        result = import_session_yaml(
-            session_conn,
-            registry,
-            Path(yaml_file),
-            session_label=session_label or "",
-            dry_run=dry_run,
-        )
-    except Exception as exc:  # noqa: BLE001
-        session_conn.close()
-        registry.close()
-        raise click.ClickException(f"Error importing session YAML: {exc}") from exc
-    finally:
-        session_conn.close()
-        registry.close()
-
-    if dry_run:
-        return
-
-    click.echo(f"session_id: {result.session_id}")
-    for cam_key, iid in result.camera_instance_ids.items():
-        click.echo(f"  camera {cam_key}: instance={iid}")
-    for label, shot_id in result.shot_ids.items():
-        sync_id = result.sync_config_ids.get(label, "")
-        click.echo(f"  shot {label!r}: id={shot_id}  sync_config={sync_id}")
 
 
 # ---------------------------------------------------------------------------
@@ -1221,49 +1159,6 @@ def extrinsics_list(obj: dict, session: str | None) -> None:
 @click.group("sync")
 def sync_group() -> None:
     """Manage sync configurations."""
-
-
-@sync_group.command("import")
-@click.option("--shot", required=True, metavar="UUID",
-              help="Capture number, id or unique id prefix")
-@click.option("--sync-json", required=True, metavar="JSON_PATH")
-@click.option("--camera-instance", multiple=True, metavar="SPEC")
-@click.option("--notes", default="", metavar="S",
-              help="Description of the sync method (e.g. 'LED detection', 'manual')")
-@click.pass_obj
-def sync_import(
-    obj: dict,
-    shot: str,
-    sync_json: str,
-    camera_instance: tuple[str, ...],
-    notes: str,
-) -> None:
-    """Import camera sync anchors from a sync JSON file."""
-    cam_inst = _parse_camera_instances(camera_instance)
-    if cam_inst is None:
-        raise click.UsageError("At least one --camera-instance is required.")
-
-    conn = _open_session_required(obj)
-    try:
-        shot_id = _resolve(conn, "captures", shot)
-        result = import_sync_json(
-            conn,
-            shot_id,
-            Path(sync_json),
-            cam_inst,
-            notes=notes or "",
-        )
-    except Exception as exc:  # noqa: BLE001
-        conn.close()
-        raise click.ClickException(f"Error importing sync: {exc}") from exc
-    finally:
-        conn.close()
-
-    click.echo(f"sync_config_id: {result.sync_config_id}")
-    for cam_key, iid in result.camera_instance_ids.items():
-        click.echo(f"  {cam_key}  instance={iid}")
-    if result.skipped:
-        click.echo(f"  skipped: {', '.join(sorted(result.skipped))}")
 
 
 @sync_group.command("list")

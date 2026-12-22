@@ -1472,6 +1472,10 @@ and one `pose_observations` row per (video_frame, camera). `kp_blob` packed as f
 `[K, 3]` (kx, ky, confidence per keypoint). Cameras not in `--camera-instance` are skipped.
 Prints the sequence ID.
 
+These commands are the plan the command line was first built to, not its current form: `sync import`,
+`pose import` and the option `--session-db` no longer exist, and `shot` is now `capture`. `posetrak
+COMMAND --help` describes the current commands.
+
 ##### Typical Phase 2 workflow (one shot)
 
 ```bash

@@ -4,6 +4,12 @@ This document covers the full pipeline starting from a completed mocap recording
 session (videos per camera + pre-existing HDF5 intrinsics files) through to a
 BVH animation export.
 
+**Status note:** this describes the file-based pipeline that came before the application, and is kept
+for reference. The commands `session import-yaml`, `sync import` and `pose import` and the option
+`--session-db` no longer exist. For current work see the [user guide](user-guide/tutorial1.md): create
+the capture in the GUI or with `posetrak capture create`, synchronise it with the GUI or
+`posetrak sync analyze`, and detect poses with `posetrak detect run`.
+
 ---
 
 ## Prerequisites

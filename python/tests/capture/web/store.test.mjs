@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  bookmarkOffset, cameraLine, capturePlan, chosenSetup, doneTopics, formatDuration, formatStorage, initialState,
+  bookmarkOffset, cameraLine, capturePlan, chosenSetup, doneTopics, folderSummary, formatDuration, formatStorage, initialState,
   lastBookmark, offloadSummary, permissions, pressBody, reduce, timingSummary, topicLabel, uuid4,
 } from "../../../pipeline/capture/web/store.js";
 
@@ -275,4 +275,22 @@ test("the timing of the last capture is shown between takes, with the earlier on
 test("a daemon that analyses no timing shows none", () => {
   const s = reduce(initialState(), snapshot({ wand_analysis: { available: false, reason: "no file" } }));
   assert.equal(timingSummary(s), null);
+});
+
+test("the folder of the capture on the page is shown between takes, with others that could not be written", () => {
+  const folders = {
+    a: { number: 1, state: "failed", text: "Folder could not be written: the disk is full" },
+    b: { number: 2, state: "pending", text: "Folder: changes not written yet" },
+    c: { number: 3, state: "current", text: "Folder up to date · 14:32" },
+  };
+  let s = reduce(initialState(), snapshot({ capture_id: "c", phase: "stopped", folders }));
+  assert.equal(folderSummary(s).current.text, "Folder up to date · 14:32");
+  assert.deepEqual(folderSummary(s).failed.map((f) => f.capture_id), ["a"]);
+
+  s = reduce(s, event(11, "folder", { capture_id: "c", number: 3, state: "pending", text: "Folder: changes not written yet" }));
+  assert.equal(folderSummary(s).current.state, "pending");
+  s = reduce(s, event(12, "phase", { phase: "recording", capture_id: "d" }));
+  assert.equal(folderSummary(s), null);
+  s = reduce(s, event(13, "phase", { phase: "stopped", capture_id: "d" }));
+  assert.equal(folderSummary(s).current, null);
 });

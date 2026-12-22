@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import enum
+import functools
 import json
 import logging
 import sqlite3
@@ -39,6 +40,7 @@ from pipeline.capture.devices import (
     OffloadError,
 )
 from pipeline.capture.events import EventBus
+from pipeline.capture.folder_writes import FolderWrites
 from pipeline.capture.modes import ModeChoice, ModePlanner
 from pipeline.capture.offload_flow import CaptureOffloader, OffloadTarget
 from pipeline.capture import offload_manifest
@@ -53,6 +55,7 @@ from posetrak.db.capture_control import (
     utc_now_iso,
 )
 from posetrak.db.db import DEFAULT_REGISTRY_PATH, create_capture
+from posetrak.db.folder_writer import note_folder
 
 logger = logging.getLogger(__name__)
 
@@ -278,6 +281,10 @@ class CaptureController:
             if database
             else None
         )
+        #: writes capture.db into the capture folders; None for a session without a file
+        self._folders = FolderWrites(
+            Path(database), self._snapshot_registry, functools.partial(self.bus.publish, "folder")
+        ) if database else None
         self._offloader = CaptureOffloader(
             session,
             session_id,
@@ -312,12 +319,16 @@ class CaptureController:
 
         await asyncio.gather(*(one(c) for c in self._cameras.values()))
         self._offloader.refresh_incomplete()
+        if self._folders:
+            self._folders.start()
 
     async def close(self) -> None:
         self._offloader.cancel()
         await self._offloader.wait()
         if self._wand:
             await self._wand.close()
+        if self._folders:
+            await self._folders.close()
         await asyncio.gather(
             *(c.driver.close() for c in self._cameras.values()), return_exceptions=True
         )
@@ -495,6 +506,11 @@ class CaptureController:
                     self._set_state(cam, DeviceState.FAULT, out.error)
                     self._raise_alert(cam.label, "start_failed", f"start failed: {out.error}")
             self._mirror()
+            if (folder := self.capture_folder()) is not None:
+                try:
+                    note_folder(self._session, self.capture_id, folder)
+                except sqlite3.Error:  # never a reason not to record
+                    logger.exception("could not note the folder of capture %s", self.capture_id)
             started = any(o.ok for o in outcomes.values())
             self._set_phase(CapturePhase.RECORDING if started else CapturePhase.IDLE)
             return CaptureReport(self.capture_id, outcomes)
@@ -722,7 +738,7 @@ class CaptureController:
         return offload_manifest.capture_dir(destination, row[0]) if row else None
 
     def _mirror(self, capture_id: str | None = None) -> None:
-        """Rewrite the ``capture.json`` of a capture's folder from the session.
+        """Rewrite the ``capture.json`` of a capture's folder from the session, and have its ``capture.db`` follow.
 
         Stored timing results of the capture whose bundles are not in the folder yet are copied
         into its ``timing/`` first, so that ``capture.json`` can list them.
@@ -751,6 +767,19 @@ class CaptureController:
         finally:
             if registry is not None:
                 registry.close()
+        if self._folders:
+            self._folders.changed(capture_id)
+
+    def write_folder(self, capture_id: str) -> None:
+        """Write ``capture.db`` into a capture's folder now, or as soon as no take is recording.
+
+        Raises:
+            CaptureStateError: If there is no such capture, or its videos are not copied to a folder.
+        """
+        folder = self.capture_folder(capture_id)
+        if self._folders is None or folder is None or not folder.is_dir():
+            raise CaptureStateError("the capture has no folder")
+        self._folders.write_now(capture_id)
 
     def resume_offload(self, capture_id: str) -> None:
         """Copy the files that an earlier capture is missing.
@@ -842,6 +871,7 @@ class CaptureController:
             "alerts": [vars(a) for a in self._alerts.values()],
             "modes": {**self.mode_options(), "selected": self.setup},
             "offload": self._offloader.view(),
+            "folders": self._folders.states if self._folders else {},
             "wand_analysis": self._wand.view()
             if self._wand
             else {
@@ -870,8 +900,10 @@ class CaptureController:
 
     def _set_phase(self, phase: CapturePhase) -> None:
         self.phase = phase
-        if self._wand:
-            self._wand.set_recording(phase in (CapturePhase.STARTING, CapturePhase.RECORDING, CapturePhase.STOPPING))
+        recording = phase in (CapturePhase.STARTING, CapturePhase.RECORDING, CapturePhase.STOPPING)
+        for work in (self._wand, self._folders):
+            if work:
+                work.set_recording(recording)
         self.bus.publish("phase", phase=str(phase), capture_id=self.capture_id)
 
     def _set_state(self, cam: _Camera, state: DeviceState, fault: str | None = None) -> None:

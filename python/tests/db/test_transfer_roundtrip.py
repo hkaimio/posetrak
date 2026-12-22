@@ -30,7 +30,8 @@ VALUES = {
     "capture_objects": {"name": "prop"},  # live subject names are unique in a capture
     "seg_quality_runs": {"frame_identity": "video-index"},
     "wand_extrinsic_candidates": {"start_s": 0.0, "end_s": 1.0},
-    "capture_events": {"confidence": "manual", "status": "ok"},
+    # Its camera has a video, and adding one ends a skip.
+    "capture_events": {"confidence": "manual", "status": "ok", "skipped_at": None},
     "capture_bookmarks": {"source": "daemon", "deleted": 0},
     "capture_plans": {"kind": "shot_list"},
     "capture_sync_selections": {"selected_by": "daemon"},
@@ -232,6 +233,10 @@ def test_policy_transfer_carries_every_unvalidated_table(tmp_path):
     skipped = NOT_COMPARED | VALIDATED | {"frame_cache_entries"}
     # A policy configuration has its own rows in the clock tables already.
     fill(conn, [t for t in tables_of(conn) if t not in skipped])
+    model = conn.execute("SELECT id FROM camera_models").fetchone()[0]
+    insert(conn, "camera_instances", id="skipped", camera_model_id=model, label="skipped")
+    insert(conn, "capture_events", capture_id="capture", camera_instance_id="skipped", confidence="manual",
+           status="ok", skipped_at="2026-01-01T00:00:00+00:00")
     conn.execute("UPDATE seg_quality_runs SET frame_identity='native-ordinal'")
     leave_candidate_unapplied(conn)
     assert not conn.execute("PRAGMA foreign_key_check").fetchall()
@@ -240,6 +245,7 @@ def test_policy_transfer_carries_every_unvalidated_table(tmp_path):
     dst = create_session(tmp_path / "destination.db")
     for _ in range(2):
         import_trials(src, dst)
+        assert dst.execute("SELECT COUNT(skipped_at) FROM capture_events").fetchone()[0] == 1
         assert_same(src, dst, [t for t in tables_of(src) if t not in skipped])
         assert not dst.execute("PRAGMA foreign_key_check").fetchall()
     src.close()
@@ -375,7 +381,7 @@ def test_rows_the_destination_refuses_are_reported(full_session, tmp_path):
     create_session(destination).close()
     change(destination, "CREATE TRIGGER refuse BEFORE INSERT ON tracking_results "
                         "BEGIN SELECT RAISE(ABORT,'refused'); END",
-           "DROP TABLE capture_events")
+           "DROP TRIGGER trg_capture_videos_unskip", "DROP TABLE capture_events")
     code, output = cli(destination, "import", full_session)
     assert code == 1, output
     assert "tracking_results: 1 rows not carried: refused" in output

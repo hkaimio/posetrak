@@ -38,7 +38,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 32
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 108
+SESSION_SCHEMA_VERSION: Final[int] = 109
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -1396,6 +1396,35 @@ def _migrate_session_v107_to_v108(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _add_trial_timing_chooser(conn: sqlite3.Connection) -> None:
+    """Add trial_sync_config_history.selected_by; the program's own reasons tell its choices from a person's.
+
+    Args:
+        conn: Open session connection; left alone if it has the column.
+    """
+    if "selected_by" in {r[1] for r in conn.execute("PRAGMA table_info(trial_sync_config_history)")}:
+        return
+    _add_missing_columns(conn, "trial_sync_config_history", [
+        ("selected_by", "TEXT NOT NULL DEFAULT 'manual' CHECK (selected_by IN ('manual', 'automatic'))")])
+    conn.execute("UPDATE trial_sync_config_history SET selected_by = 'automatic' WHERE reason IN "
+                 "('Pinned at the trial''s first run', 'Pinned to the timing of the trial''s earlier runs', "
+                 "'Repaired to the timing of the trial''s earlier runs')")
+
+
+def _migrate_session_v108_to_v109(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 108 to 109.
+
+    v109 adds camera_timings (063_camera_timings.sql) and who chose a trial's timing.
+
+    Args:
+        conn: Open session connection at schema version 108.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "063_camera_timings.sql").read_text(encoding="utf-8"))
+    _add_trial_timing_chooser(conn)
+    _set_schema_version(conn, 109)
+    conn.commit()
+
+
 def _migrate_session_v98_to_v99(conn: sqlite3.Connection) -> None:
     """Migrate a session database from schema version 98 to 99.
 
@@ -1414,6 +1443,7 @@ def _migrate_session_v99_to_v100(conn: sqlite3.Connection) -> None:
     """
     from posetrak.db.trial_sync import pin_trials_to_their_work
 
+    _add_trial_timing_chooser(conn)  # which pinning writes
     pin_trials_to_their_work(conn)
     _set_schema_version(conn, 100)
     conn.commit()
@@ -3735,6 +3765,9 @@ def open_session(
         actual = 107
     if actual == 107:
         _migrate_session_v107_to_v108(conn)
+        actual = 108
+    if actual == 108:
+        _migrate_session_v108_to_v109(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

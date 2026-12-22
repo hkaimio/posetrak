@@ -34,6 +34,8 @@ VALUES = {
     "capture_bookmarks": {"source": "daemon", "deleted": 0},
     "capture_plans": {"kind": "shot_list"},
     "capture_sync_selections": {"selected_by": "daemon"},
+    "camera_timings": {"mode": "whole", "status": "fine_decoded"},
+    "trial_sync_config_history": {"selected_by": "automatic"},
     "dot_assignment_edits": {"kind": "assign", "method": "one"},
     "tracking_runs": {"status": "complete"},
     "dot_review_ranges": {"role": "learn"},

@@ -14,7 +14,7 @@ import numpy as np
 from posetrak.analysis.native_video import check_calibration_orientation, file_view
 from posetrak.sync.from_analysis import fingerprint
 from posetrak.sync.values import NATIVE_VIEWS
-from posetrak.sync.wand_qualification import qualify_wand_candidate
+from posetrak.sync.wand_qualification import qualify_wand_candidate, selects_itself
 from .db import check_video_calibration_orientation
 from .time_maps import import_time_map, import_time_map_result
 from .sync_repository import SyncConfigRepository, resolve_config_id
@@ -52,9 +52,13 @@ def _files(root):
         if size > MAX_FILE_BYTES or total > 4 * MAX_FILE_BYTES:
             raise ValueError("Wand artifact byte limit exceeded")
         if path.suffix == ".npz":
-            with zipfile.ZipFile(path) as z:
-                if sum(r.file_size for r in z.infolist()) > MAX_FILE_BYTES:
-                    raise ValueError("Uncompressed artifact byte limit exceeded")
+            try:
+                with zipfile.ZipFile(path) as z:
+                    unpacked = sum(r.file_size for r in z.infolist())
+            except zipfile.BadZipFile as error:
+                raise ValueError(f"Damaged wand artifact {path.name}: {error}") from error
+            if unpacked > MAX_FILE_BYTES:
+                raise ValueError("Uncompressed artifact byte limit exceeded")
         records[path.relative_to(root).as_posix()] = dict(
             sha256=_hash(path), bytes=size
         )
@@ -387,7 +391,9 @@ def store_wand_candidate(session, capture_id, bundle, *, reuse=True, carried=Non
     """Append a validated map and qualification; never select it.
 
     Partial records require a separate exclusion acknowledgement at selection.
-    External bundle files and shared immutable ledgers are not owned by this row.
+    External bundle files and shared immutable ledgers are not owned by this row. The timing of each
+    camera of the bundle is stored by itself too (:func:`posetrak.db.camera_timings.register`); the
+    manifest's ``camera_timings`` lists their ids.
 
     Args:
         session: The session database.
@@ -418,6 +424,9 @@ def store_wand_candidate(session, capture_id, bundle, *, reuse=True, carried=Non
         )
         for vid, video in candidate["time_map"]["videos"].items():
             _require_file_view(session, vid, video["ledger"]["transform_id"])
+        from .camera_timings import register
+
+        cameras = [c.id for c in register(session, capture_id, bundle, (values, qualification, files))]
         config_id, reused = import_time_map_result(session, capture_id, candidate["time_map"], reuse=reuse)
         if reused and session.execute("SELECT 1 FROM sync_wand_analyses WHERE sync_config_id=?", (config_id,)).fetchone():
             return config_id
@@ -430,6 +439,7 @@ def store_wand_candidate(session, capture_id, bundle, *, reuse=True, carried=Non
             sources=values["sources"],
             artifacts=files,
             bindings=bindings,
+            camera_timings=cameras,
         )
         if carried is not None:
             manifest["carried"] = dict(
@@ -748,8 +758,22 @@ def select_wand_candidate(
     return config_id
 
 
+def _supersedes(session, new_id, old_id):
+    """Whether a timing covers every video of an older one, so that nothing timed before is lost."""
+    videos, stored = {}, {}
+    for key in (new_id, old_id):
+        videos[key] = {r[0] for r in session.execute(
+            "SELECT shot_video_id FROM sync_map_videos WHERE sync_config_id=?", (key,))}
+        stored[key] = (session.execute("SELECT rowid FROM sync_configs WHERE id=?", (key,)).fetchone() or (0,))[0]
+    return stored[new_id] > stored[old_id] and videos[old_id] <= videos[new_id]
+
+
 def select_ready_timing(session, capture_id, config_id, bundle, *, selected_by):
-    """Select a stored analysis if it is ``ready`` and the capture has no selected timing.
+    """Select a stored analysis that needs no decision, if nothing a person chose is in its way.
+
+    That is one that is ``ready``, or whose notes only say what
+    :func:`~posetrak.sync.wand_qualification.selects_itself` accepts. It replaces an older automatic
+    selection if it covers all videos of that one.
 
     Args:
         session: The session database.
@@ -760,20 +784,22 @@ def select_ready_timing(session, capture_id, config_id, bundle, *, selected_by):
             person's choice that came with the capture folder.
 
     Returns:
-        Whether it was selected: False when the capture has a selected timing already, which is
-        never replaced, or the result is not ``ready``.
+        Whether it was selected: False when the capture has a selected timing that a person chose or
+        that covers another video, or when the result needs a decision.
 
     Raises:
         ValueError: As :func:`select_wand_candidate`; nothing is selected then.
     """
     with _transaction(session, "select_ready_timing"):
-        if session.execute(
-            "SELECT 1 FROM capture_sync_selections WHERE capture_id=?", (capture_id,)
-        ).fetchone():
+        old = session.execute(
+            "SELECT sync_config_id,selected_by FROM capture_sync_selections WHERE capture_id=?", (capture_id,)
+        ).fetchone()
+        if old and (old[1] == "manual" or not _supersedes(session, config_id, old[0])):
             return False
-        if load_wand_analysis(session, config_id)["qualification"]["status"] != "ready":
+        if not selects_itself(load_wand_analysis(session, config_id)["qualification"]):
             return False
-        select_wand_candidate(session, capture_id, config_id, bundle, selected_by=selected_by)
+        select_wand_candidate(session, capture_id, config_id, bundle, selected_by=selected_by,
+                              accept_unknown_uncertainty=True, accept_excluded_intervals=True)
     return True
 
 

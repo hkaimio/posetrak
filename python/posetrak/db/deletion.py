@@ -163,6 +163,7 @@ RULES: dict[str, tuple[_Delete | _Unlink, ...]] = {
     "sync_wand_analyses": (_Delete("capture_sync_selections", "sync_config_id"),),
     "sync_anchors": (_Delete("sync_anchor_observations", "sync_anchor_id"),),
     "capture_videos": (
+        _Delete("camera_timings", "video_id"),
         _Delete("capture_segmentation_hints", "shot_video_id"),
         _Delete("capture_video_indexes", "capture_video_id"),
         _Delete("detection_keypoints", "shot_video_id"),

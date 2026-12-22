@@ -47,6 +47,8 @@ from graphlib import TopologicalSorter
 from pathlib import Path
 
 from posetrak.db.calibrations import note_other_origins
+from posetrak.db.camera_timings import folder_names
+from posetrak.db.capture_json import TIMING_DIR
 from posetrak.db.db import SESSION_SCHEMA_VERSION, create_session, open_session
 from posetrak.db.deletion import RULES, _Unlink
 from posetrak.db.transfer_plan import (
@@ -56,7 +58,8 @@ from posetrak.db.transfer_writer import copy_tables
 from posetrak.db.trial_export import open_source_readonly
 from posetrak.db.video_hashes import verified_sha256
 from posetrak.db.video_indexes import TABLES as INDEX_TABLES, copy_indexes, read_bound_indexes
-from posetrak.db.wand_analysis import adopt_wand_analysis, load_wand_analysis
+from posetrak.db.wand_analysis import _supersedes, adopt_wand_analysis, load_wand_analysis
+from posetrak.sync.wand_qualification import selects_itself
 
 FILE_NAME = "capture.db"
 
@@ -83,6 +86,7 @@ RESULTS: dict[str, tuple[tuple[str, ...], str | None]] = {
     "extrinsic_entries": (("extrinsic_calibration_id",), "extrinsic_calibrations"),
     "extrinsic_refinements": (("extrinsic_calibration_id",), "extrinsic_calibrations"),
     "wand_extrinsic_candidates": (("extrinsic_calibration_id",), "extrinsic_calibrations"),
+    "camera_timings": (("video_id", "id"), "capture_videos"),
     "sync_points": (("sync_config_id",), "sync_configs"),
     "sync_map_policies": (("sync_config_id",), "sync_configs"),
     "sync_map_videos": (("sync_config_id",), "sync_configs"),
@@ -254,6 +258,8 @@ def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path)
             for table, column in (("capture_videos", "file_path"), ("video_source_locations", "path")):
                 for key, path in copy.execute(f"SELECT id, {column} FROM {table}").fetchall():
                     copy.execute(f"UPDATE {table} SET {column} = ? WHERE id = ?", (_relative(path, folder), key))
+            copy.executemany("UPDATE camera_timings SET bundle = ? WHERE id = ?",
+                             [(f"{TIMING_DIR}/{name}", key) for key, name in folder_names(copy, capture_id).items()])
             copy.commit()
         os.replace(partial, target)
     finally:
@@ -465,6 +471,9 @@ class _Import:
             elif table in steps:
                 steps[table]()
         self._files()
+        self.session.execute(
+            "UPDATE camera_timings SET bundle = ? || '/' || bundle WHERE bundle LIKE ? || '/%'",
+            (self.folder.as_posix(), TIMING_DIR))
         self._indexes()
         self._timings()
         self._selection()
@@ -821,12 +830,12 @@ class _Import:
                 self._list("sync_wand_analyses", config, f"timing {config[:12]} cannot be used here: {exc}")
 
     def _selection(self):
-        """Choose the capture's timing: a person's choice comes along, else a Ready one is taken when there is
-        none. A person's choice here is replaced only if it is still the one that came from there."""
+        """Choose the capture's timing: a person's choice comes along, else one that needs no decision is taken
+        when there is none, or an older automatic selection that the folder's covers. A person's choice here is replaced only if it is still the one that came from there."""
         capture = self.merge.capture_id
         theirs = next(iter(self._rows(self.source, "capture_sync_selections")), None)
         here = next(iter(self._rows(self.session, "capture_sync_selections", "capture_id = ?", (capture,))), None)
-        stored = {config: q.get("status") for config, (_, q) in self._analyses(self.session).items()}
+        stored = {config: q for config, (_, q) in self._analyses(self.session).items()}
         common = self.common.get(("capture_sync_selections", capture), (0, None))[1]
         by_person = theirs is not None and theirs["selected_by"] == "manual"
         chosen, selected_by = None, "import"
@@ -844,10 +853,13 @@ class _Import:
                 else:
                     self._list("capture_sync_selections", capture, f"selected timing: another one was selected in the "
                                f"folder ({theirs['sync_config_id'][:12]}); the one here stays", True)
+        first = theirs["sync_config_id"] if theirs else None
+        ready = [c for c in stored if selects_itself(stored[c])]
         if chosen is None and here is None:
-            ready = [c for c in stored if stored[c] == "ready"]
-            first = theirs["sync_config_id"] if theirs else None
             chosen = first if first in ready else next(iter(ready), None)
+        elif chosen is None and here["selected_by"] != "manual" and first in ready \
+                and _supersedes(self.session, first, here["sync_config_id"]):
+            chosen = first
         if chosen in stored:
             try:
                 load_wand_analysis(self.session, chosen)

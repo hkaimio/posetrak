@@ -114,7 +114,7 @@ def test_every_table_of_a_capture_makes_the_whole_trip(full_session, tmp_path, p
     assert {d.table for d in first.differences} <= {"sync_wand_analyses", "capture_video_indexes"}, first.differences
     source, copy, back = (sqlite3.connect(p) for p in (full_session, folder / FILE_NAME, pc.path))
     left_out = capture_db.LEFT_OUT | capture_db.SPECIAL - {"seg_masks", "seg_mask_revisions", "capture_subjects"}
-    local = {"session_id", "capture_number", "file_path"}
+    local = {"session_id", "capture_number", "file_path", "bundle"}
     for table in tables_of(source):
         if table in left_out or not rows(source, table):
             continue

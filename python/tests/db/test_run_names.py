@@ -200,7 +200,8 @@ def test_the_migration_pins_trials_with_work_and_repairs_a_wrong_pin(tmp_path):
     conn.execute("DELETE FROM trial_sync_config_pointers")
     conn.execute("DELETE FROM trial_sync_config_history")
     # t2's pin was made by a later run on another timing than its earlier work
-    conn.execute("INSERT INTO trial_sync_config_history VALUES ('bad','t2','cfg2','2026-02-01T00:00:00+00:00',"
+    conn.execute("INSERT INTO trial_sync_config_history (id,trial_id,sync_config_id,set_at,reason) "
+                 "VALUES ('bad','t2','cfg2','2026-02-01T00:00:00+00:00',"
                  "'Pinned at the trial''s first run')")
     conn.execute("INSERT INTO trial_sync_config_pointers VALUES ('t2','bad')")
     conn.execute("PRAGMA user_version = 99")  # before the pinning

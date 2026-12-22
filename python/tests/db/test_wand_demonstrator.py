@@ -10,7 +10,7 @@ from posetrak.cli.main import main
 from posetrak.analysis import wand_demonstrator as service
 from posetrak.db.db import create_session
 from posetrak.db.wand_analysis import selected_wand_config_id, store_wand_candidate
-from .wand_fixture import make_bundle, make_interval_bundle
+from .wand_fixture import decoder, make_bundle, make_interval_bundle
 from .test_wand_analysis import seed, write_bundle
 
 
@@ -204,13 +204,9 @@ def test_native_inputs_reused_across_output_paths(data, tmp_path, monkeypatch):
 
     db, bundle, c, q, r, a = data
     monkeypatch.setattr(service, "_decoder_required", lambda: None)
+    monkeypatch.setattr(service, "_validation", lambda src, dst, cancelled: shutil.copytree(src, dst))
     calls = []
-
-    def native(*args, **kwargs):
-        calls.append(1)
-        shutil.copytree(bundle, kwargs["output"])
-
-    monkeypatch.setattr(capture, "analyze_reusable_wand_capture", native)
+    monkeypatch.setattr(capture, "analyze_reusable_wand_capture", decoder(bundle, calls))
     with service.connect(db) as conn:
         first = service.analyze(
             conn, "capture", request=q, sources=a["sources"], output=tmp_path / "one"
@@ -219,7 +215,7 @@ def test_native_inputs_reused_across_output_paths(data, tmp_path, monkeypatch):
             conn, "capture", request=q, sources=a["sources"], output=tmp_path / "two"
         )
         assert first["sync_config_id"] == second["sync_config_id"]
-        assert second["reused"] and calls == [1]
+        assert second["reused"] and sorted(calls) == ["v0", "v1", "v2"]
         assert (
             conn.execute("SELECT count(*) FROM sync_wand_analyses").fetchone()[0] == 1
         )
@@ -273,11 +269,12 @@ def test_unreadable_earlier_analysis_is_settled_before_decoding(
 
     db, bundle, c, q, r, a = data
     monkeypatch.setattr(service, "_decoder_required", lambda: None)
+    monkeypatch.setattr(service, "_validation", lambda src, dst, cancelled: shutil.copytree(src, dst))
     events = []
 
     def native(*args, **kwargs):
         events.append(dict(stage="decoder called"))
-        shutil.copytree(bundle, kwargs["output"])
+        decoder(bundle)(*args, **kwargs)
 
     monkeypatch.setattr(capture, "analyze_reusable_wand_capture", native)
 
@@ -306,7 +303,8 @@ def test_unreadable_earlier_analysis_is_settled_before_decoding(
             return
         result = run(conn, "new")
         stages = [e["stage"] for e in events]
-        assert stages.index("skipped_analysis") < stages.index("decoder called")
+        # The cameras timed before are still good; only the old capture timing is not.
+        assert stages.index("skipped_analysis") < stages.index("decode") and "decoder called" not in stages
         assert not result["reused"] and result["sync_config_id"] != earlier
         [note] = result["skipped_analyses"]
         assert note["sync_config_id"] == earlier

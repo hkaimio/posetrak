@@ -16,6 +16,7 @@ from app.ui.timeline_nav import slid_into_extent
 from app.ui.capture_steps import Action, CaptureSteps, page_state, set_primary
 from app.ui.delete_dialog import confirm_and_delete
 from app.ui.folder_writer import FolderRow, FolderWriter
+from app.ui.missing_videos import MissingVideosDialog, MissingVideosRow
 from app.ui.timeline_nav import fmt_time
 from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.capture_status import TimingKind, capture_status, positions_status
@@ -35,6 +36,7 @@ from posetrak.db.seg_revisions import (
 )
 from posetrak.db.sync_repository import POLICY
 from posetrak.db.wand_candidates import unknown_up_warning
+from posetrak.db.video_hashes import database_path
 from posetrak.db.trial_sync import (
     capture_camera_labels,
     check_trial_range,
@@ -1117,6 +1119,7 @@ class CapturePanel(QWidget):
     data_changed = Signal()  # emitted after a change that the session tree shows
     navigate_segmentation = Signal(str)  # seg_quality_runs.id
     navigate_trial = Signal(str)  # trials.id
+    videos_changed = Signal(bool)  # the page has to be made again; True to open the window that finds the timing
 
     def __init__(self, conn: sqlite3.Connection, capture_id: str,
                  session_path: Path, parent=None, *,
@@ -1148,6 +1151,7 @@ class CapturePanel(QWidget):
         self._build()
 
     def shutdown(self) -> None:
+        self._missing_videos.shutdown()
         if self._scrubber is not None:
             self._scrubber.shutdown()
 
@@ -1192,6 +1196,9 @@ class CapturePanel(QWidget):
         self._steps = CaptureSteps()
         self._steps.requested.connect(self._on_step_action)
         root.addWidget(self._steps)
+        self._missing_videos = MissingVideosRow(self._conn, self._capture_id, self._registry_conn, self)
+        self._missing_videos.find_requested.connect(self._open_missing_videos)
+        root.addWidget(self._missing_videos)
 
         self._calibrations = CalibrationPanel(
             self._conn, self._capture_id, registry=self._registry_conn is not None)
@@ -1325,6 +1332,10 @@ class CapturePanel(QWidget):
         intrinsics.setToolTip("Choose the lens calibration of a camera's videos")
         intrinsics.setEnabled(self._registry_conn is not None)
         intrinsics.clicked.connect(self._open_set_intrinsics)
+        missing = QPushButton("Missing videos…")
+        missing.setToolTip("Which cameras have no video; add or skip them")
+        missing.setEnabled(database_path(self._conn) is not None)
+        missing.clicked.connect(self._open_missing_videos)
         sliders = QCheckBox("Show under each picture")
         sliders.setChecked(self._own_sliders())
         sliders.toggled.connect(self._set_own_sliders)
@@ -1336,7 +1347,7 @@ class CapturePanel(QWidget):
         grid.setColumnStretch(3, 1)
         grid.addWidget(self._config_row, 0, 0, 1, 2)
         entries = (("Manual timing:", manual), ("Timings and improvements:", row_of(details)),
-                   ("Camera of each video:", row_of(cameras, intrinsics)),
+                   ("Camera of each video:", row_of(cameras, intrinsics, missing)),
                    ("One slider per camera:", row_of(sliders)))
         for index, (text, control) in enumerate(entries):
             row, column = 1 + index // 2, 2 * (index % 2)
@@ -1461,8 +1472,13 @@ class CapturePanel(QWidget):
             self._panel_open = False
             self._refresh_state()
 
-    def _after_window(self) -> None:
-        """A window that can change the timing or the positions was closed."""
+    def _after_window(self, find_timing: bool = False) -> None:
+        """A window that can change the videos, the timing or the positions was closed."""
+        shown = {(cell.shot_video_id, cell.file_path) for cell in self._video_cells}
+        if shown != {tuple(row) for row in self._conn.execute(
+                "SELECT id, COALESCE(file_path, '') FROM capture_videos WHERE shot_id = ?", (self._capture_id,))}:
+            self.videos_changed.emit(find_timing)
+            return
         self._refresh_sync()
         self._refresh_state()
         self.data_changed.emit()
@@ -1614,7 +1630,7 @@ class CapturePanel(QWidget):
         ).fetchone()
         if session_row is None:
             return
-        ctx = DBContext(self._conn, session_row["id"])
+        ctx = DBContext(self._conn, session_row["id"], self._registry_conn)
         dlg = SyncDialog(ctx, self._capture_id, parent=self)
         dlg.exec()
         self._after_window()
@@ -1653,6 +1669,16 @@ class CapturePanel(QWidget):
         CreateWandSyncDialog(self._conn, self._session_path, self._capture_id, labels,
                              parent=self).exec()
         self._after_window()
+
+    def find_timing(self) -> None:
+        """Open the window of the step "Timing"."""
+        self._on_step_action(Action.FIND_TIMING, "")
+
+    def _open_missing_videos(self) -> None:
+        dialog = MissingVideosDialog(self._conn, self._capture_id, self._registry_conn, self)
+        dialog.exec()
+        self._missing_videos.refresh()
+        self._after_window(dialog.timing_wanted)
 
     def _open_reassign_cameras(self) -> None:
         from app.ui.reassign_camera_dialog import ReassignCameraDialog

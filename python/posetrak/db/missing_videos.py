@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import enum
+import functools
 import json
 import os
 import shutil
@@ -99,6 +100,19 @@ class CaptureCamera:
     @property
     def is_missing(self) -> bool:
         return self.state in (CameraState.MISSING, CameraState.COPY_FAILED)
+
+    @property
+    def lacks_file(self) -> bool:
+        """Whether a video of it is to be looked for: it has none, or a further one is missing."""
+        return self.is_missing or (self.state is CameraState.VIDEO and bool(self.files))
+
+    @property
+    def recorded(self) -> str:
+        """When it recorded, by the local clock: "recorded 14:02:10-14:03:12"; empty when not known."""
+        if not (self.start and self.stop):
+            return ""
+        first, last = (datetime.datetime.fromtimestamp(at) for at in (self.start[0], self.stop[1]))
+        return f"recorded {first:%H:%M:%S}-{last:%H:%M:%S}"
 
     def view(self) -> dict:
         """The camera as plain values for JSON; ``recorded`` is UTC, ISO 8601."""
@@ -394,6 +408,9 @@ def find_videos(conn: sqlite3.Connection, capture_id: str, folder: Path,
         registry: The registry, for serial numbers; or None.
         cancelled: Asked before each file; the search ends early when it says True.
 
+    Raises:
+        OSError: If the folder cannot be read, for example because its drive was removed.
+
     Returns:
         The proposals by camera, and the other video files with why they were not proposed.
     """
@@ -401,8 +418,13 @@ def find_videos(conn: sqlite3.Connection, capture_id: str, folder: Path,
     others = _known_serials([conn] + ([registry] if registry is not None else []))
     have = {Path(p).resolve() for p, in conn.execute(
         "SELECT file_path FROM capture_videos WHERE shot_id = ? AND verify_notes IS NOT ?", (capture_id, DAMAGED))}
-    candidates, rest = [], {}
-    for path in sorted(p for p in Path(folder).rglob("*") if p.suffix.lower() in VIDEO_SUFFIXES):
+    candidates, rest, paths = [], {}, []
+    for path in Path(folder).rglob("*"):  # a whole drive can take minutes to list
+        if cancelled():
+            break
+        if path.suffix.lower() in VIDEO_SUFFIXES:
+            paths.append(path)
+    for path in sorted(paths):
         if cancelled():
             break
         if path.resolve() in have or not path.is_file():
@@ -422,6 +444,8 @@ def find_videos(conn: sqlite3.Connection, capture_id: str, folder: Path,
             continue
         candidates += [(*found, c, file) for c in cameras
                        if not against[c.camera_id] and (found := _rank(capture_id, c, file))]
+    if not Path(folder).is_dir():  # listing a folder that is gone looks like listing an empty one
+        raise FileNotFoundError(f"{folder} is no longer there; was the drive removed?")
     candidates.sort(key=lambda m: (m[0], m[1], m[4].path))
     matches: list[Match] = []
     for rank, _, reason, camera, file in candidates:
@@ -472,7 +496,7 @@ def _choose_mode(ctx: DBContext, camera_id: str, armed: str | None, given: str |
         return (fits[0] if fits else None), "mode_mismatch", f"the camera was armed with another mode; the file is {seen}"
     if len(fits) == 1:
         return fits[0], "ok", ""
-    note = f"{len(fits)} modes of the camera fit the file; choose another with --mode" if fits else f"the file is {seen}"
+    note = f"{len(fits)} modes of the camera fit the file, and one was assumed" if fits else f"the file is {seen}"
     return None, "mode_assumed" if fits else "mode_mismatch", note
 
 
@@ -487,7 +511,9 @@ def _free_path(path: Path, sha256: str) -> Path:
 
 def plan_addition(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Connection | None, capture_id: str,
                   camera: str | None, path: Path, *, mode: str | None = None, in_place: bool = False,
-                  force: bool = False, progress: Callable[[str], None] = lambda text: None) -> Addition:
+                  force: bool = False, progress: Callable[[str], None] = lambda text: None,
+                  read: Callable[[int, int], None] = lambda done, total: None,
+                  cancelled: Callable[[], bool] = lambda: False) -> Addition:
     """Check a video file against a camera and a take, and decide where it goes. Nothing is written.
 
     Args:
@@ -502,6 +528,8 @@ def plan_addition(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Co
         in_place: Use the file where it is instead of copying it into the capture folder.
         force: Add it although it looks like a file of another take or camera.
         progress: Called with a line of text before the file is read in full.
+        read: Called with the bytes read and the file's size while it is.
+        cancelled: Asked many times a second while the file is read in full.
 
     Returns:
         What :func:`add_video` needs.
@@ -509,8 +537,10 @@ def plan_addition(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Co
     Raises:
         NotThisVideo: If it does not look like this camera's video of this take, and not *force*.
         FolderProblem: If the file cannot be added at all.
+        InterruptedError: If it was cancelled.
+        OSError: If the file cannot be read.
     """
-    path = Path(os.path.abspath(path))
+    path, sha256_of = Path(os.path.abspath(path)), functools.partial(verified_sha256, cancelled=cancelled, progress=read)
     if not path.is_file():
         raise FolderProblem(f"{path} not found")
     conns = [conn] + ([registry] if registry is not None else [])
@@ -537,7 +567,7 @@ def plan_addition(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Co
 
     if wanted and wanted.video_id:
         progress(f"Checking {path} ({_size(file.size)})")
-        sha256 = verified_sha256(path, wanted.sha256)
+        sha256 = sha256_of(path, wanted.sha256)
         if wanted.sha256 not in (None, sha256):
             raise FolderProblem(f"{path}: its content is not that of the capture's video {wanted.name}: SHA-256 "
                                 f"{sha256}, recorded was {wanted.sha256}. The copy is damaged")
@@ -550,7 +580,7 @@ def plan_addition(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Co
     else:
         chosen, status, note = _choose_mode(ctx, known.camera_id, known.mode_id, mode, file.probe)
         planned, = plan_chosen_videos(ctx, conn, registry, [(known.camera_id, path)],
-                                      {known.camera_id: chosen} if chosen else None, capture_id, progress)
+                                      {known.camera_id: chosen} if chosen else None, capture_id, progress, sha256_of)
         # A renamed file still is the one the camera listed, when only that one is missing.
         if wanted is None and known.is_missing and len(known.files) == 1 and not known.files[0].video_id:
             wanted = known.files[0]
@@ -564,12 +594,12 @@ def plan_addition(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Co
         above = folder_above(path)
         if above and (folder or holds_other_capture(conn, capture_id, above)):
             raise FolderProblem(f"{path} is in another capture folder, {above}, so it cannot be used where it is; "
-                                + ("leave out --in-place to copy it" if folder else "copy it out of there first"))
+                                + ("copy it instead" if folder else "copy it out of there first"))
         note = ("the capture has no folder, so the file is used where it is" if folder is None else
                 "the file is used where it is, so it does not come along when the capture folder is moved")
         return replace(plan, note=note)
     if holds_other_capture(conn, capture_id, folder):
-        raise FolderProblem(f"{folder} holds another capture; use the file where it is instead (--in-place)")
+        raise FolderProblem(f"{folder} holds another capture; use the file where it is instead")
     target = _free_path(folder / known.label / (wanted.path if wanted else path.name), planned.sha256)
     if not target.exists() and (free := shutil.disk_usage(folder).free) < file.size:
         raise FolderProblem(f"{path} has {_size(file.size)}, but only {_size(free)} are free in {folder}")

@@ -68,7 +68,6 @@ from app.setup.db_context import (
     SyncTable,
 )
 from app.ui.numeric_input import DecimalSpinBox
-from posetrak.db.db import generate_id as _generate_id
 from app.setup.video_reader import FrameReader
 from app.setup.job_runner import BackgroundJob
 from app.setup.led_sync import (
@@ -84,7 +83,6 @@ from app.setup.led_sync import (
 )
 from app.setup.overlay import ROIDrawOverlay
 from app.setup.pair_scrubber import PairScrubber
-from app.setup.video_hash import video_hasher
 from app.setup.sync_solver import (
     check_connectivity,
     detect_pair_fps_inconsistency,
@@ -1148,21 +1146,6 @@ def _build_combined_observations(
     return combined
 
 
-def _probe_video(path: str) -> tuple[float, int]:
-    """Return (fps, frame_count) from a video file using cv2, or (0, 0) on error."""
-    try:
-        import cv2
-        cap = cv2.VideoCapture(path)
-        try:
-            fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-            frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-            return fps, frames
-        finally:
-            cap.release()
-    except Exception:
-        return 0.0, 0
-
-
 def _merge_led_and_graph(
     led_table: SyncTable,
     graph_result,
@@ -1477,7 +1460,7 @@ class SyncWidget(QWidget):
         self._delete_btn.clicked.connect(self._on_delete_anchor)
 
         self._add_video_btn = QPushButton("Add video…")
-        self._add_video_btn.setToolTip("Add a new video file to this capture.")
+        self._add_video_btn.setToolTip("Add the video of a camera of this capture, or of another camera.")
         self._add_video_btn.clicked.connect(self._on_add_video)
 
         left_w = QWidget()
@@ -2173,43 +2156,13 @@ class SyncWidget(QWidget):
         self._on_timeline_seek(t)
 
     def _on_add_video(self) -> None:
-        """Open a file picker and add the selected video to this capture."""
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Add video to capture",
-            "",
-            "Video files (*.mp4 *.mov *.avi *.mkv *.mts *.m2ts *.MP4 *.MOV);;All files (*)",
-        )
-        if not path:
-            return
+        """Add a video of a camera of the capture, of another one or of a new one."""
+        from app.ui.missing_videos import AddVideoDialog
 
-        from posetrak.analysis.native_video import UnsupportedOrientation, file_view
-
-        try:
-            file_view(path)
-        except UnsupportedOrientation as exc:
-            from PySide6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Add video", str(exc))
+        dialog = AddVideoDialog(self._ctx._conn, self._shot_id, self._ctx.registry, self)
+        dialog.exec()
+        if not dialog.changed:
             return
-        fps, frame_count = _probe_video(path)
-        if frame_count <= 0:
-            from PySide6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Add video", f"Could not read frame count from:\n{path}")
-            return
-
-        import os
-        cam_id = _generate_id()
-        label = os.path.splitext(os.path.basename(path))[0]
-        conn = self._ctx._conn
-        conn.execute(
-            "INSERT OR IGNORE INTO camera_instances (id, label) VALUES (?, ?)",
-            (cam_id, label),
-        )
-        self._ctx.create_shot_video(
-            self._shot_id, cam_id, path, fps, frame_count, 0, 0
-        )
-        conn.commit()
-        video_hasher().check(conn, self._shot_id)
 
         # Reload everything
         self._videos = self._ctx.get_shot_videos(self._shot_id)
@@ -2234,8 +2187,7 @@ class SyncWidget(QWidget):
         if self._sync_table is not None:
             self._timeline.update_cameras(self._videos, self._sync_table)
         self._status_label.setText(
-            f"Added: {label}  ({frame_count} frames @ {fps:.3f} fps); "
-            "checking the file in the background")
+            "The video was added. Mark sync pairs for it here, or close this window and find its timing from the wand.")
         self._status_label.setStyleSheet("font-size: 11px; color: green;")
 
     def _ensure_combos_show_synced_cameras(self, connected: set[str]) -> None:

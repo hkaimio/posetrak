@@ -238,6 +238,8 @@ view as faulty and is excluded from arming.
 **API.** The daemon exposes:
 
 - `GET /api/state` — snapshot of all devices, the current capture, and the control lease
+- `GET /api/captures` — the captures of the daemon's session: number, name, time, cameras without a video
+- `GET /api/captures/{id}/videos` — how each camera of a capture stands
 - `WebSocket /api/events` — state changes, per-camera confirmations, alerts
 - `POST /api/capture/{arm,start,stop}`, `POST /api/lighting`, `POST /api/checklist/{id}`
 - `POST /api/lease` — take or release the control lease
@@ -246,13 +248,33 @@ Provisioning, collection review and destructive operations (card cleanup) are ex
 only to the desktop client.
 
 **Web UI (mobile-first).** Single-page app served as static files by the daemon,
-written without a Node build chain (Preact or htmx). It covers the operational loop:
+written without a Node build chain (Preact or htmx). Its pages have addresses of their own, so that
+Back and a reload work:
+
+| Page | Content |
+|---|---|
+| Next take (`#/`) | what keeps the cameras from being ready, the next capture's name, comments and plan, the last capture in one line, one main button |
+| Captures (`#/captures`) | number, name, time and one short state each; a symbol and "To do" on those that need a person |
+| One capture (`#/capture/<id>`) | its state and what to do about it, videos, timing, bookmarks, name and comments, folder |
+| Cameras (`#/cameras`) | all there is to know of each camera, its mode, leaving it out, taking it over by hand |
+| Settings (`#/settings`) | control lease, setup, checklist, copying options |
+
+- **Every page shows the camera tiles**, on a small screen only name, state and problems. A problem of a camera is
+  shown in its tile and stays until it is solved; a command that worked is shown by the state alone.
+- **From START until STOP has ended, every address shows the recording screen**: time, cameras, topics of the plan,
+  bookmarks, BOOKMARK and STOP. Other captures are not mentioned. It fills the screen, and topics and
+  bookmarks scroll in boxes of their own, because a button that moves or needs a scroll cannot be pressed without looking.
+- **A camera that is not ready is never left out silently.** It is named with "Record without <camera>"; the cameras left out
+  stay listed with a button to take them in again.
+- The page asks its questions itself: a browser dialog would stop the page, and with it the bookmarks.
+
+It covers the operational loop:
 
 - Device view: one tile per camera and peripheral — link, battery, storage,
   mode-verified, recording state, confidence level, node clock quality. All-green = safe
   to start.
-- Large ARM / START / STOP controls with the confirmation wall and per-camera failure
-  banners; manual-override tick per camera.
+- Large ARM / START / STOP controls with per-camera failures in the camera tiles; manual override
+  per camera.
 - Marker lighting toggle (applies to all `led_ring` nodes), and per-node identify.
 - Rigging checklist items that need an operator tick.
 

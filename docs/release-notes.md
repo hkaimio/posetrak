@@ -235,10 +235,15 @@ when neither the trial nor the capture has a default of its own.
 - **A new take never goes into a folder that is already there.** The capture program numbers it after the
   highest `capture-NNN` folder in the destination, also when another session made that one, so numbers
   can skip.
+- **New screens on the phone.** The first page is for the next take only. Each capture has a page of its own
+  with its state and what to do, and the list of captures marks those that need you with *To do*. While
+  recording nothing about other captures is shown, and BOOKMARK and STOP stay on the screen, also with a long plan.
+  A camera that is off is left out with one tap on **Record without …** and taken in again as easily. The
+  list covers the session the capture program records into.
 - **The capture folder is kept up to date by itself**, so it can be copied to another computer at any
   time: the capture program writes it after a take, the application a minute after the last change and
   before closing. A capture that takes more than about 10 seconds to write is written only on closing
-  and with **Write now**. The capture page and the phone show whether the folder is up to date.
+  and with **Write now**. The capture page and the capture's page on the phone show whether the folder is up to date.
   A folder with work from another computer is not overwritten; import it first. For captures from
   before this update, and in a copied or moved session file, use **Write now** once.
 

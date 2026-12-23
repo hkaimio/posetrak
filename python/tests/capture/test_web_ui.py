@@ -54,15 +54,54 @@ def find_browser() -> str | None:
     return None
 
 
+def _scripted_app(tmp_path: Path):
+    """The daemon with three scripted cameras whose videos are copied, and a route that sets the cameras."""
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    from pipeline.capture.api import create_app
+    from pipeline.capture.daemon import demo_registrar
+    from pipeline.capture.service import CameraSlot, CaptureController
+    from posetrak.db.db import create_mocap_session, create_session
+    from tests.capture.scripted_driver import ScriptedDriver
+    from tests.capture.test_api import TOKEN
+
+    drivers = {f"cam{i}": ScriptedDriver(f"cam{i}") for i in range(3)}
+    for driver in drivers.values():
+        driver.supports_offload = True
+        driver.recorded = {"100GOPRO/GX010001.MP4": b"clip"}
+
+    def factory() -> CaptureController:
+        session = create_session(tmp_path / "s.db")
+        return CaptureController(
+            [CameraSlot(label, f"inst-{label}", d) for label, d in drivers.items()], session,
+            create_mocap_session(session, location="test"), command_timeout_s=2.0, offload_dir=tmp_path / "videos",
+            auto_offload=True, offload_registrar=demo_registrar)
+
+    async def set_camera(request: Request) -> JSONResponse:
+        driver, body = drivers[request.path_params["label"]], await request.json()
+        if "on" in body:
+            driver.switch(body["on"])
+        if "recording" in body:
+            driver.push_status(recording=body["recording"])
+        driver.download_delay_s = body.get("delay", driver.download_delay_s)
+        return JSONResponse({})
+
+    app = create_app(factory, TOKEN, web_dir=WEB_DIR)
+    app.router.routes.insert(0, Route("/test/camera/{label}", set_camera, methods=["POST"]))
+    return app, TOKEN
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is not installed")
 @pytest.mark.skipif(find_browser() is None, reason="no Chromium-based browser")
-def test_page_in_a_browser(tmp_path: Path) -> None:
-    """One-tap start, the stop question, the bookmark list and the timing advice on a phone-sized page."""
+@pytest.mark.parametrize("script", ["take", "captures"])
+def test_page_in_a_browser(script: str, tmp_path: Path) -> None:
+    """The screens on a phone, for every state of a take and of the captures; see the script."""
     pytest.importorskip("fastapi")
     uvicorn = pytest.importorskip("uvicorn")
-    from tests.capture.test_api import TOKEN, make_app
 
-    app, _ = make_app(tmp_path, web_dir=WEB_DIR)
+    app, token = _scripted_app(tmp_path)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -75,8 +114,8 @@ def test_page_in_a_browser(tmp_path: Path) -> None:
             assert time.monotonic() < deadline, "the server did not start"
             time.sleep(0.05)
         result = subprocess.run(
-            ["node", str(WEB_TESTS / "page.browser.mjs"), find_browser(),
-             f"http://127.0.0.1:{port}/#token={TOKEN}", str(tmp_path / "profile")],
+            ["node", str(WEB_TESTS / f"{script}.browser.mjs"), find_browser(),
+             f"http://127.0.0.1:{port}/#token={token}", str(tmp_path / "profile")],
             capture_output=True, text=True, encoding="utf-8", timeout=90,
         )
         assert result.returncode == 0, result.stdout + result.stderr

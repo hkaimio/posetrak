@@ -6,8 +6,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  bookmarkOffset, bookmarkRows, cameraLine, capturePlan, chosenSetup, doneTopics, folderSummary, formatDuration, formatStorage, initialState,
-  offloadSummary, permissions, pressBody, readyLine, reduce, timingSummary, topicLabel, uuid4, videosSummary,
+  armedCount, blockers, bookmarkOffset, bookmarkRows, captureList, capturePlan, captureState, chosenSetup, copyAlerts, doneTopics,
+  formatDuration, formatStorage, generalAlerts, initialState, isTaking, leftOut, offloadSummary, parseRoute, permissions, pressBody,
+  reduce, tileView, topicLabel, uuid4,
 } from "../../../pipeline/capture/web/store.js";
 
 const cam = (label, extra = {}) => ({ label, state: "ready", enabled: true, ...extra });
@@ -61,13 +62,6 @@ test("alerts are raised and cleared per camera and kind", () => {
   assert.equal(s.alerts.length, 2);
   s = reduce(s, event(13, "alert", { active: false, ...alert }));
   assert.deepEqual(s.alerts.map((a) => a.kind), ["battery_low"]);
-});
-
-test("a new capture drops the previous report", () => {
-  let s = reduce(initialState(), snapshot());
-  s = reduce(s, { type: "report", report: { title: "Stopped", outcomes: {} } });
-  s = reduce(s, event(11, "phase", { phase: "arming", capture_id: null }));
-  assert.equal(s.report, null);
 });
 
 test("lease events update the holder", () => {
@@ -195,15 +189,6 @@ test("a bookmark's time counts from the capture's start", () => {
   assert.equal(bookmarkOffset(mark("a", 4), { number: 1, started_utc: null }), null);
 });
 
-test("the camera line is quiet unless a camera has a problem", () => {
-  const rec = (label, extra = {}) => cam(label, { state: "recording", ...extra });
-  assert.deepEqual(cameraLine({ a: rec("a"), b: rec("b"), c: cam("c", { enabled: false }) }), { ok: true, text: "2 cameras recording" });
-  assert.deepEqual(cameraLine({ b: rec("b", { battery_pct: 9 }), a: cam("a", { state: "fault" }) }), {
-    ok: false,
-    text: "a fault · b battery 9 %",
-  });
-});
-
 const pairs = {
   id: "p1",
   name: "Aikido pairs",
@@ -253,86 +238,116 @@ test("a topic press is sent with its topic, a plain one without", () => {
 
 const timed = (id, number, word, extra = {}) => ({ capture_id: id, number, word, count: null, percent: null, notes: [], cameras: [], attention: false, can_retry: false, ...extra });
 
-test("the timing of the last capture is shown between takes, with the earlier ones to look at", () => {
-  const captures = {
-    a: { view: timed("a", 1, "Not timed", { attention: true, can_retry: true }) },
-    b: { view: timed("b", 2, "Ready") },
-    c: { view: timed("c", 3, "Queued") },
-  };
-  let s = reduce(initialState(), snapshot({ wand_analysis: { captures } }));
-  assert.equal(timingSummary(s).last.word, "Queued");
-  assert.deepEqual(timingSummary(s).earlier.map((v) => v.number), [1]);
+const L = ["a", "b"];
+const row = (extra = {}) => ({ id: "c", number: 3, label: "", notes: "", plan_id: null, started_utc: null, cameras: 2, no_video: [], ...extra });
+const stateOf = (snap, r = row()) => captureState(reduce(initialState(), snapshot({ offload: { ...initialState().offload, available: true, auto: true, capture_id: "c" }, ...snap })), r);
+const timing = (word, extra = {}) => ({ wand_analysis: { target_configured: true, captures: { c: { view: timed("c", 3, word, { count: "quick · 2 of 2 cameras", active: false,
+  cameras: L.map((camera) => ({ camera, state: "timed" })), ...extra }) } } } });
+const copying = (extra) => ({ offload: { ...offloadState(), capture_id: "c", incomplete: [], ...extra } });
 
-  s = reduce(s, event(11, "wand_analysis", { capture_id: "c", state: "running", view: timed("c", 3, "Timing…", { percent: 40 }) }));
-  assert.equal(timingSummary(s).last.percent, 40);
-
-  s = reduce(s, event(12, "phase", { phase: "recording", capture_id: "d" }));
-  assert.equal(timingSummary(s), null);
-  s = reduce(s, event(13, "phase", { phase: "stopped", capture_id: "d" }));
-  assert.equal(timingSummary(s).last.word, "Waiting for videos");
+test("a capture's state: what needs a person first, and nothing is missing while videos are copied", () => {
+  assert.deepEqual(stateOf(timing("Ready")), { level: "ok", word: "All ready" });
+  assert.deepEqual(stateOf(timing("Ready", { count: "1 of 2 cameras", cameras: [{ camera: "a", state: "timed" }, { camera: "b", state: "left out" }] })),
+    { level: "ok", word: "Ready · 1 of 2 cameras" });
+  assert.deepEqual(stateOf(timing("Timing…", { active: true, percent: 40 })), { level: "busy", word: "Timing… 40 %" });
+  assert.deepEqual(stateOf(timing("Not timed", { attention: true })), { level: "need", word: "Timing: Not timed" });
+  assert.deepEqual(stateOf(copying({}), row({ no_video: L })), { level: "busy", word: "Copying videos · 25 %" });
+  assert.deepEqual(stateOf({ ...timing("Ready") }, row({ no_video: ["b"] })), { level: "need", word: "Video of b missing" });
+  assert.deepEqual(stateOf({}, row({ no_video: L })), { level: "need", word: "Videos of 2 cameras missing" });
+  assert.deepEqual(stateOf({}), { level: "ok", word: "Videos copied" });
+  assert.deepEqual(stateOf({}, row({ cameras: 0 })), { level: "quiet", word: "Not recorded here" });
+  assert.deepEqual(stateOf({ folders: { c: { state: "failed" } }, ...timing("Ready") }), { level: "need", word: "Folder not written" });
 });
 
-test("captures being timed are shown beside the latest one, and their results when they come", () => {
-  const view = (id, number, extra) => ({ view: timed(id, number, "Ready", { active: false, attention: false, newest_then: number, ...extra }) });
-  const others = (s) => timingSummary(s)?.others.map((v) => `${v.number} ${v.word}`);
-  let s = reduce(initialState(), snapshot({ capture_id: "c", phase: "recording", capture: { number: 47 }, wand_analysis: { captures: {
-    a: view("a", 45, { attention: true }), b: view("b", 46, { word: "Paused while recording", active: true }) } } }));
-  // While recording: only what is being timed, and nothing about other captures' problems.
-  assert.equal(timingSummary(s).last, null);
-  assert.deepEqual([others(s), timingSummary(s).earlier], [["46 Paused while recording"], []]);
-
-  s = reduce(s, event(11, "phase", { phase: "stopped", capture_id: "c" }));
-  s = reduce(s, event(12, "wand_analysis", { capture_id: "c", ...view("c", 47, { word: "Queued", active: true }) }));
-  s = reduce(s, event(13, "wand_analysis", { capture_id: "b", ...view("b", 46, { newest_then: 47 }) }));
-  assert.equal(timingSummary(s).last.word, "Queued");
-  assert.deepEqual(others(s), ["46 Ready"]);
-  assert.deepEqual(timingSummary(s).earlier.map((v) => v.number), [45]);
-
-  // Still there after the next take has started at once, and gone with the one after it.
-  s = reduce(s, event(14, "wand_analysis", { capture_id: "c", ...view("c", 47, {}) }));
-  s = reduce(s, event(15, "phase", { phase: "armed", capture_id: null }));
-  assert.deepEqual([timingSummary(s).last.number, others(s)], [47, ["46 Ready"]]);
-  const after = (number) => reduce(reduce(s, event(16, "phase", { phase: "stopped", capture_id: "d" })), event(17, "capture_info", { number }));
-  assert.deepEqual(others(after(48)), ["46 Ready"]);
-  assert.deepEqual(others(after(49)), []);
+test("a further file of a camera that has a video is missing too", () => {
+  const incomplete = [{ capture_id: "c", number: 3, cameras: { a: { files: ["100GOPRO/GX020001.MP4"], partial: {} } } }];
+  assert.equal(stateOf(copying({ busy: false, incomplete })).word, "Video of a missing");
 });
 
-test("a daemon that analyses no timing shows none", () => {
-  const s = reduce(initialState(), snapshot({ wand_analysis: { available: false, reason: "no file" } }));
-  assert.equal(timingSummary(s), null);
+test("a copy that has just ended is not called missing before the list is read again", () => {
+  const cameras = Object.fromEntries(L.map((l) => [l, { state: "done", bytes_done: 1, bytes_total: 1, error: null, videos: [] }]));
+  assert.equal(stateOf(copying({ busy: false, cameras }), row({ no_video: L })).word, "Videos copied");
 });
 
-test("the folder of the capture on the page is shown between takes, with others that could not be written", () => {
-  const folders = {
-    a: { number: 1, state: "failed", text: "Folder could not be written: the disk is full" },
-    b: { number: 2, state: "pending", text: "Folder: changes not written yet" },
-    c: { number: 3, state: "current", text: "Folder up to date · 14:32" },
-  };
-  let s = reduce(initialState(), snapshot({ capture_id: "c", phase: "stopped", folders }));
-  assert.equal(folderSummary(s).current.text, "Folder up to date · 14:32");
-  assert.deepEqual(folderSummary(s).failed.map((f) => f.capture_id), ["a"]);
-
-  s = reduce(s, event(11, "folder", { capture_id: "c", number: 3, state: "pending", text: "Folder: changes not written yet" }));
-  assert.equal(folderSummary(s).current.state, "pending");
-  s = reduce(s, event(12, "phase", { phase: "recording", capture_id: "d" }));
-  assert.equal(folderSummary(s), null);
-  s = reduce(s, event(13, "phase", { phase: "stopped", capture_id: "d" }));
-  assert.equal(folderSummary(s).current, null);
-
-  // Before the first take the last capture's folder is shown, also when this session does not keep it.
-  folders.c = { number: 3, state: "unkept", text: "Folder is kept up to date by another session file: D:/s.db", keeper: "D:/s.db" };
-  s = reduce(initialState(), snapshot({ folders }));
-  assert.deepEqual([folderSummary(s).current.capture_id, folderSummary(s).current.keeper], ["c", "D:/s.db"]);
+test("before the copy: it is on its way, waits for a person, or is not set up", () => {
+  const just = (offload) => stateOf({ phase: "stopped", capture_id: "c", offload: { ...initialState().offload, available: true, ...offload } }, row({ no_video: L }));
+  assert.deepEqual(just({ auto: true }), { level: "busy", word: "Waiting for videos" });
+  assert.deepEqual(just({ auto: false }), { level: "need", word: "Videos not copied yet" });
+  assert.deepEqual(just({ available: false }), { level: "quiet", word: "Videos on the cameras" });
 });
 
-test("cameras without a video are named between copies", () => {
-  const cameras = [{ camera: "a", state: "video" }, { camera: "b", state: "copy_failed" }, { camera: "c", state: "skipped" }];
-  const videos = { number: 4, summary: "1 of 3 cameras, 1 skipped", cameras };
-  assert.deepEqual(videosSummary({ videos }).without.map((c) => c.camera), ["b", "c"]);
-  assert.equal(videosSummary({ videos }).summary, "1 of 3 cameras, 1 skipped");
-  assert.equal(videosSummary({ videos, busy: true }), null);
-  assert.equal(videosSummary({ videos: { ...videos, cameras: cameras.slice(0, 1) } }), null);
-  assert.equal(videosSummary({}), null);
+test("a daemon without a beacon does not ask a person to look at every timing", () => {
+  const off = timing("Not timed", { attention: true });
+  off.wand_analysis.target_configured = false;
+  assert.deepEqual(stateOf(off), { level: "ok", word: "Videos copied" });
+  assert.deepEqual(stateOf({ wand_analysis: { available: false, reason: "no file" } }), { level: "ok", word: "Videos copied" });
+});
+
+test("alerts about copying belong to the capture copied last, and to no camera tile", () => {
+  const alerts = [{ kind: "video_mode", camera: "a", message: "a: X.MP4: another mode" }, { kind: "offload_failed", camera: null, message: "disk full" }];
+  const s = reduce(initialState(), snapshot({ alerts, offload: { ...initialState().offload, available: true, capture_id: "c" } }));
+  assert.equal(copyAlerts(s, "c").length, 2);
+  assert.equal(copyAlerts(s, "other").length, 0);
+  assert.equal(captureState(s, row()).word, "Check the videos");
+  assert.deepEqual(tileView(s, s.cameras.a).problems, []);
+  assert.deepEqual(generalAlerts(s), []);
+  assert.equal(generalAlerts({ alerts: [{ kind: "other", camera: null, message: "m" }] }).length, 1);
+});
+
+test("the list has the capture on the page before it is read again, with its newest name", () => {
+  let s = reduce(initialState(), snapshot({ phase: "stopped", capture_id: "d", capture: { number: 4, label: "new", notes: "", started_utc: null, plan_id: null } }));
+  assert.deepEqual(captureList(s).map((c) => [c.number, c.label]), [[4, "new"]]);
+  s = reduce(s, { type: "captures", captures: [row({ id: "d", number: 4, label: "old", no_video: ["b"] }), row()] });
+  assert.deepEqual(captureList(s).map((c) => [c.number, c.label, c.no_video]), [[4, "new", ["b"]], [3, "", []]]);
+  s = reduce(s, event(11, "phase", { phase: "armed", capture_id: null }));
+  assert.equal(captureList(s)[0].label, "old");
+});
+
+test("changes to an earlier capture make the page read it again", () => {
+  let s = reduce(initialState(), snapshot({ phase: "stopped", capture_id: "d" }));
+  s = reduce(s, event(11, "capture_changed", { capture_id: "c" }));
+  s = reduce(s, event(12, "bookmark", { ...mark("x", 3), capture_id: "c" }));
+  assert.equal(s.changed, 2);
+  assert.equal(reduce(s, event(13, "bookmark", { ...mark("y", 3), capture_id: "d" })).changed, 2);
+});
+
+test("a camera's tile names its problems, and one that does not record is a fault", () => {
+  const s = (extra) => reduce(initialState(), snapshot(extra));
+  const rec = s({ phase: "recording", capture_id: "c", alerts: [
+    { kind: "link_lost", camera: "a", message: "a: link down during capture" }, { kind: "battery_low", camera: "a", message: "a: battery 9%" }] });
+  assert.deepEqual(tileView(rec, cam("a", { state: "recording", battery_pct: 9 })),
+    { cls: "recording", icon: "●", word: "recording", problems: ["link down during capture"], low: ["battery 9 %"] });
+  assert.deepEqual([tileView(rec, cam("b")).cls, tileView(rec, cam("b")).word], ["fault", "not recording"]);
+  assert.equal(tileView(rec, cam("b", { enabled: false, fault: "x" })).word, "left out");
+  const own = s({ phase: "recording", alerts: [{ kind: "stopped_by_itself", camera: "a", message: "a: camera stopped recording by itself" }] });
+  assert.equal(tileView(own, cam("a", { state: "recording" })).word, "not recording");
+  const failed = s({ phase: "recording", alerts: [{ kind: "start_failed", camera: "a", message: "start failed: timeout" }] });
+  assert.deepEqual(tileView(failed, cam("a", { state: "fault", fault: "timeout" })).problems, ["start failed: timeout"]); // said once
+});
+
+test("what keeps the cameras from being ready is told from the daemon's state", () => {
+  const s = (phase, cameras) => reduce(initialState(), snapshot({ phase, cameras }));
+  const down = cam("b", { state: "fault", fault: "link down" });
+  assert.deepEqual(blockers(s("idle", { a: cam("a"), b: down, c: cam("c", { state: "offline" }) })), [{ label: "b", why: "link down" }]);
+  const armed = s("armed", { a: cam("a", { state: "armed" }), b: cam("b"), c: { ...down, label: "c", enabled: false } });
+  assert.deepEqual(blockers(armed), [{ label: "b", why: "ready" }]); // START would leave it out
+  assert.equal(armedCount(armed), 1);
+  assert.deepEqual(leftOut(armed).map((c) => c.label), ["c"]);
+  assert.deepEqual(blockers(s("arming", { b: down })), []);
+});
+
+test("addresses stand for pages; the access token and unknown ones for the next take", () => {
+  assert.deepEqual(parseRoute("#/capture/x%2Fy"), { page: "capture", id: "x/y" });
+  assert.deepEqual(["#/captures", "#/cameras", "#/settings", "", "#/", "#token=abc", "#/capture", "#/other"].map((h) => parseRoute(h).page),
+    ["captures", "cameras", "settings", "take", "take", "take", "take", "take"]);
+});
+
+test("the time recorded so far comes with a snapshot only", () => {
+  let s = reduce(initialState(), snapshot({ phase: "recording", capture_id: "c", recording_s: 42 }));
+  assert.equal(s.recordingS, 42);
+  assert.equal(isTaking(s), true);
+  s = reduce(s, event(11, "phase", { phase: "stopping", capture_id: "c" }));
+  assert.deepEqual([s.recordingS, isTaking(s)], [null, true]);
 });
 
 const mine = { holder: "me", label: "Phone A", expires_in_s: 30 };
@@ -372,22 +387,4 @@ test("many bookmarks are all listed, newest first, without the undone ones", () 
   const ids = bookmarkRows(s).map((b) => b.id);
   assert.equal(ids.length, 39);
   assert.deepEqual([ids[0], ids.at(-1), ids.includes("m5")], ["m39", "m0", false]);
-});
-
-test("advice is kept as the daemon sends it: a sentence, null or absent", () => {
-  let s = reduce(initialState(), snapshot({ wand_analysis: { captures: { a: { view: timed("a", 1, "Needs a look", { advice: "Survey the beacon again." }) } } } }));
-  assert.equal(timingSummary(s).last.advice, "Survey the beacon again.");
-  s = reduce(s, event(11, "wand_analysis", { capture_id: "a", view: timed("a", 1, "Ready", { advice: null }) }));
-  assert.equal(timingSummary(s).last.advice, null);
-  s = reduce(s, event(12, "wand_analysis", { capture_id: "a", view: timed("a", 1, "Ready") }));
-  assert.equal(timingSummary(s).last.advice, undefined);
-});
-
-test("before START, cameras that will not record or run short are named", () => {
-  const armed = (label, extra = {}) => cam(label, { state: "armed", ...extra });
-  assert.deepEqual(readyLine({ a: armed("a"), b: armed("b"), c: cam("c", { enabled: false }) }), { armed: 2, warnings: [] });
-  assert.deepEqual(readyLine({ a: cam("a", { state: "idle" }), b: armed("b", { battery_pct: 10 }) }), {
-    armed: 1,
-    warnings: ["1 camera will not record: a idle", "b battery 10 %"],
-  });
 });

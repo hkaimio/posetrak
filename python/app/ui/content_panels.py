@@ -11,6 +11,7 @@ import functools
 import json
 import logging
 import sqlite3
+from app.fine_timing import RunTiming
 from app.ui.calibration_panel import CalibrationPanel, Method
 from app.ui.timeline_nav import slid_into_extent
 from app.ui.capture_steps import Action, CaptureSteps, page_state, set_primary
@@ -8846,6 +8847,8 @@ class _RunInfoPane(QWidget):
 
     _MIN_WIDTH = 260
 
+    track_again = Signal()
+
     def __init__(self, conn: sqlite3.Connection, parent=None) -> None:
         super().__init__(parent)
         self._conn = conn
@@ -8883,6 +8886,8 @@ class _RunInfoPane(QWidget):
         self._ri_ran_at = QLabel("—")
         self._ri_version = QLabel("—")
         self._ri_version.setWordWrap(True)
+        self._ri_timing = RunTiming()
+        self._ri_timing.track_again.connect(self.track_again)
         self._ri_frames = QLabel("—")
         self._ri_cfg = QLabel("—")
         self._ri_cfg.setWordWrap(True)
@@ -8891,6 +8896,7 @@ class _RunInfoPane(QWidget):
         run_form.addRow("Skeleton:", self._ri_skeleton)
         run_form.addRow("Person:", self._ri_person)
         run_form.addRow("Tracked at:", self._ri_ran_at)
+        run_form.addRow("Timing:", self._ri_timing)
         run_form.addRow("Binary:", self._ri_version)
         run_form.addRow("Frames:", self._ri_frames)
         run_form.addRow("Config:", self._ri_cfg)
@@ -9000,6 +9006,7 @@ class _RunInfoPane(QWidget):
         self._ri_stages.setText("—")
         self._stages_box.setVisible(False)
         self._fi_hier_note.setVisible(False)
+        self._ri_timing.show_run(self._conn, None)
         self._show_no_stats(None)
         self._nis_chart.set_data([], [])
         self._cov_chart.set_data([], [])
@@ -9030,6 +9037,7 @@ class _RunInfoPane(QWidget):
         self._ri_person.setText(run["person_names"] or "—")
         self._ri_ran_at.setText(_fmt_ts(run["ran_at"]))
         self._ri_version.setText(run["posetrak_version"] or "—")
+        self._ri_timing.show_run(self._conn, run_id)
         self._ri_frames.setText(str(n_frames))
         notes = run["notes"]
         self._ri_notes.setText(notes if notes else "—")
@@ -9768,6 +9776,7 @@ class PersonPanel(QWidget):
 
         # Run info pane (per-frame stats + charts) lives below the runs section
         self._info_pane = _RunInfoPane(self._conn)
+        self._info_pane.track_again.connect(self._open_run_tracker)
 
         sidebar_content = QWidget()
         sb_v = QVBoxLayout(sidebar_content)
@@ -10143,6 +10152,7 @@ class PersonPanel(QWidget):
 class TrackingRunPanel(QWidget):
     """Detail view for a tracking run."""
 
+    data_changed = Signal()  # the run was tracked again
     _export_done = Signal(str, str, str)  # (fmt, out_path, error — empty = success)
 
     def __init__(
@@ -10174,6 +10184,21 @@ class TrackingRunPanel(QWidget):
         self._trp_cur_ts: float | None = None
         self._export_done.connect(self._on_export_done)
         self._build()
+
+    def _track_again(self) -> None:
+        """Open the tracker window on the run's sequence."""
+        from app.pose.run_tracker import ObjectRunTrackerDialog, RunTrackerDialog
+        from posetrak.db.run_status import tracking_run_ids
+
+        sequence_id = self._run_row["observation_sequence_id"]
+        is_object = self._conn.execute("SELECT capture_object_id FROM detection_runs WHERE id = ?",
+                                       (self._run_row["detection_run_id"],)).fetchone()
+        dialog = (ObjectRunTrackerDialog if is_object and is_object[0] else RunTrackerDialog)(
+            conn=self._conn, session_path=str(self._session_path), sequence_id=sequence_id, parent=self)
+        before = tracking_run_ids(self._conn, sequence_id)
+        dialog.exec()
+        if tracking_run_ids(self._conn, sequence_id) != before:
+            self.data_changed.emit()
 
     def _build(self) -> None:
         run = self._conn.execute(_RUN_INFO_SQL, (self._run_id,)).fetchone()
@@ -10228,6 +10253,10 @@ class TrackingRunPanel(QWidget):
             notice_lbl.setStyleSheet(_NOTICE_STYLE)
             form.addRow(notice_lbl)
         form.addRow("Ran at:", QLabel(_fmt_ts(run["ran_at"])))
+        self._timing = RunTiming()
+        self._timing.show_run(self._conn, self._run_id)
+        self._timing.track_again.connect(self._track_again)
+        form.addRow("Timing:", self._timing)
         form.addRow("Frames:", QLabel(f"{n_frames}  |  ver. {run['posetrak_version'] or '—'}"))
         form.addRow("Person:", QLabel(run["person_names"] or "—"))
         try:

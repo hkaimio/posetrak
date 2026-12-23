@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QSizePolicy, QToolButton, QWidget,
 )
 
-from app.fine_timing import FineTiming
+from app.fine_timing import FineTiming, SkipButton
 from app.ui.tool_frames import ToolFrames
 from app.ui.tool_shell import BAND_COLOURS, ERROR_COLOUR, Band, ElidedLabel, ToolWindow
 from posetrak.db.run_names import CALIBRATION_POSE_VERSION
@@ -225,13 +225,14 @@ class _JobWindow(ToolWindow):
         self.legend.hide()                       # there is nothing drawn over the pictures
         self.stage.circle = False
         self.why.setStyleSheet(f"color: {ERROR_COLOUR};")
+        self.fine_timing = FineTiming()
+        self.fine_timing.waiting.connect(self._show_fine_timing)
         self.use_button = QPushButton()
         self.use_button.hide()
         self.use_button.clicked.connect(self._use_covered)
         self.run_bar.layout().insertWidget(1, self.use_button)
+        self.run_bar.layout().insertWidget(1, SkipButton(self.fine_timing, "Go on with quick timing"))
         self.thread_: JobThread | None = None
-        self.fine_timing = FineTiming()
-        self.fine_timing.waiting.connect(self._show_fine_timing)
         self._covered: tuple[float, float] | None = None
         self._trial_entries: list[tuple[str, tuple[float, float], bool]] = []
         self.frames = ToolFrames(session_path, capture_id, self)        # the pictures: the dot view's frame service

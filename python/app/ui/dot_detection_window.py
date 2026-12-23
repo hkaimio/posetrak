@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
-from app.fine_timing import FineTiming
+from app.fine_timing import FineTiming, SkipButton
 from app.pose.dot_detection import (
     CARRY_QUESTION, AttachItem, CarryPanel, DotCheckWorker, DotRunJob, attach_line, attach_plan,
 )
@@ -165,6 +165,7 @@ class DotDetectionWindow(ToolWindow):
         self._propose_job = None
         self._fine_timing = FineTiming()
         self._fine_timing.waiting.connect(self._show_fine_timing)
+        self.run_bar.layout().insertWidget(1, SkipButton(self._fine_timing, "Go on with quick timing"))
         self._propose_for: tuple[str, str] = ("", "")   # run id, status line before the proposals
         self._reconfigure = False
         self._ended_line = False             # the status line still says how the last run ended

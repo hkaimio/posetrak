@@ -52,7 +52,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.fine_timing import FineTiming
+from app.fine_timing import FineTiming, SkipButton
 from app.pose.run_markers import DotSubject, MarkersBox
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox, NumericLineEdit, parse_decimal
 from posetrak.cli.track import (
@@ -1914,6 +1914,8 @@ class RunTrackerWidget(QWidget):
         prog_layout = QVBoxLayout()
         prog_layout.addWidget(self._progress_bar)
         prog_layout.addWidget(self._status_label)
+        prog_layout.addWidget(SkipButton(self._fine_timing, "Track now with quick timing"),
+                              alignment=Qt.AlignmentFlag.AlignLeft)
         prog_layout.addWidget(self._log)
         self._prog_box = QGroupBox("Progress")
         self._prog_box.setLayout(prog_layout)
@@ -3370,6 +3372,8 @@ class ObjectRunTrackerDialog(QDialog):
         prog_layout = QVBoxLayout()
         prog_layout.addWidget(self._progress_bar)
         prog_layout.addWidget(self._status_label)
+        prog_layout.addWidget(SkipButton(self._fine_timing, "Track now with quick timing"),
+                              alignment=Qt.AlignmentFlag.AlignLeft)
         prog_layout.addWidget(self._log, 1)
         self._prog_box = QGroupBox("Progress")
         self._prog_box.setLayout(prog_layout)

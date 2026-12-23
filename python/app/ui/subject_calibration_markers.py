@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
-from app.fine_timing import FineTiming
+from app.fine_timing import FineTiming, SkipButton
 from posetrak.subject import markers
 from posetrak.subject.calibrations import latest_results, use_in_session
 
@@ -75,6 +75,7 @@ class MarkerSteps(QObject):
         self._dot_window = None
         self._fine_timing = FineTiming()
         self._fine_timing.waiting.connect(window.show_fine_timing)
+        self.skip_button = SkipButton(self._fine_timing, "Go on with quick timing")
         self._poll = QTimer(self)
         self._poll.setInterval(POLL_MS)
         self._poll.timeout.connect(self._look_for_decisions)

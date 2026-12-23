@@ -86,6 +86,14 @@ hardware sync signal. The same video also gives camera positions (see
   meaning; for the position in one video use the per-camera times.
 - **Several versions of one timing:** versions that only add cameras are the same timing. Detections and
   tracking runs made on an earlier one are used as they are, and a trial does not ask which to use.
+- **Fine timing of a range:** with a beacon that stays still, the whole capture is timed quickly first, and a
+  range is timed finely when it is worked on. Dot detection starts this beside its own work. Tracking, dot
+  proposals and marker calibration wait for it, with *Fine timing… 3 of 5 cameras*; **Track now with quick
+  timing** (**Go on with quick timing** in the other windows) ends the wait and uses what was measured so
+  far. What has been read is kept and never read again.
+- **Which timing a run was made with:** the *Timing* line of a tracking run. *Made with quick timing* with
+  **Track again** means that tracking again would use a finer timing. Nothing is tracked again by itself.
+  There is no such button when it would not help, as for a camera whose view of the beacon is hidden.
 - **Per-trial history:** a trial may switch to a better configuration later; earlier tracking
   runs stay tied to the configuration they were run with.
 - **What the numbers mean and do not mean:** offsets and residuals are internal consistency;

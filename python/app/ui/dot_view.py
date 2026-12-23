@@ -97,7 +97,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from app.fine_timing import FineTiming
+from app.fine_timing import FineTiming, SkipButton
 from app.pose.frame_service import FrameService
 from app.setup.policy_scrub import PLAY_WIDTH
 from app.ui.image_view import area_radius_img, fit_across, slid_view, wheel_view
@@ -2553,6 +2553,7 @@ class DotSwitch(QWidget):
             bar.addWidget(w)
         self.top_bar = bar
         bar.addWidget(self.notice, 1)
+        bar.addWidget(SkipButton(self._fine_timing, "Go on with quick timing"))
         bar.addStretch()
         self.stack = QStackedWidget()
         self.stack.addWidget(own)

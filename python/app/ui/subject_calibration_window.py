@@ -186,6 +186,7 @@ class SubjectCalibrationWindow(QDialog):
         bottom = QHBoxLayout()
         bottom.addWidget(self._progress)
         bottom.addWidget(self._status, stretch=1)
+        bottom.addWidget(self._markers.skip_button)
 
         stepper = QWidget()
         row = QHBoxLayout(stepper)

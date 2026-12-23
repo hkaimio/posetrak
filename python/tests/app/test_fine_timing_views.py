@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtWidgets import QMessageBox
 
+from app.fine_timing import RunTiming, SkipButton
 from app.pose import run_tracker as ui
 from posetrak.analysis import fine_timing as fine
 from posetrak.db.db import open_session
@@ -92,6 +93,21 @@ def test_a_run_on_the_sequences_own_timing_passes_no_option(tracking, reading, r
     reading.go.set()
     wait_until(qapp, lambda: not widget.is_running())
     assert [r["sync_config_id"] for r in runs] == [None]
+
+
+def test_track_now_uses_the_timing_measured_so_far(tracking, runs, qapp):
+    _, widget = tracking
+    button, = [b for b in widget.findChildren(SkipButton) if b.isVisible()]
+    assert button.text() == "Track now with quick timing"
+    button.click()
+    assert not button.isEnabled()
+    wait_until(qapp, lambda: not widget.is_running())
+    assert [r["sync_config_id"] for r in runs] == [None] and not button.isVisible()
+    assert "was not waited for" in widget._log.toPlainText()
+    widget._start_tracking()                # the next run waits again
+    wait_until(qapp, lambda: button.isVisible())
+    assert button.isEnabled()
+    widget.cancel(wait=True)
 
 
 def test_cancel_while_waiting_starts_no_tracker(tracking, runs, qapp):
@@ -187,3 +203,74 @@ def test_closing_the_object_window_while_waiting_starts_no_tracker(beacon, readi
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
     dialog.reject()
     assert not dialog.isVisible() and not runs
+
+
+def _run(conn, run_id, config, start, end):
+    """A finished tracking run on *config* that tracked from *start* to *end*."""
+    conn.execute("INSERT INTO tracking_runs(id,observation_sequence_id,tracker_config_id,skeleton_id,"
+                 "extrinsic_calibration_id,sync_config_id,ran_at,posetrak_version,active_camera_ids,marker_names)"
+                 " VALUES (?,'sequence','c','skel','ext',?,'2026-01-01','t','[]','[]')", (run_id, config))
+    conn.executemany("INSERT INTO tracking_results(run_id,person_id,tracker_step,is_smoothed,timestamp_s,"
+                     "tracking_lost,n_inlier_observations,state,cov_diag) VALUES (?,0,?,0,?,0,1,x'00',x'00')",
+                     [(run_id, 0, start), (run_id, 1, end)])
+    conn.commit()
+
+
+def test_a_run_shows_the_timing_it_was_made_with(beacon, qapp):
+    conn, _, quick = beacon
+    conn.execute("PRAGMA foreign_keys = OFF")
+    shown = RunTiming()
+
+    def text(run_id):
+        shown.show_run(conn, run_id)
+        return shown.label.text(), not shown.button.isHidden()
+
+    _run(conn, "quick", quick, 40, 44)
+    assert text("quick") == ("Made with quick timing", True)
+    version = fine.refine_range(conn, "capture", 40, 44).sync_config_id
+    assert text("quick") == ("Made with quick timing", True)        # what was measured since does not change it
+    _run(conn, "fine", version, 40, 44)
+    assert text("fine") == ("fine · 3 of 3 cameras", False)
+    assert "left: fine" in shown.label.toolTip()
+    _run(conn, "partly", version, 40, 52)
+    assert text("partly")[0].startswith("fine for ") and text("partly")[1]
+    # Tracking again helps no camera whose beacon is hidden.
+    hidden = fine.refine_range(conn, "capture", 24.5, 26).sync_config_id
+    _run(conn, "hidden", hidden, 24.5, 26)
+    assert text("hidden") == ("fine · 2 of 3 cameras, middle quick (beacon hidden)", False)
+    assert text("quick") == ("Made with quick timing", True)
+    assert text(None) == ("—", False)
+
+
+def test_a_run_on_a_timing_that_cannot_be_fine_shows_its_name(sequence, qapp):  # noqa: F811
+    from posetrak.db.trial_sync import timing_name
+    from tests.app.test_policy_tracking import _stored_run
+
+    conn, _, sequence_id = sequence
+    _stored_run(conn, sequence_id)
+    shown = RunTiming()
+    shown.show_run(conn, "run")
+    config = conn.execute("SELECT sync_config_id FROM tracking_runs").fetchone()[0]
+    assert shown.label.text() == timing_name(conn, config) and shown.button.isHidden()
+
+
+def test_track_again_opens_the_tracker_on_the_runs_sequence(beacon, qapp, monkeypatch, tmp_path):
+    from app.ui.content_panels import TrackingRunPanel
+
+    conn, path, quick = beacon
+    conn.execute("PRAGMA foreign_keys = OFF")
+    _run(conn, "quick", quick, 40, 44)
+    opened, changed = [], []
+
+    def dialog(**kwargs):
+        def track():
+            opened.append(kwargs["sequence_id"])
+            _run(conn, "again", quick, 40, 44)
+        return SimpleNamespace(exec=track)
+
+    monkeypatch.setattr(ui, "RunTrackerDialog", dialog)
+    panel = TrackingRunPanel(conn, "quick", Path(path))
+    panel.data_changed.connect(lambda: changed.append(True))
+    assert panel._timing.label.text() == "Made with quick timing"
+    panel._timing.button.click()
+    assert opened == ["sequence"] and changed == [True]

@@ -210,6 +210,39 @@ async function run() {
     assert.doesNotMatch(text, /internal_reason|domain0|none_timing|null|undefined/);
     assert.equal(await a.count(".timing .advice"), advice ? 1 : 0);
   }
+
+  // An earlier capture that is timed while a later one is on the page: its state, then its result.
+  const timing = (word, active, extra = {}) => a.js(`(async () => {
+    const state = await (await fetch("/api/state?token=" + localStorage.getItem("posetrak.token"))).json();
+    const view = { percent: null, notes: [], cameras: [], can_retry: false, attention: false, active: false };
+    const captures = { old: { view: { ...view, capture_id: "old", number: 0, word: ${JSON.stringify(word)}, active: ${active}, newest_then: 1 } },
+      [state.capture_id]: { view: { ...view, capture_id: state.capture_id, number: 1, word: "Queued", active: true, step: "waits for the timing of capture 0" } } };
+    window.__sockets.at(-1).onmessage({ data: JSON.stringify({ ...state, type: "snapshot", wand_analysis: { captures }, ...${JSON.stringify(extra)} }) });
+  })()`);
+  const shown = () => a.js(`[...document.querySelectorAll("details.timing")].map((d) => d.innerText.replace(/\\s+/g, " ").trim())`);
+  await timing("Timing…", true);
+  await sleep(100);
+  assert.deepEqual(await shown(), ["Capture 1 Queued waits for the timing of capture 0", "Capture 0 Timing…"]);
+  await timing("Ready", false);
+  await sleep(100);
+  assert.deepEqual((await shown())[1], "Capture 0 Ready");
+  await timing("Paused while recording", true, { phase: "recording" });
+  await sleep(100);
+  assert.ok((await shown()).includes("Capture 0 Paused while recording"));
+  await timing("Ready", false);
+
+  // Arming the next take clears the old take's bookmarks: on both phones, and after a reload.
+  assert.equal(await a.count(".bookmark-list button"), 14);
+  assert.equal(await b.count(".bookmark-list button"), 14);
+  await b.tap("Arm for next take");
+  for (const phone of [a, b]) {
+    await phone.see("ARMED");
+    assert.equal(await phone.count(".bookmark-list"), 0);
+  }
+  await b.js("location.reload()");
+  await sleep(300);
+  await b.see("ARMED");
+  assert.equal(await b.count(".bookmark-list"), 0);
   assert.deepEqual(errors, []);
 }
 

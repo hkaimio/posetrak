@@ -30,8 +30,7 @@ export const initialState = () => ({
   folders: {},
   alerts: [],
   lease: { holder: null, label: null, expires_in_s: null },
-  // Bookmarks of the capture being recorded, or of the last one between takes (the daemon forgets
-  // the capture at the next arm, so the client keeps the list until the next capture starts).
+  // Bookmarks of the capture being recorded, or of the last one until the next take is armed.
   bookmarks: { captureId: null, list: [] },
   // Presses not yet acknowledged by the daemon: { id, at, topic_id? } with `at` from performance.now().
   queue: [],
@@ -76,7 +75,7 @@ export function applySnapshot(state, snap) {
     lease: snap.lease ?? state.lease,
     plans: snap.plans ?? state.plans,
     nextPlanId: snap.next_plan_id ?? null,
-    bookmarks: snap.capture_id ? { captureId: snap.capture_id, list: snap.bookmarks ?? [] } : state.bookmarks,
+    bookmarks: { captureId: snap.capture_id, list: snap.capture_id ? snap.bookmarks ?? [] : [] },
     stale: false,
   };
 }
@@ -94,7 +93,6 @@ function fold(state, msg) {
   if (msg.type === "snapshot") return applySnapshot(state, msg);
   if (msg.type === "connection") return { ...state, connected: msg.connected };
   if (msg.type === "report") return { ...state, report: msg.report };
-  if (msg.type === "bookmarks") return { ...state, bookmarks: { captureId: msg.captureId, list: msg.list } };
   if (msg.type === "bookmark") return upsertBookmark(state, msg.bookmark);
   if (msg.type === "press") return { ...state, queue: [...state.queue, msg.press] };
   if (msg.type === "unqueue") return { ...state, queue: state.queue.filter((p) => p.id !== msg.id) };
@@ -112,7 +110,7 @@ function fold(state, msg) {
         captureId: d.capture_id,
         capture: d.capture_id ? next.capture : null,
         report: starting ? null : next.report,
-        bookmarks: d.capture_id && d.capture_id !== next.bookmarks.captureId ? { captureId: d.capture_id, list: [] } : next.bookmarks,
+        bookmarks: d.capture_id !== next.bookmarks.captureId ? { captureId: d.capture_id, list: [] } : next.bookmarks,
       };
     }
     case "camera":
@@ -186,14 +184,25 @@ export function videosSummary(offload) {
   return offload.busy || !without.length ? null : { number: offload.videos.number, summary: offload.videos.summary, without };
 }
 
-// The timing to show between takes: the last capture's, and the earlier captures someone should look at.
-// Null while a take is being started, recorded or stopped, and when the daemon analyses no timing.
+// The timing to show: the last capture's (`last`), the other captures that are being timed or wait for it, or
+// whose result came while a later capture was the newest (`others`), and the earlier captures someone should look
+// at (`earlier`). Such a result stays until the take after the next one has started, as the next one can start at
+// once. While a take is being started, recorded or stopped only the captures being timed are shown. Null when
+// there is nothing to show or the daemon analyses no timing.
 export function timingSummary(state) {
-  if (!state.timing || ["starting", "recording", "stopping"].includes(state.phase)) return null;
+  if (!state.timing) return null;
   const views = Object.values(state.timing).sort((a, b) => (b.number ?? 0) - (a.number ?? 0));
   const waiting = { capture_id: state.captureId, number: state.capture?.number, word: "Waiting for videos", notes: [], cameras: [] };
-  const last = state.captureId ? state.timing[state.captureId] ?? waiting : views[0] ?? null;
-  return { last, earlier: views.filter((v) => v.attention && v.capture_id !== last?.capture_id) };
+  if (["starting", "recording", "stopping"].includes(state.phase)) {
+    const others = views.filter((v) => v.active);
+    return others.length ? { last: null, others, earlier: [] } : null;
+  }
+  const last = state.captureId ? state.timing[state.captureId] ?? waiting : views[0];
+  if (!last) return null;
+  const newest = Math.max(last.number ?? 0, views[0]?.number ?? 0);
+  const fresh = (v) => v.active || (v.newest_then > v.number && v.newest_then >= newest - 1);
+  const rest = views.filter((v) => v.capture_id !== last.capture_id);
+  return { last, others: rest.filter(fresh), earlier: rest.filter((v) => v.attention && !fresh(v)) };
 }
 
 // The folder of the capture on the page, before the first take that of the last capture, and the others that

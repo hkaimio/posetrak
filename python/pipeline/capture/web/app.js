@@ -210,32 +210,6 @@ function usePressQueue(state, dispatch, setError) {
   }, [state.connected, state.queue.length, flush]);
 }
 
-// After a reload between takes the daemon no longer names the last capture: remember it here.
-function useLastCaptureBookmarks(state, dispatch) {
-  const captureId = state.bookmarks.captureId;
-  useEffect(() => {
-    if (captureId) {
-      try {
-        localStorage.setItem("posetrak.lastCaptureId", captureId);
-      } catch {}
-    }
-  }, [captureId]);
-  const asked = useRef(false);
-  useEffect(() => {
-    if (asked.current || !state.connected || state.captureId || captureId) return;
-    asked.current = true;
-    let last = null;
-    try {
-      last = localStorage.getItem("posetrak.lastCaptureId");
-    } catch {}
-    if (last) {
-      call("GET", `/bookmarks?capture_id=${encodeURIComponent(last)}`)
-        .then((list) => dispatch({ type: "bookmarks", captureId: last, list }))
-        .catch(() => {});
-    }
-  }, [state.connected, state.captureId, captureId, dispatch]);
-}
-
 // -- views -------------------------------------------------------------------
 
 const STATE_CLASS = { recording: "rec", ready: "ok", armed: "ok", fault: "bad", offline: "bad", stopped: "", stopping: "warn" };
@@ -362,11 +336,11 @@ function TimingState({ view, onRetry }) {
 
 function Timing({ state, onRetry }) {
   const summary = timingSummary(state);
-  if (!summary?.last) return null;
+  if (!summary) return null;
   const n = summary.earlier.length;
   return html`
     <h2>Timing</h2>
-    <${TimingState} key=${summary.last.capture_id} view=${summary.last} onRetry=${onRetry} />
+    ${[summary.last, ...summary.others].filter(Boolean).map((v) => html`<${TimingState} key=${v.capture_id} view=${v} onRetry=${onRetry} />`)}
     ${n > 0 &&
     html`
       <details class="timing">
@@ -569,7 +543,6 @@ function App() {
   const [noteFor, setNoteFor] = useState(null);
   const elapsed = useRecordingTimer(state.phase);
   usePressQueue(state, dispatch, setError);
-  useLastCaptureBookmarks(state, dispatch);
   useLeaseKeeper(perms.mine);
   useWakeLock(state.phase === "recording");
 

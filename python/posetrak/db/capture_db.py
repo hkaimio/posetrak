@@ -89,6 +89,7 @@ RESULTS: dict[str, tuple[tuple[str, ...], str | None]] = {
     "extrinsic_refinements": (("extrinsic_calibration_id",), "extrinsic_calibrations"),
     "wand_extrinsic_candidates": (("extrinsic_calibration_id",), "extrinsic_calibrations"),
     "camera_timings": (("video_id", "id"), "capture_videos"),
+    "fine_timing_blocks": (("camera_timing_id", "block"), "camera_timings"),
     "sync_points": (("sync_config_id",), "sync_configs"),
     "sync_map_policies": (("sync_config_id",), "sync_configs"),
     "sync_map_videos": (("sync_config_id",), "sync_configs"),

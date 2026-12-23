@@ -26,7 +26,7 @@ from posetrak.db.db import generate_id
 from posetrak.db.detection_producers import prepare_marker_job
 from posetrak.db.manage_person import person_detection_refusal
 from posetrak.db.seg_revisions import FrameIdentity, capture_segmentations, identity_refusal
-from posetrak.db.sync_repository import SyncConfigRepository
+from posetrak.db.sync_repository import SyncConfigRepository, base_timing
 from posetrak.db.trial_sync import (
     TimingChoiceRequired, cameras_with_extrinsics, capture_camera_labels, default_trial_timing, timing_name,
     trial_effective_config,
@@ -41,7 +41,7 @@ def _pinned_policy_config(conn: sqlite3.Connection, trial_id: str, capture_id: s
     if config_id is None:
         return None
     formats = {c.config_id: c.format for c in SyncConfigRepository(conn).list_capture_configs(capture_id)}
-    return config_id if formats.get(config_id, "").startswith("policy-") else None
+    return config_id if formats.get(base_timing(conn, config_id), "").startswith("policy-") else None
 
 
 class RunDetectionDialog(QDialog):

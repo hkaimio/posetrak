@@ -14,6 +14,7 @@ from pathlib import Path
 import click
 
 from posetrak.cli._output import explain_option, fail, print_record, print_table
+from posetrak.cli._timing import fine_timing, quick_timing_option
 from posetrak.db.db import open_session, resolve_id_prefix
 from posetrak.db.manage_config import (
     edit_config,
@@ -396,6 +397,7 @@ def _by_subject(items: tuple[str, ...], option: str, names: list[str]) -> dict[s
 @click.option("--cross-pair-radius", default=None, type=float, help="Cross-pair spatial radius (px). 0 disables. Default: the base config's.")
 @click.option("--cross-pair-max-n", default=None, type=int, help="Max cross-pairs per frame per camera. Default: the base config's.")
 @click.option("--velocity-cameras", default=None, help="Comma-separated camera labels to run in velocity mode. Default: the base config's.")
+@quick_timing_option
 @click.pass_context
 def cmd_run(
     ctx: click.Context,
@@ -403,6 +405,7 @@ def cmd_run(
     skeleton: str | None,
     placement_set: str | None,
     sync_config: str | None,
+    quick_timing: bool,
     base_config_id: str | None,
     output_dir: str | None,
     person_id: int,
@@ -520,6 +523,11 @@ def cmd_run(
     except ValueError as exc:
         fail(str(exc))
     run_sync_config_id = timing.sync_config_id
+    if sync_config is None:
+        capture_id = conn.execute("SELECT shot_id FROM pose_observation_sequences WHERE id = ?", (sequence_id,)).fetchone()[0]
+        run_sync_config_id = fine_timing(
+            conn, capture_id, timing.start_s, timing.end_s, run_sync_config_id,
+            quick_timing)
     if run_sync_config_id:
         click.echo(f"Sync configuration: {run_sync_config_id}", err=True)
     sync_argument = sync_config_argument(conn, run_sync_config_id, [sequence_id])
@@ -902,6 +910,7 @@ def _anchor_text(mm: float | None) -> str:
 @click.option("--explain", "explain", default=None, metavar="TOPICS", callback=explain_option, help="Record the tables that explain the run's decisions, as a comma list of topics (all = every topic; default none, the tables are large). Topics: dots = what the dot assignment did with each dot candidate (tracking_dot_outcomes).")
 @click.option("--trace-steps", "trace_steps", nargs=2, type=int, default=None, metavar="FIRST LAST", help="Record the dot-assignment decision trace of tracker steps FIRST..LAST, each subject's slots with its own run.")
 @click.option("--cross-subject-anchors/--no-cross-subject-anchors", "anchors", default=None, help="Couple the subjects through anchors between their markers (the config's cross-person distance). Default: the config's own setting, but off when a subject is an object. The run's config records the effective setting.")
+@quick_timing_option
 @click.pass_context
 def cmd_run_persons(
     ctx: click.Context,
@@ -912,6 +921,7 @@ def cmd_run_persons(
     end_time: float | None,
     base_config_id: str | None,
     sync_config: str | None,
+    quick_timing: bool,
     output_dir: str | None,
     no_smooth: bool,
     binary: str | None,
@@ -1032,10 +1042,21 @@ def cmd_run_persons(
         fail("--mask-min-fraction, --mask-window and --mask-tracklet-share need --strict-mask.")
     conn.commit()
 
+    from posetrak.db.sync_repository import equivalent_config_ids
     from posetrak.db.trial_sync import trial_effective_config
 
     run_sync_config_id = trial_effective_config(conn, trial_id)
-    if sync_config is not None:
+    built = [conn.execute("SELECT sync_config_id FROM pose_observation_sequences WHERE id = ?",
+                          (r.sequence_id,)).fetchone()[0] for r in resolved]
+    if sync_config is None:
+        capture_id, *trial_range = conn.execute(
+            "SELECT capture_id, time_start_s, time_end_s FROM trials WHERE id=?", (trial_id,)).fetchone()
+        timed = run_sync_config_id or (built[0] if len(set(built)) == 1 else None)
+        fine = fine_timing(conn, capture_id, *(t if g is None else g for t, g in zip(trial_range, (start_time, end_time))),
+                           timed, quick_timing)
+        if fine != timed:
+            run_sync_config_id = fine
+    else:
         try:
             run_sync_config_id = resolve_id_prefix(conn, "sync_configs", sync_config)
         except ValueError as exc:
@@ -1061,7 +1082,7 @@ def cmd_run_persons(
     # Subjects are stepped together, so they need one common time range. A run-pinned
     # configuration can move observations relative to the build-time range; in that case
     # leave defaults unset and let the C++ readers derive their ranges after re-timing.
-    if sync_config_argument(conn, run_sync_config_id, [r.sequence_id for r in resolved]) is None:
+    if run_sync_config_id is None or set(built) <= set(equivalent_config_ids(conn, run_sync_config_id)):
         range_start = max(r.time_start_s for r in resolved) if start_time is None else start_time
         range_end = min(r.time_end_s for r in resolved) if end_time is None else end_time
         if range_end <= range_start:
@@ -1085,8 +1106,6 @@ def cmd_run_persons(
         out_path = Path(session_path).parent / "posetrak_results" / capture_label / trial_label / "tracking"
 
     sync_argument = sync_config_argument(conn, run_sync_config_id, [r.sequence_id for r in resolved])
-    built = [conn.execute("SELECT sync_config_id FROM pose_observation_sequences WHERE id = ?",
-                          (r.sequence_id,)).fetchone()[0] for r in resolved]
 
     seg_run_id: str | None = None
     choice = DotChoice(dot_detection_run, dot_edits_trial, dot_proposals, proposal_sets)

@@ -92,6 +92,7 @@ CHILDREN = (
 
     ("capture_videos", "shot_id", "captures", "id"),
     ("camera_timings", "video_id", "capture_videos", "id"),
+    ("fine_timing_blocks", "camera_timing_id", "camera_timings", "id"),
     ("sync_configs", "shot_id", "captures", "id"),
     ("sync_anchors", "shot_id", "captures", "id"),
     ("sync_points", "sync_config_id", "sync_configs", "id"),

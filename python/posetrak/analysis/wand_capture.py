@@ -176,14 +176,14 @@ def _worker(task, event, messages):
         raise
 
 
-def _run_workers(tasks, workers, cancelled, progress):
-    """Bound processes and stop even a numerically busy sibling after failure."""
+def _run_workers(tasks, workers, cancelled, progress, target=_worker):
+    """Bound processes, each running *target*, and stop even a numerically busy sibling after failure."""
     context = mp.get_context('spawn'); event = context.Event(); messages = context.Queue()
     running = {}; outcomes = {}; pending = iter(tasks); exited = {}
     def start():
         task = next(pending, None)
         if task is not None:
-            process = context.Process(target=_worker, args=(task,event,messages))
+            process = context.Process(target=target, args=(task,event,messages), daemon=True)  # ends with the program
             # Spawned interpreters import NumPy before entering the worker. Bound
             # BLAS/OpenMP pools in their inherited environment, then restore ours.
             names = ('OPENBLAS_NUM_THREADS','OMP_NUM_THREADS','MKL_NUM_THREADS')

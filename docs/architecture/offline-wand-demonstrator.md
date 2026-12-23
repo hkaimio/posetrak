@@ -63,6 +63,40 @@ decode option `quick` of the combined request is set only if all its cameras are
 whole timing to a quick one, `_supersedes` refuses a timing that is quick where the selected one is whole, and
 `renew_selection` lets a new timing replace an automatic selection.
 
+### Fine timing of a range
+
+A quick or whole timing is one straight clock per video, so it cannot follow a lost frame or a clock that changes
+its rate. `posetrak sync refine --trial T`, or `--capture N --start S --end S`, compares every frame of a range with a
+static beacon (`posetrak/analysis/fine_timing.py`). It starts from the LED places, brightness and clock of the
+stored camera timing, so only the range is read.
+
+- **Blocks.** A camera is read in blocks of 2 s on the beacon's clock, the same blocks for all cameras and ranges:
+  those the range touches and one more on each side. Each block is a row of `fine_timing_blocks`, committed as soon as
+  it is read. An overlapping range reads what is missing, and a stopped command goes on.
+- **Corrections** (`posetrak/sync/fine_correction.py`). Each block gives one correction, the middle of its readings.
+  Between the blocks' middles it changes linearly, and over 2 s beside the blocks it fades out. The outer blocks only
+  support the inner ones, so what is read beside a range later does not change the times inside it.
+  Corrections more than 1 ms apart are a jump, placed at the frame where the readings change.
+  Where a frame is there twice, time is stretched over the frames before it, so that it never stands still.
+- **Versions.** The corrected time map is a new `sync_configs` row whose provenance names, under `fine_timing`, the
+  timing it was made from and the blocks used. Each stretch between two corrections has a clock model of its own, so
+  readers of time maps need nothing new. `same_timing` counts the versions as one timing, `finest_timing` gives the
+  newest, which has all blocks read so far, and lists of timings show only the one they were made from. A trial uses
+  the newest; a run keeps the version it was made on.
+- **States.** 1 s of readable beacon in the range is enough. With less, the beacon is looked for up to 10 s before and
+  after the range. A camera keeps its quick or whole timing when the beacon is hidden there too, when its frame times
+  are uneven (readings spread more than 1 ms), or when the slow code and the fast LEDs do not agree. Nothing fails for
+  that: `range_timing` tells the state of each camera without reading anything.
+
+**Which work starts it.** `markers propose`, `markers calibrate`, `track run` and `track run-persons` time their range
+finely first (`timing_for_work`) and then use the newest version. With `--quick-timing` they measure nothing and use
+what has been measured so far; an explicit `--sync-config` is used exactly as it is. Dot detection stores frame
+numbers and does not depend on the result, so it starts fine timing beside itself (`start_alongside`) and does not wait
+for it. Work on a detection run reads the run's timing with all fine stretches measured since. If fine timing fails,
+the work says so and goes on.
+
+If a camera gets another clock later, its stored readings are compared with that clock without decoding.
+
 Request and source JSON use the existing capture-wide native adapter contracts, described in
 [Reusable wand integration](../roadmap/features/wand-analysis-contract.md).
 The request specifies the measured target and decode profile plus native camera models and video

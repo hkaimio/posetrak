@@ -2017,6 +2017,27 @@ CREATE TABLE IF NOT EXISTS camera_timings (
 );
 CREATE INDEX IF NOT EXISTS idx_camera_timings_input ON camera_timings(video_id, input_sha256);
 
+-- One block of a camera's video that was read again, frame by frame, for fine timing: 2 s on the beacon's
+-- clock, the same blocks for every camera. The LED places, brightness and clock of the camera's timing are taken
+-- as they are. A row is never changed, and never changes the camera's timing or a timing of the capture; a new
+-- version of the capture's timing (sync_configs, `fine_timing` in the provenance of its time map) uses the
+-- blocks. Written by `posetrak sync refine`, and by dot detection, assignment and tracking for their range.
+CREATE TABLE IF NOT EXISTS fine_timing_blocks (
+    camera_timing_id TEXT NOT NULL REFERENCES camera_timings(id), -- the camera timing whose clock the block was compared with; also gives the readout and the lens
+    block            INTEGER NOT NULL, -- number of the block: it covers beacon time block * 2 s up to (block + 1) * 2 s
+    first_frame      INTEGER NOT NULL, -- first frame of the video read, native ordinal
+    end_frame        INTEGER NOT NULL, -- one past the last frame read
+    correction_ms    REAL, -- what to add to the camera's clock here, ms: the middle of the readings, of the longer part when the clock jumps inside the block; NULL when the beacon was hidden or the slow code settled no value
+    spread_ms        REAL, -- 80 % of the readings lie within this of the correction, ms; NULL when the beacon was hidden
+    code_agreement   REAL, -- share of the slow code that agrees with the correction, 0..1; NULL when too little of it was seen
+    shutter_ms       REAL, -- exposure time that fits the LEDs of the block best, ms; NULL when the beacon was hidden
+    pieces_json      TEXT NOT NULL, -- JSON list of the parts of the block with one correction each, two when the clock jumps inside it, empty when the beacon was hidden: first_frame, end_frame, clock_ms (their middle by the camera's clock), correction_ms, phase_ms (the correction within the 12 ms round of the fine LEDs), agreement, spread_ms, tail_ms (as spread_ms, 95 %), readings (frames with one), symbols (of the slow code)
+    readings         BLOB NOT NULL, -- compressed .npz, a value per frame: ordinals, phase_ms (time within the 12 ms round, NaN without a reading), code (slow code, positive for a 1, times its weight) and weight (0 where it was not seen)
+    decoder_json     TEXT NOT NULL, -- JSON: package, version, algorithm and source hash of the decoder
+    created_at       TEXT NOT NULL, -- UTC time the row was written, ISO 8601
+    PRIMARY KEY (camera_timing_id, block)
+);
+
 -- Completed immutable analysis manifests and qualification, alongside normalized maps.
 -- External artifact paths are relative names/content hashes in the manifest, not DB owners.
 CREATE TABLE IF NOT EXISTS sync_wand_analyses (

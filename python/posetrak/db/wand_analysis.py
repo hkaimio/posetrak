@@ -17,7 +17,7 @@ from posetrak.sync.values import NATIVE_VIEWS
 from posetrak.sync.wand_qualification import qualify_wand_candidate, selects_itself
 from .db import check_video_calibration_orientation
 from .time_maps import import_time_map, import_time_map_result
-from .sync_repository import SyncConfigRepository, resolve_config_id
+from .sync_repository import SyncConfigRepository, base_timing, resolve_config_id
 from .video_hashes import verified_sha256
 
 MANIFEST_SCHEMA = "posetrak.wand-analysis-manifest.v2"
@@ -620,8 +620,10 @@ class WandQualification:
 def wand_qualification(session, config_id):
     """Return the stored qualification, or None for a configuration without one.
 
-    A stored record that fails its integrity checks raises ValueError.
+    A version with fine stretches has that of the timing it was made from. A stored record that fails its
+    integrity checks raises ValueError.
     """
+    config_id = base_timing(session, config_id)
     if session.execute(
         "SELECT 1 FROM sync_wand_analyses WHERE sync_config_id=?", (config_id,)
     ).fetchone() is None:

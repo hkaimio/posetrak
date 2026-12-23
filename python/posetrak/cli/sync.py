@@ -349,6 +349,7 @@ def summary(ctx, database, config_id, capture_id, state_root):
             from pipeline.capture.wand_ingestion import (
                 default_root, read_state, state_path, timing_view, view_line,
             )
+            from posetrak.analysis.fine_timing import fine_stretches
             from posetrak.db.db import resolve_id_prefix
             from posetrak.db.wand_analysis import stored_timings
 
@@ -363,17 +364,21 @@ def summary(ctx, database, config_id, capture_id, state_root):
                              config_id=current.config_id, outcome=current.status)
             if ctx.obj.get("json_mode"):
                 click.echo(json.dumps(dict(state, timings=[asdict(t) for t in stored],
-                                           camera_timings=_camera_lines(conn, capture_id))))
+                                           camera_timings=_camera_lines(conn, capture_id),
+                                           fine_stretches=fine_stretches(conn, capture_id))))
                 return
             click.echo(f"Capture {capture_id}: {len(stored)} stored timing{'' if len(stored) == 1 else 's'}")
             for timing in stored:
                 click.echo(_timing_line(timing))
+            fine = fine_stretches(conn, capture_id)
             for line in _camera_lines(conn, capture_id):
                 state_text = "not timed" if line["status"] is None else (
                     f"timed {'quickly ' if line['mode'] == 'quick' else ''}"
                     f"{line['created_at'][:16].replace('T', ' ')} UTC"
                     + ("" if line["status"] == "fine_decoded" else f", without fine timing ({line['status']})"))
                 click.echo(f"  camera {line['camera']}: {state_text}")
+                for a, b in fine.get(line["camera"], ()):
+                    click.echo(f"    fine from {a:.1f} to {b:.1f} s")
             if analysed_here or not stored:
                 view = timing_view(state)
                 click.echo(f"Ingestion analysis: {view_line(view)}")
@@ -393,27 +398,45 @@ def summary(ctx, database, config_id, capture_id, state_root):
 
 @sync_group.command("refine")
 @session_database
-@click.option("--trial")
-@click.option("--capture", "capture_id", help="Capture number, id or unique id prefix.")
-@click.option("--start", type=float)
-@click.option("--end", type=float)
-@click.option("--parent", required=True)
-@click.option("--request", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
-@click.option("--sources", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
-@click.option("--output", type=click.Path(path_type=Path), required=True)
-@click.option("--workers", type=click.IntRange(1, 4), default=4, show_default=True)
-@click.option("--resource-cap", type=click.IntRange(1, 24), default=24, show_default=True)
-@click.option("--set-effective", is_flag=True)
+@click.option("--trial", help="The trial whose range to time finely (id, name or unique id prefix).")
+@click.option("--capture", "capture_id", help="Capture number, id or unique id prefix; with --start and --end.")
+@click.option("--start", type=float, help="Start of the range on the capture's timing, seconds.")
+@click.option("--end", type=float, help="End of the range, seconds.")
+@click.option("--parent", help="Moving wand: the selected timing to refine.")
+@click.option("--request", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="Moving wand: the decode request.")
+@click.option("--sources", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="Moving wand: the source file.")
+@click.option("--output", type=click.Path(path_type=Path), help="Moving wand: the new analysis directory.")
+@click.option("--workers", type=click.IntRange(1, 4), help="Cameras read at once (default: 3; moving wand: 4).")
+@click.option("--resource-cap", type=click.IntRange(1, 24), default=24, show_default=True,
+              help="Moving wand: threads used at most.")
+@click.option("--set-effective", is_flag=True, help="Moving wand: use the result for the trial.")
+@click.pass_context
 @guarded
-def refine(database, trial, capture_id, start, end, parent, request,
+def refine(ctx, database, trial, capture_id, start, end, parent, request,
            sources, output, workers, resource_cap, set_effective):
-    """Store a trial-range wand refinement against the selected capture clock."""
+    """Time a range finely, frame by frame, starting from the capture's quick or whole timing.
+
+    With a beacon that stays still give only the range: --trial, or --capture with --start and
+    --end. Only the video of the range is read, and of it only what was not read before; after a
+    stop the same command goes on. The trial, and all that uses the capture's timing, takes the
+    finer times from then on; runs made before keep theirs. A camera that cannot be timed finely
+    in the range keeps its quick timing, and its line says why. Progress is JSONL on stderr.
+
+    A wand that was moved is refined with --parent, --request, --sources and --output.
+    """
     from posetrak.analysis.wand_refinement import refine as run_refinement
     from posetrak.db.db import resolve_id_prefix
 
-    request_doc = service.read_request(request)
+    moving = dict(parent=parent, request=request, sources=sources, output=output)
+    if any(moving.values()) and not all(moving.values()):
+        raise click.UsageError("A moving wand needs all of --parent, --request, --sources and --output")
+    if set_effective and not parent:
+        raise click.UsageError("--set-effective is for a moving wand; a trial uses its fine timing by itself")
+    request_doc = service.read_request(request) if request else None
     with service.connect(database) as conn:
-        parent_id = resolve_id_prefix(conn, "sync_configs", parent)
+        parent_id = resolve_id_prefix(conn, "sync_configs", parent) if parent else None
         if trial is not None:
             if any(v is not None for v in (capture_id, start, end)):
                 raise ValueError("Use either --trial or --capture with --start and --end")
@@ -425,9 +448,23 @@ def refine(database, trial, capture_id, start, end, parent, request,
             raise ValueError("Refinement requires --trial or --capture with --start and --end")
         else:
             capture_id = resolve_id_prefix(conn, "captures", capture_id)
+        if parent is None:
+            from posetrak.analysis.fine_timing import refine_range
+            from posetrak.db.trial_sync import trial_timing
+
+            timing = refine_range(
+                conn, capture_id, start, end, config_id=trial_timing(conn, trial) if trial else None,
+                workers=workers or 3, progress=lambda e: click.echo(json.dumps(e), err=True))
+            if ctx.obj.get("json_mode"):
+                click.echo(json.dumps(dict(asdict(timing), words=timing.words)))
+                return
+            click.echo(f"{timing.words}\nSync configuration: {timing.sync_config_id}")
+            for camera in timing.cameras:
+                click.echo(f"  camera {camera.camera}: {camera.words}")
+            return
         result = run_refinement(
             conn, capture_id, parent_id, start, end, request=request_doc,
-            sources=service.read_json(sources), output=output, workers=workers,
+            sources=service.read_json(sources), output=output, workers=workers or 4,
             resource_cap=resource_cap, trial_id=trial, set_effective=set_effective,
             progress=lambda e: click.echo(json.dumps(e), err=True),
             first_pass_dir=first_pass_dir(database),

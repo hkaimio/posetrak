@@ -19,6 +19,7 @@ from app.ui.delete_dialog import confirm_and_delete
 from app.ui.folder_writer import FolderRow, FolderWriter
 from app.ui.missing_videos import MissingVideosDialog, MissingVideosRow
 from app.ui.timeline_nav import fmt_time
+from app.ui.timing_band import TimingBand
 from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.capture_status import TimingKind, capture_status, positions_status
 from posetrak.db.db import _connect
@@ -1144,6 +1145,7 @@ class CapturePanel(QWidget):
         self._listed_config: str | None = None  # capture timing the config box lists
         self._shown_timing: tuple[str, str] | None = None  # (config, format) of the view
         self._timing_refusal = ""  # why the pictures are shown without the timing
+        self._timing_band: TimingBand | None = None
         self._marked: set[str] = set()  # which ends of the range have been marked
         self._panel_open = False  # the calibration panel, once there is a calibration
         # The calibration whose missing cameras the user has been told about enough.
@@ -1153,6 +1155,8 @@ class CapturePanel(QWidget):
 
     def shutdown(self) -> None:
         self._missing_videos.shutdown()
+        if self._timing_band is not None:
+            self._timing_band.shutdown()
         if self._scrubber is not None:
             self._scrubber.shutdown()
 
@@ -1221,7 +1225,10 @@ class CapturePanel(QWidget):
         if videos:
             if timing is not None:
                 timing = (self._list_scrubber_configs(timing), timing[1])
+            self._timing_band = TimingBand(self._conn, self._session_path, self._capture_id, self._marked_range)
+            self._timing_band.timed.connect(self._take_finer_timing)
             root.addWidget(self._make_video_view(timing), 1)
+            root.addWidget(self._timing_band)
         else:
             root.addWidget(QLabel("No videos attached to this capture."), 1)
 
@@ -1367,22 +1374,37 @@ class CapturePanel(QWidget):
         from app.setup.frame_cache import FrameCache
         from app.setup.multi_video_scrubber import MultiVideoScrubber
         from app.setup.policy_scrub import PolicyScrubber, timing_refusal
-        from posetrak.db.sync_repository import LEGACY
+        from posetrak.db.sync_repository import LEGACY, finest_timing
 
         self._shown_timing = timing
         self._timing_refusal = ""
         if timing is not None and timing[1] == POLICY:
-            view = PolicyScrubber(self._video_cells, self._conn, timing[0])
+            view = PolicyScrubber(self._video_cells, self._conn, finest_timing(self._conn, timing[0]))
             view.timing_refused.connect(self._on_timing_refused)
         else:
             view = MultiVideoScrubber(self._video_cells, FrameCache(conn=None))
         self._scrubber = self._video_view = view
         view.set_own_sliders(self._own_sliders())
+        self._timing_band.show_view(view._global_slider, timing[0] if timing and timing[1] == POLICY else None)
         if timing is not None and timing[1] == LEGACY:
             self._load_sync_points(timing[0])
         elif timing is not None and timing[1] != POLICY:
             self._timing_refusal = timing_refusal(timing)
         return view
+
+    def _marked_range(self) -> tuple[float, float] | None:
+        """The range marked for a new trial, if both its ends are."""
+        marked = self._marked == {"start", "end"} and self._end_s > self._start_s
+        return (self._start_s, self._end_s) if marked else None
+
+    def _take_finer_timing(self) -> None:
+        """Show the pictures by the timing with the fine stretches just measured, at the same time."""
+        now, focused = self._scrubber.current_timestamp, self._scrubber.hasFocus()
+        self._replace_video_view(lambda: self._make_video_view(self._shown_timing))
+        self._scrubber.load_timing()
+        self._scrubber.seek_synced(now)
+        if focused:
+            self._scrubber.setFocus()
 
     def _on_timing_refused(self, reason: str) -> None:
         """Replace a time map that cannot be loaded by unsynchronised pictures."""
@@ -1417,8 +1439,7 @@ class CapturePanel(QWidget):
     def _style_new_trial(self) -> None:
         """Fill "New trial\u2026" when a trial is the next thing and its range is marked."""
         set_primary(self._detect_btn, self._steps.state.trials.next
-                    and self._detect_btn.isEnabled() and self._marked == {"start", "end"}
-                    and self._end_s > self._start_s)
+                    and self._detect_btn.isEnabled() and self._marked_range() is not None)
 
     def _on_step_action(self, action: Action, trial_id: str) -> None:
         if action is Action.OPEN_TRIAL:
@@ -1481,6 +1502,8 @@ class CapturePanel(QWidget):
             self.videos_changed.emit(find_timing)
             return
         self._refresh_sync()
+        if self._timing_band is not None:
+            self._timing_band.refresh()
         self._refresh_state()
         self.data_changed.emit()
 

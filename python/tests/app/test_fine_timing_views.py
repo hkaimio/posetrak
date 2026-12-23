@@ -274,3 +274,101 @@ def test_track_again_opens_the_tracker_on_the_runs_sequence(beacon, qapp, monkey
     assert panel._timing.label.text() == "Made with quick timing"
     panel._timing.button.click()
     assert opened == ["sequence"] and changed == [True]
+
+
+# -- the band under the capture view's time bar ------------------------------------------------------
+
+
+@pytest.fixture
+def capture_view(beacon, qapp):
+    from app.ui.content_panels import CapturePanel
+
+    conn, path, _ = beacon
+    panel = CapturePanel(conn, "capture", Path(path))
+    panel.resize(1000, 900)
+    panel.show()
+    panel._scrubber.load_timing()
+    qapp.processEvents()
+    yield panel
+    panel.shutdown()
+    panel.close()
+
+
+def _colours(band, time_s):
+    """What the band shows at a time, per camera."""
+    image = band.lanes.grab().toImage()
+    names = {(0x40, 0xb0, 0x70): "fine", (0xc4, 0xc4, 0xc4): "quick"}
+    x = round(band.lanes._x(time_s))
+    pixels = [image.pixelColor(x, n * 4 + 1) for n in range(len(band.cameras))]
+    return {c: names.get(p.getRgb()[:3]) for c, p in zip(band.cameras, pixels)}
+
+
+def test_the_band_shows_each_camera_and_times_the_trial_under_the_pointer(beacon, capture_view, qapp):
+    conn, _, quick = beacon
+    band, view = capture_view._timing_band, capture_view._scrubber
+    assert band.isVisible() and band.cameras == ["left", "middle", "right"]
+    assert band.lanes.time_at(band.lanes._x(42.0)) == pytest.approx(42.0, abs=0.01)
+    assert set(_colours(band, 42).values()) == {"quick"}
+    assert band.words_at(42) == "Trial · 40.0–44.0 s\nleft: quick\nmiddle: quick\nright: quick"
+    action, = band.menu(60).actions()
+    assert not action.isEnabled() and "mark a range" in action.text()
+    action, = band.menu(42).actions()
+    assert action.text() == "Fine timing for this range (40.0–44.0 s)"
+    view.seek_synced(41.5)
+    action.trigger()
+    assert not band.menu(42).actions()[0].isEnabled()       # one at a time
+    wait_until(qapp, lambda: band._job is None, timeout_s=90)
+    assert band.status.text() == "Timing: fine · 3 of 3 cameras" and band.stop_button.isHidden()
+    assert set(_colours(band, 42).values()) == {"fine"} and set(_colours(band, 60).values()) == {"quick"}
+    assert "left: fine" in band.words_at(42)
+    # The pictures follow the finer timing, at the time they were at.
+    shown = capture_view._scrubber
+    assert shown is not view and shown.config_id == fine.range_timing(conn, "capture", 40, 44).sync_config_id != quick
+    assert shown.current_timestamp == pytest.approx(41.5, abs=0.02)
+    assert capture_view._config_box.currentData() == quick
+
+
+def test_the_band_shows_a_range_partly_fine_and_a_camera_that_cannot_be(beacon, capture_view):
+    conn, _, _ = beacon
+    band = capture_view._timing_band
+    fine.refine_range(conn, "capture", 24.5, 26)
+    conn.execute("UPDATE trials SET time_start_s = 22, time_end_s = 30")
+    band.refresh()
+    assert _colours(band, 25) == dict(left="fine", middle="quick", right="fine")
+    words = band.words_at(25).splitlines()
+    assert words[0] == "Trial · 22.0–30.0 s" and words[2] == "middle: quick: beacon hidden"
+    assert words[1].startswith("left: fine for ") and words[1].endswith(" of 8.0 s")
+    conn.execute("UPDATE trials SET time_start_s = 24.5, time_end_s = 26")
+    assert band.words_at(25).splitlines()[2].startswith("middle: quick: beacon hidden")
+
+
+def test_the_marked_range_goes_before_the_trial(capture_view, reading, qapp):
+    capture_view._start_s, capture_view._end_s, capture_view._marked = 50.0, 53.0, {"start", "end"}
+    band = capture_view._timing_band
+    band.menu(42).actions()[0].trigger()
+    wait_until(qapp, lambda: "2 of 4 cameras" in band.status.text())
+    assert band.status.text() == "Fine timing for 50.0–53.0 s: 2 of 4 cameras" and band.stop_button.isVisible()
+    assert reading.asked[0][1:3] == (50.0, 53.0)
+    band.stop_button.click()
+    wait_until(qapp, lambda: band._job is None)
+    assert band.status.text() == "Stopped. What was read is kept." and band.stop_button.isHidden()
+
+
+def test_closing_the_capture_view_stops_the_reading(capture_view, reading, qapp):
+    band = capture_view._timing_band
+    band.time_range(40.0, 44.0)
+    wait_until(qapp, lambda: reading.asked)
+    job = band._job
+    capture_view.shutdown()
+    assert job.isFinished() and band._job is None
+
+
+def test_no_band_for_a_timing_that_cannot_be_fine(sequence, tmp_path, qapp):  # noqa: F811
+    from app.ui.content_panels import CapturePanel
+
+    conn, session_path, _ = sequence
+    capture = conn.execute("SELECT id FROM captures").fetchone()[0]
+    panel = CapturePanel(conn, capture, Path(session_path))
+    panel._scrubber.load_timing()
+    assert panel._timing_band.isHidden()
+    panel.shutdown()

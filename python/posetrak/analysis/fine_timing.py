@@ -523,19 +523,20 @@ def timing_of_run(session, run_id):
     return made, any(not a.fine and b.state in (FINE, OUTSIDE, NOT_READ) for a, b in zip(made.cameras, now.cameras))
 
 
-def fine_stretches(session, capture_id):
+def fine_stretches(session, capture_id, config_id=None):
     """Where the cameras of a capture's timing are timed finely.
 
     Args:
         session: The session.
         capture_id: ``captures.id``.
+        config_id: The timing, or a version of it; None takes the capture's.
 
     Returns:
         Camera label -> its ``(start, end)`` stretches on the timing's clock, in seconds, without those in
         which the beacon could not be read. Empty for a timing that has none or cannot have any.
     """
     try:
-        _, cameras = _cameras(session, _base(session, capture_id, None))
+        _, cameras = _cameras(session, _base(session, capture_id, config_id))
     except (ValueError, OSError):
         return {}
     found = {}

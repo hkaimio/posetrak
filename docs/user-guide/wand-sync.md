@@ -91,6 +91,10 @@ hardware sync signal. The same video also gives camera positions (see
   proposals and marker calibration wait for it, with *Fine timing… 3 of 5 cameras*; **Track now with quick
   timing** (**Go on with quick timing** in the other windows) ends the wait and uses what was measured so
   far. What has been read is kept and never read again.
+- **Where the timing is fine:** the band under the time bar of the capture page has a line per camera, green
+  where it is timed finely. Point at it for the state of each camera in the trial there. Right-click it for
+  **Fine timing for this range**, which takes the marked range, or else the trial under the pointer. The band
+  is not shown for a timing that cannot be made fine in ranges, such as one from a moving wand.
 - **Which timing a run was made with:** the *Timing* line of a tracking run. *Made with quick timing* with
   **Track again** means that tracking again would use a finer timing. Nothing is tracked again by itself.
   There is no such button when it would not help, as for a camera whose view of the beacon is hidden.

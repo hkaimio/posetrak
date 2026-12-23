@@ -138,7 +138,7 @@ class RunDetectionDialog(QDialog):
             self._sync_combo.clear()
             self._sync_combo.addItem(f"{timing_name(self._conn, self._policy_config)} · pinned to this trial", self._policy_config)
             self._sync_combo.setToolTip(self._policy_config)
-        form.addRow("Sync config:", self._sync_combo)
+        form.addRow("Timing:", self._sync_combo)
 
         # Time range
         self._start_spin = DecimalSpinBox()
@@ -391,7 +391,7 @@ class RunDetectionDialog(QDialog):
 
         if not self._sync_combo.count():
             self._run_btn.setEnabled(False)
-            self._run_btn.setToolTip("No sync config — set one up first")
+            self._run_btn.setToolTip("No timing — find it in the capture page first")
         if self._policy_config is not None:
             self._lock_policy_controls()
         self._frame_row.setVisible(self._policy_config is None)
@@ -516,7 +516,7 @@ class RunDetectionDialog(QDialog):
     def _on_run(self) -> None:
         sync_id = self._sync_combo.currentData()
         if not sync_id:
-            QMessageBox.warning(self, "Missing sync", "No sync config selected.")
+            QMessageBox.warning(self, "No timing", "No timing selected.")
             return
         start_s = self._start_spin.value()
         end_s = self._end_spin.value()

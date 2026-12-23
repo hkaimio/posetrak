@@ -106,7 +106,7 @@ def check_trial_range(timing, start_s, end_s):
     """Return (start, end) if a configuration can serve the range, else raise ValueError.
 
     *timing* maps video ids to the ``CameraTiming`` of that configuration. A
-    range reaching outside its shared time range is refused, never clipped.
+    range reaching outside its shared time range, or in which no frame has a time, is refused, never clipped.
     """
     if not (isfinite(start_s) and isfinite(end_s)) or start_s >= end_s:
         raise ValueError(
@@ -114,13 +114,15 @@ def check_trial_range(timing, start_s, end_s):
     span = shared_range(timing)
     if span is None:
         raise ValueError(
-            "The synchronization config has no shared time range; choose another sync config.")
+            "This timing has no time for any frame; choose another one.")
     if start_s < span[0] or end_s > span[1]:
         # Limits are rounded inwards, so the numbers shown are accepted when typed.
         raise ValueError(
-            f"Trial range {start_s:.3f} – {end_s:.3f} s is outside the shared time range; "
+            f"Trial range {start_s:.3f} – {end_s:.3f} s is outside the timed part of the videos; "
             f"choose times between {ceil(span[0] * 1000) / 1000:.3f} and "
             f"{floor(span[1] * 1000) / 1000:.3f} s.")
+    if not any(((t.times_s >= start_s) & (t.times_s < end_s)).any() for t in timing.values()):
+        raise ValueError("No camera has timing in this range; choose another one.")
     return start_s, end_s
 
 

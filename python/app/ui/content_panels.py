@@ -1580,6 +1580,7 @@ class CapturePanel(QWidget):
         box.clear()
         for config in trial_config_choices(self._conn, self._capture_id):
             box.addItem(config_title(config), config.config_id)
+            box.setItemData(box.count() - 1, config.config_id, Qt.ItemDataRole.ToolTipRole)
         if not box.count():
             box.addItem(f"{config_id[:8]} · no capture selection", config_id)
         index = box.findData(wanted)
@@ -1736,7 +1737,7 @@ class _NewTrialDialog(QDialog):
     """Collect trial name and time range; insert a trials row.  No detection.
 
     On a capture timed by a policy time map the range is in shared seconds of a
-    chosen sync config, which is stored as the trial's effective one.
+    chosen timing, which is stored as the trial's own.
     """
 
     trial_created = Signal(str)  # trial_id
@@ -1819,16 +1820,16 @@ class _NewTrialDialog(QDialog):
     ) -> None:
         from app.setup.solutions_dialog import SupportView, config_title
 
-        self.resize(1000, 650)
         self._config = QComboBox()
         for config in trial_config_choices(self._conn, self._capture_id):
             self._config.addItem(config_title(config), config.config_id)
+            self._config.setItemData(self._config.count() - 1, config.config_id, Qt.ItemDataRole.ToolTipRole)
             if config.selected:
                 self._config.setCurrentIndex(self._config.count() - 1)
         preselected = self._config.findData(self._preselected_config)
         if preselected >= 0:
             self._config.setCurrentIndex(preselected)
-        form.insertRow(1, "Sync config:", self._config)
+        form.insertRow(1, "Timing:", self._config)
         for spin, value in ((self._start, time_start_s), (self._end, time_end_s)):
             # The spin box must not clip a value: the range check refuses it.
             spin.setRange(-100_000.0, 100_000.0)
@@ -1836,10 +1837,14 @@ class _NewTrialDialog(QDialog):
             spin.setKeyboardTracking(False)
             spin.valueChanged.connect(self._show_support)
         self._reason = QLineEdit()
-        self._reason.setPlaceholderText("optional: why this sync config")
+        self._reason.setPlaceholderText("optional: why this timing")
         form.addRow("Reason:", self._reason)
+        for field in (self._config, self._reason):  # nothing to choose, nothing to explain
+            form.setRowVisible(field, self._config.count() > 1)
         self._support = SupportView(
-            self._conn, capture_camera_labels(self._conn, self._capture_id), warn=True)
+            self._conn, capture_camera_labels(self._conn, self._capture_id), brief=True)
+        self._support.details_button.toggled.connect(
+            lambda shown: self.resize(1000, 650) if shown else QTimer.singleShot(0, self.adjustSize))
         layout.addWidget(self._support)
         self._status = QLabel()
         self._status.setWordWrap(True)
@@ -1849,7 +1854,7 @@ class _NewTrialDialog(QDialog):
             self._show_support()
         else:
             self._status.setText(
-                "Trial capture has no selected synchronization config. "
+                "No timing is selected for this capture. "
                 "Select one under “Details…” in the Timing step of the capture page.")
 
     def _show_support(self) -> None:
@@ -1979,7 +1984,7 @@ class TrialPanel(QWidget):
         info_form = QFormLayout()
         info_form.addRow("Time range:", QLabel(time_str))
         config_id = trial_effective_config(self._conn, self._trial_id)
-        config_label = QLabel(timing_name(self._conn, config_id) if config_id else "no config pinned")
+        config_label = QLabel(timing_name(self._conn, config_id) if config_id else "the capture's")
         if config_id:
             config_label.setToolTip(config_id)
             config_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -2121,13 +2126,13 @@ class TrialPanel(QWidget):
     def _make_support_section(
         self, config_id: str, start_s: float | None, end_s: float | None
     ) -> QWidget:
-        """Per-camera support of the trial range on its pinned sync config."""
+        """Whether the trial's range can be used on its timing, with each camera's timing behind Details."""
         from app.setup.solutions_dialog import SupportView
 
-        box = _section("Timing support in the trial range")
+        box = _section("Timing in the trial's range")
         view = SupportView(
-            self._conn, capture_camera_labels(self._conn, self._capture_id), warn=True)
-        view.detail_label.setText("Loading timing…")
+            self._conn, capture_camera_labels(self._conn, self._capture_id), brief=True)
+        view.summary_label.setText("Loading timing…")
         box.inner_layout().addWidget(view)
 
         def selection(timing):
@@ -2405,8 +2410,7 @@ class StandaloneRunPanel(QWidget):
             vbox.addStretch()
             return
         note.setText(
-            f"{span.start_s:.3f} – {span.end_s:.3f} s on sync config {span.config_id[:8]}. "
-            "Times are the time map's estimates; observed, predicted and unqualified describe their support.")
+            f"{span.start_s:.3f} – {span.end_s:.3f} s on {timing_name(self._conn, span.config_id)}.")
 
         assign_page, view_page = QWidget(), QWidget()
         assign_box, view_box = QVBoxLayout(assign_page), QVBoxLayout(view_page)

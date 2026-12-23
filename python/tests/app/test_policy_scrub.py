@@ -405,7 +405,7 @@ def test_config_box_defaults_to_the_selection(refined_panel):
     assert not panel._config_row.isHidden()
     assert _box_items(panel) == [parent, child]
     assert panel._config_box.currentData() == panel._scrubber.config_id == parent
-    assert panel._config_box.currentText() == f"{timing_name(conn, parent)} ({parent[:8]}) · policy map · selected"
+    assert panel._config_box.currentText() == f"{timing_name(conn, parent)} · from wand · selected"
 
 
 def test_choosing_a_config_reloads_the_scrubber_and_keeps_the_marks(

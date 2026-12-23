@@ -48,6 +48,7 @@ from posetrak.data.wand import BODY_PATH as STANDARD_WAND_BODY
 from app.setup.extrinsics_solver import write_extrinsics_to_db
 from posetrak.db.calibrations import CalibrationOrigin
 from posetrak.db.manage_marker_body import copy_marker_body_to_session, import_marker_body_str
+from posetrak.sync.qualification_text import SUPPORT_WORDS, support_word
 from app.ui.calibration_panel import use_with_question
 from posetrak.db.calibrations import replaces_another
 from posetrak.db.wand_candidates import ApplyRefused, apply_wand_candidate, store_wand_candidate
@@ -61,7 +62,8 @@ _SYNC_FORMAT_LABELS = {
 }
 
 _EXCLUSION_LABELS = {
-    "unsupported_timing": "Timing is unsupported",
+    "unsupported_timing": "No timing",
+    **{f"{kind}_timing_excluded": f"Timing is only “{words}”" for kind, words in SUPPORT_WORDS.items()},
     "run_too_short_after_guard": "Run is too short after the timing guard",
     "selected_frame_missing_target_marker": "Selected frame is missing target markers",
     "operator_excluded_stop": "Stop excluded by operator",
@@ -81,10 +83,9 @@ def _sync_display_name(sync_format: str) -> str:
 def _support_summary(support_mix) -> str:
     if not isinstance(support_mix, dict):
         support_mix = dict(support_mix)
-    labels = {"observed": "observed", "predicted": "predicted", "unqualified": "unqualified"}
-    parts = [f"{int(count)} {labels.get(kind, str(kind).replace('_', ' '))} frames"
+    parts = [f"{int(count)} {support_word(kind)}"
              for kind, count in sorted(support_mix.items()) if int(count) > 0]
-    return ", ".join(parts) if parts else "no supported frames"
+    return ", ".join(parts) if parts else "no timed frames"
 
 
 def _exclusion_label(reason: str) -> str:
@@ -445,7 +446,7 @@ class WandExtrinsicsDialog(QDialog):
 
         form = QFormLayout()
         form.addRow("Capture", self._capture)
-        form.addRow("Selected sync config", self._sync)
+        form.addRow("Selected timing", self._sync)
         form.addRow("Solve range (shared s)", range_row)
         form.addRow("Cameras", self._camera_row)
         form.addRow("Wand body revision", self._body)
@@ -456,7 +457,7 @@ class WandExtrinsicsDialog(QDialog):
         self._cancel_button = QPushButton("Cancel")
         self._cancel_button.clicked.connect(self._cancel_analysis)
         self._cancel_button.setEnabled(False)
-        self._status = QLabel("Select the capture’s chosen sync config and a wand body revision.")
+        self._status = QLabel("Select the capture’s selected timing and a wand body revision.")
         self._status.setWordWrap(True)
         self._load_bodies()
         self._refresh_capture_inputs()
@@ -664,7 +665,7 @@ class WandExtrinsicsDialog(QDialog):
         self._load_cameras()
         self._show_support()
         if not capture_id:
-            self._status.setText("Choose a capture to load its selected sync config.")
+            self._status.setText("Choose a capture to load its selected timing.")
         elif not self._sync.count():
             self._status.setText(
                 "This capture has no selected timing. Close this window and, in the Timing "
@@ -810,7 +811,7 @@ class WandExtrinsicsDialog(QDialog):
             self._keep_body_in_session()
         capture_id, sync_id, body_id = self._capture.currentData(), self._sync.currentData(), self._body.currentData()
         if not (capture_id and sync_id and body_id and self._registry_conn is not None):
-            self._status.setText("Capture, selected sync config, marker-body revision, and registry are required.")
+            self._status.setText("Capture, selected timing, marker-body revision, and registry are required.")
             return
         try:
             tape = self._parse_tape_baselines()
@@ -895,7 +896,7 @@ class WandExtrinsicsDialog(QDialog):
             return
         self._proposal_note.setText(
             f"Interval: {proposal['start_s']:.3f}-{proposal['end_s']:.3f} s; "
-            f"{len(proposal['cameras'])} cameras; support: {_support_summary(proposal['support_mix'])}; "
+            f"{len(proposal['cameras'])} cameras; frames: {_support_summary(proposal['support_mix'])}; "
             f"pair spread: {proposal['pair_spread_ms']:.2f} ms."
         )
         if self._preview_worker is not None and self._preview_worker.isRunning():

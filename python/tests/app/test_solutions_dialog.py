@@ -61,9 +61,9 @@ def test_lists_every_config_of_the_capture(solutions):
     dialog, _, _, parent, child = solutions
 
     assert _rows(dialog.config_table) == [
-        [parent[:8], "policy map", "", "Ready · 3 of 3 cameras", ""],
-        [child[:8], "refined child", parent[:8], "unknown (none stored)", ""],
-        ["anchors", "legacy anchors", "", "unknown (none stored)", ""],
+        ["Wand sync 1", "from wand", "", "Ready · 3 of 3 cameras", ""],
+        ["Wand sync 2", "refined", "Wand sync 1", "unknown (not checked)", ""],
+        ["sync", "set manually", "", "unknown (not checked)", ""],
     ]
 
 
@@ -154,7 +154,7 @@ def test_selection_refusals_are_shown(qapp, solutions):
     _acknowledge(dialog)
     dialog.select_button.click()
     _finish(qapp, dialog)
-    assert dialog.status.text() == "Choose the analysis bundle of this configuration"
+    assert dialog.status.text() == "Choose the analysis bundle of this timing"
 
     _acknowledge(dialog)
     dialog.config_table.selectRow(1)

@@ -205,13 +205,13 @@ def test_candidate_review_requires_floor_stop_confirmation(qapp, dialog_inputs, 
     assert "Camera-origin coordinates" in dialog._status.text()
     assert "camera-1" in dialog._summary.toPlainText()
     assert dialog._stops.rowCount() == 2
-    assert "timing is unsupported" in dialog._stops.item(1, 5).text().lower()
-    assert "12 observed frames" in dialog._proposal_note.text()
+    assert "no timing" in dialog._stops.item(1, 5).text().lower()
+    assert "frames: 12 wand seen" in dialog._proposal_note.text()
     summary = dialog._summary.toPlainText()
     assert "0.80 px" in summary
     assert "2.00 mm" in summary
     assert "1.250 m" in summary
-    assert "1 camera run - Timing is unsupported" in summary
+    assert "1 camera run - No timing" in summary
     assert "{'observed': 12}" not in summary
     assert "intrinsics=True" not in summary
     assert "policy-time-map-v2" not in summary

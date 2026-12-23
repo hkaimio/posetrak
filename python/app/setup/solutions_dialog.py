@@ -28,10 +28,10 @@ from posetrak.analysis import wand_demonstrator, wand_refinement
 from posetrak.analysis.wand_first_pass import first_pass_dir
 from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
 from posetrak.db.wand_analysis import wand_qualification
-from posetrak.sync.qualification_text import LEVEL_WORDS, explain, level_lines, timing_words
+from posetrak.sync.qualification_text import LEVEL_WORDS, SUPPORT_WORDS, explain, level_lines, timing_words
 from posetrak.db.calibrations import replaces_another
 from posetrak.db.wand_candidates import apply_wand_candidate, list_wand_candidates
-from posetrak.sync.policy_frames import camera_timing, shared_range
+from posetrak.sync.policy_frames import SUPPORT_ORDER, camera_timing, shared_range
 
 # By SUPPORT_ORDER: observed, predicted, coarse, unqualified.
 _SUPPORT_COLORS = (QColor(60, 160, 80), QColor(230, 170, 40), QColor(70, 120, 210), QColor(210, 50, 50))
@@ -44,18 +44,15 @@ _ERRORS = (ValueError, OSError, RuntimeError, sqlite3.Error, KeyError, TypeError
 
 def _kind(config):
     if config.format == LEGACY:
-        return "legacy anchors"
+        return "set manually"
     if config.format == POLICY:
-        return "refined child" if config.refinement else "policy map"
+        return "refined" if config.refinement else "from wand"
     return config.format
 
 
 def config_title(config):
-    """One-line name of a configuration for a choice list."""
-    text = f"{config.name} ({config.config_id[:8]}) · {_kind(config)}"
-    if config.parent_config_id:
-        text += f" of {config.parent_config_id[:8]}"
-    return f"{text} · selected" if config.selected else text
+    """One-line name of a timing for a choice list; its id belongs in the tooltip."""
+    return " · ".join([config.name, _kind(config), *(["selected"] if config.selected else [])])
 
 
 def camera_names(conn) -> dict:
@@ -105,8 +102,8 @@ def _label():
 class SupportTimeline(QWidget):
     """One bar per camera over shared time, split by the support of its frames.
 
-    Each column shows the shares of the frames timed within it, unqualified at
-    the top; a kind that occurs at all gets at least one pixel. Grey means no
+    Each column shows the shares of the frames timed within it, those over a
+    long gap at the top; a kind that occurs at all gets at least one pixel. Grey means no
     frame has a time there.
     """
 
@@ -138,7 +135,7 @@ class SupportTimeline(QWidget):
         width = self.width() - _LABEL_WIDTH
         if self._range is None or width <= 0:
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
-                             "Support timeline: unknown")
+                             "Timing over time: unknown")
             return
         counts = self.column_counts(width)
         for row, ((label, _), kinds) in enumerate(zip(self._rows, counts)):
@@ -164,50 +161,73 @@ class SupportTimeline(QWidget):
         painter.drawText(axis, Qt.AlignmentFlag.AlignLeft, f"{self._range[0]:.2f} s")
         painter.drawText(axis, Qt.AlignmentFlag.AlignRight, f"{self._range[1]:.2f} s")
         painter.drawText(axis, Qt.AlignmentFlag.AlignHCenter,
-                         "green observed · amber predicted · blue coarse · red unqualified")
+                         " · ".join(f"{colour} {SUPPORT_WORDS[kind]}" for colour, kind in zip(
+                             ("green", "amber", "blue", "red"), SUPPORT_ORDER)) + " · grey no time")
 
 
-def _support_warnings(timing, labels, selected):
-    """One line per camera that is unqualified, or of unknown support, in the range."""
-    lines = []
-    for video, label in labels.items():
-        camera = timing.get(video)
-        counts = camera.counts(selected)[0] if camera else ()
-        if not sum(counts):
-            lines.append(f"Warning: {label}: support unknown (no timed frames in the range)")
-        elif counts[-1]:
-            lines.append(f"Warning: {label}: {counts[-1]} unqualified frames "
-                         f"({100 * counts[-1] / sum(counts):.2f} %) in the range")
-    return lines
+def _count(n, what):
+    return f"{n} {what}" + ("" if n == 1 else "s")
+
+
+def range_words(timing, labels, selected):
+    """Whether a time range can be used, and which cameras have no timing in it.
+
+    Args:
+        timing: Video id -> ``CameraTiming``.
+        labels: Video id -> camera label, of all cameras of the capture.
+        selected: The range as (start, end), or None for the whole capture.
+
+    Returns:
+        One or two lines of text.
+    """
+    absent = [label for video, label in labels.items()
+              if video not in timing or not sum(timing[video].counts(selected)[0])]
+    timed = len(labels) - len(absent)
+    if not timed:
+        return "This range cannot be used: no camera has timing in it."
+    text = f"This range can be used: {timed} of {_count(len(labels), 'camera')} {'has' if timed == 1 else 'have'} timing in it."
+    return f"{text}\nNo timing in it: {', '.join(absent)}." if absent else text
 
 
 class SupportView(QWidget):
-    """Per-camera support of a timing configuration: range, table and timeline."""
+    """How the frames of each camera are timed in a range: a table and a timeline.
 
-    def __init__(self, conn, labels, parent=None, *, warn=False):
-        """*labels* maps capture_videos.id to the camera's display label.
+    With *brief* these stay behind a "Details" button, under a line saying whether
+    the range can be used and which cameras have no timing in it.
+    """
 
-        With *warn*, cameras with unqualified or unknown support are also named
-        below the timeline.
-        """
+    def __init__(self, conn, labels, parent=None, *, brief=False):
+        """*labels* maps capture_videos.id to the camera's display label."""
         super().__init__(parent)
         self._conn = conn
         self._labels = labels
         self._timings = {}  # config id -> {video id: CameraTiming}, or the refusal text
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.summary_label = _label()
+        self.details_button = QPushButton("Details")
+        self.details_button.setCheckable(True)
+        self.details_button.setAutoDefault(False)
+        top = QHBoxLayout()
+        top.addWidget(self.summary_label, 1)
+        top.addWidget(self.details_button, 0, Qt.AlignmentFlag.AlignTop)
+        outer.addLayout(top)
+        details = QWidget()
+        layout = QVBoxLayout(details)
         layout.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(details)
+        self.summary_label.setVisible(brief)
+        self.details_button.setVisible(brief)
+        details.setVisible(not brief)
+        self.details_button.toggled.connect(details.setVisible)
         self.detail_label = _label()
         layout.addWidget(self.detail_label)
         self.camera_table = _table(
-            ["Camera", "Level", "Observed", "Predicted", "Coarse", "Unqualified", "No time",
-             "Clock model"])
+            ["Camera", "Timing", *(SUPPORT_WORDS[k].capitalize() for k in SUPPORT_ORDER), "No time", "Clock"])
         self.camera_table.setMinimumHeight(150)
         layout.addWidget(self.camera_table)
         self.timeline = SupportTimeline()
         layout.addWidget(self.timeline)
-        self.warning_label = _label()
-        self.warning_label.setVisible(warn)
-        layout.addWidget(self.warning_label)
 
     def timing(self, config_id):
         """Per-camera timing of a configuration, or the text of the refusal."""
@@ -231,9 +251,10 @@ class SupportView(QWidget):
         ``selection(timing)`` returns the shared-time range to count frames in,
         None for all frames, or raises ValueError with the text to show instead.
         """
-        timing = self.timing(config_id) if config_id else "No timing configuration."
-        rows, bars, shared, warnings = [], [], None, []
+        timing = self.timing(config_id) if config_id else "No timing."
+        rows, bars, shared = [], [], None
         if isinstance(timing, str):
+            self.summary_label.setText(f"This timing cannot be used. {timing}")
             self.detail_label.setText(f"Shared time range: unknown. {timing}")
         else:
             shared = shared_range(timing)
@@ -258,10 +279,11 @@ class SupportView(QWidget):
                         for m in camera.models) or "unknown"
                     rows.append((label, LEVEL_WORDS[camera.level], *cells, models))
                     bars.append((label, camera))
-                warnings = _support_warnings(timing, self._labels, selected)
+                self.summary_label.setText(range_words(timing, self._labels, selected))
                 if selected is not None:
                     shared = selected
             except ValueError as error:
+                self.summary_label.setText(f"This range cannot be used. {error}")
                 text += f". {error}"
                 shared = None
             self.detail_label.setText(text)
@@ -269,7 +291,6 @@ class SupportView(QWidget):
         if shared is not None and shared[0] >= shared[1]:
             shared = None
         self.timeline.set_data(bars, shared)
-        self.warning_label.setText("\n".join(warnings))
 
 
 def _event_text(event):
@@ -331,7 +352,7 @@ class SolutionsDialog(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         self.config_table = _table(
-            ["Configuration", "Kind", "Parent", "Qualification", "Selected"])
+            ["Timing", "Made", "Refined from", "State", "Selected"])
         self.config_table.setMinimumHeight(140)
         self.config_table.itemSelectionChanged.connect(self._on_config_changed)
         layout.addWidget(self.config_table)
@@ -366,7 +387,7 @@ class SolutionsDialog(QDialog):
         box.addWidget(self.select_button)
         layout.addWidget(select_box)
 
-        refine_box = QGroupBox("Refine the From–To range against this configuration")
+        refine_box = QGroupBox("Refine the From–To range of this timing")
         box = QVBoxLayout(refine_box)
         self.request_edit = self._path_row(box, "Decode request")
         self.sources_edit = self._path_row(box, "Sources")
@@ -392,7 +413,7 @@ class SolutionsDialog(QDialog):
         layout = QVBoxLayout(page)
         self.candidate_table = _table([
             "Candidate", "Cameras", "Gauge", "Time range", "Held-out reprojection p95 (px)",
-            "Rigid p95 (mm)", "Provisional", "Applied", "Sync config"])
+            "Rigid p95 (mm)", "Provisional", "Applied", "Timing"])
         self.candidate_table.itemSelectionChanged.connect(self._update_buttons)
         layout.addWidget(self.candidate_table)
         self.apply_button = _button("Apply to capture…", self._apply)
@@ -441,12 +462,12 @@ class SolutionsDialog(QDialog):
     def _reload_configs(self, highlight=None):
         current = self.current_config()
         self._configs = SyncConfigRepository(self._conn).list_capture_configs(self._capture_id)
-        rows = []
+        rows, names = [], {c.config_id: c.name for c in self._configs}
         for config in self._configs:
             record, refusal = self._qualification(config.config_id)
-            state = refusal or (self._words(record) if record else "unknown (none stored)")
-            rows.append((config.config_id[:8], _kind(config),
-                         (config.parent_config_id or "")[:8], state,
+            state = refusal or (self._words(record) if record else "unknown (not checked)")
+            rows.append((config.name, _kind(config),
+                         names.get(config.parent_config_id, (config.parent_config_id or "")[:8]), state,
                          "selected" if config.selected else ""))
         ids = [c.config_id for c in self._configs]
         wanted = highlight or (current.config_id if current else None) or next(
@@ -468,14 +489,14 @@ class SolutionsDialog(QDialog):
         self.accept_uncertainty.setVisible(not (record and record.status == "ready"))
         self.accept_excluded.setVisible(bool(record and record.status == "partial"))
         if refusal:
-            text = f"Qualification: {refusal}"
+            text = f"State: {refusal}"
         elif record is None:
-            text = "Qualification: unknown (none stored for this configuration)"
+            text = "State: unknown (this timing was not checked)"
         else:
             excluded = ("unknown" if record.excluded_intervals is None
                         else record.excluded_intervals)
             text = "\n".join([
-                f"Qualification: {self._words(record)}; excluded intervals: {excluded}",
+                f"State: {self._words(record)}; excluded intervals: {excluded}",
                 *level_lines(record.camera_levels, camera_names(self._conn)),
                 *explain(record.reasons, camera_names(self._conn))])
         self.qualification_label.setText(text)
@@ -519,7 +540,7 @@ class SolutionsDialog(QDialog):
 
         def work(conn, cancelled, progress):
             if not bundle:
-                raise ValueError("Choose the analysis bundle of this configuration")
+                raise ValueError("Choose the analysis bundle of this timing")
             wand_demonstrator.select(conn, capture_id, config_id, bundle, **acks)
             return config_id, f"Selected {config_id[:8]} for the capture."
 

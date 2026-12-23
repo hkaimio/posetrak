@@ -24,9 +24,9 @@ counts as a usable stop (visible to at least three cameras, long enough after th
 seconds on the shared clock of the capture's selected sync configuration (the time shown by the
 capture page). Give both or neither; the end is excluded. Use a range when the take continues into
 motion capture and only its first part shows the wand stops. The table and timeline above the run
-button show how many frames of each camera in the range have observed, predicted or unqualified
-timing. These labels do not remove frames from the range, but the solve refuses a range in which a
-camera has no observed or predicted frame, and a range outside the take.
+button show how many frames of each camera in the range have which kind of timing (*wand seen*,
+*estimated*, *estimated, long gap*). These labels do not remove frames from the range, but the solve refuses a range in which a
+camera has no *wand seen* or *estimated* frame, and a range outside the take.
 
 **Cameras** starts with every camera the sync configuration has a clock for. Untick a camera to
 leave it out. Every ticked camera needs usable timing and intrinsics, and at least three cameras

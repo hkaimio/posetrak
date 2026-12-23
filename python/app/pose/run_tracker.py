@@ -79,6 +79,7 @@ from posetrak.db.trial_sync import (
     labels_with_extrinsics,
     last_tracked_skeleton,
     sequence_run_info,
+    timing_name,
 )
 from posetrak.db.manage_subject import subject_id_for_sequence
 from posetrak.markers.placements import has_dot_slots, load_set
@@ -1429,7 +1430,7 @@ def policy_run_plan(conn: sqlite3.Connection, sequence_id: str, skeleton_id: str
     span = ("chosen by the tracker (the sequence was built on another configuration)"
             if timing.start_s is None else f"{timing.start_s:.3f} – {timing.end_s:.3f} s")
     states = ", ".join(f"{c}: {'extrinsics' if c in placed else 'NO extrinsics'}" for c in cameras)
-    lines = [f"Sync config (pinned for this run): {timing.sync_config_id}",
+    lines = [f"Timing: {timing_name(conn, timing.sync_config_id)}",
              f"Time range: {span}   Extrinsics calibration: {(calibration or 'none applied')[:8]}",
              f"Cameras — {states}"]
     return PolicyRunPlan(timing, cameras, "\n".join(lines), tuple(refusals))
@@ -2079,7 +2080,7 @@ class RunTrackerWidget(QWidget):
         refusals = list(dict.fromkeys(r for _, plan in timed for r in plan.refusals))
         if len(timed) != len(plans) or any(
                 plan.timing.sync_config_id != first.timing.sync_config_id for _, plan in timed):
-            refusals.append("The included people run on different sync configurations; track them separately.")
+            refusals.append("The included people run on different timings; track them separately.")
         self._plan = PolicyRunPlan(first.timing, first.cameras, first.summary, tuple(refusals))
         self._timing_label.setText("\n\n".join(
             plan.summary if len(timed) == 1 else f"{name}\n{plan.summary}" for name, plan in timed))
@@ -2913,7 +2914,7 @@ class RunTrackerWidget(QWidget):
         shot = row["label"] or seq_id[:12]
         if not row["sync_config_id"]:
             return (
-                f"Capture \"{shot}\" has no sync configuration.\n\n"
+                f"Capture \"{shot}\" has no timing.\n\n"
                 "Set the timing in the capture page of the main application before "
                 "tracking."
             )

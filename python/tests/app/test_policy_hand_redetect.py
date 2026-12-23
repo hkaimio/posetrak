@@ -254,7 +254,7 @@ def test_an_edited_wrist_shows_the_redetected_hand_on_the_same_native_frame(
     grid._edit_btn.setChecked(True)
     assert grid._auto_redetect_chk.isEnabled() and grid._auto_redetect_chk.isChecked()
     _seek(qapp, grid, _UNQUALIFIED / _RATE)
-    assert "unqualified" in grid._cells[1]._status_lbl.text()
+    assert "estimated, long gap" in grid._cells[1]._status_lbl.text()
 
     grid._cells[1]._canvas.keypoint_moved.emit(10, *_WRIST)  # right wrist
     wait_until(qapp, lambda: _refined(conn))

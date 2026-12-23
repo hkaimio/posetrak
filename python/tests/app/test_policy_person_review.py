@@ -58,7 +58,7 @@ def test_frames_images_and_keypoints_share_the_native_ordinal(
     panel, grid = _grid(conn, sequence_id, tmp_path, qapp)
     inside_gap = _GAP.start + 4
     _seek(qapp, grid, inside_gap / _RATE)
-    for index, support in ((0, "observed"), (1, "unqualified")):
+    for index, support in ((0, "wand seen"), (1, "estimated, long gap")):
         assert _shown(grid, review_videos, index) == inside_gap
         status = grid._cells[index]._status_lbl.text()
         assert status.startswith(f"{inside_gap} / {_FRAMES - 1} · {support}")

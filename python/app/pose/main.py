@@ -376,7 +376,7 @@ class PoseExtractionWindow(QMainWindow):
         row2.addWidget(self._sync_combo)
         reload_sync_btn = QPushButton("⟳")
         reload_sync_btn.setFixedWidth(28)
-        reload_sync_btn.setToolTip("Reload sync configs from DB (use after re-solving sync)")
+        reload_sync_btn.setToolTip("Read the timings again (use after finding a new one)")
         reload_sync_btn.clicked.connect(self._populate_syncs)
         row2.addWidget(reload_sync_btn)
         row2.addStretch()
@@ -1207,7 +1207,7 @@ class PoseExtractionWindow(QMainWindow):
             QMessageBox.warning(self, "Warning", "No track assignments defined.")
             return
         if self._shot_id is None or self._sync_config_id is None:
-            QMessageBox.warning(self, "Warning", "Shot or sync config not selected.")
+            QMessageBox.warning(self, "Warning", "Capture or timing not selected.")
             return
 
         # Build one TrackAssignment per segment that has a person assigned.

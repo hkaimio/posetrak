@@ -116,15 +116,13 @@ def capture_tag_ids(paths, dictionaries, samples=SAMPLES_PER_VIDEO):
     """
     import av
 
-    from posetrak.ffmpeg_log import silent_ffmpeg_log
-
     detectors = [cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, d)),
                                          cv2.aruco.DetectorParameters())
                  for d in sorted(filter(None, dictionaries)) if hasattr(cv2.aruco, d)]
     seen = set()
     for path in paths:
         try:
-            with av.open(str(path)) as container, silent_ffmpeg_log():
+            with av.open(str(path)) as container:
                 stream = container.streams.video[0]
                 if not stream.duration:
                     continue

@@ -19,7 +19,6 @@ from .decoder_configuration import (
     require_decoder_configuration,
 )
 from posetrak.db.video_hashes import FileChanged, verified_sha256
-from posetrak.ffmpeg_log import silent_ffmpeg_log
 from posetrak.sync.identity import frame_ledger_id
 from posetrak.sync.values import FrameLedger, NativeFrame
 
@@ -100,7 +99,7 @@ def expected_frames(path):
     """The frame count the container states for the first video stream of *path*,
     estimated from duration and frame rate where it states none; 0 if unknown."""
     try:
-        with av.open(str(path)) as container, silent_ffmpeg_log():
+        with av.open(str(path)) as container:
             stream = container.streams.video[0]
             if stream.frames:
                 return stream.frames

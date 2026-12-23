@@ -352,7 +352,7 @@ def command(session_path: Path, registry_path: Path | None = None, *, capture_id
             *(["--large"] if large else []), *(["--take"] if take else [])]
 
 
-def _yield_to_others() -> None:
+def yield_to_others() -> None:
     """Run at a lower priority than the program the user works in."""
     if os.name == "nt":
         import ctypes
@@ -371,7 +371,7 @@ def main() -> None:
     parser.add_argument("--large", action="store_true")
     parser.add_argument("--take", action="store_true")
     args = parser.parse_args()
-    _yield_to_others()
+    yield_to_others()
     print(json.dumps(write_changed(args.session, args.registry, capture_id=args.capture, large=args.large,
                                    take=args.take)))
 

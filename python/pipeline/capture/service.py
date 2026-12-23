@@ -408,9 +408,10 @@ class CaptureController:
             If the setup or an overriding camera is unknown; nothing has been armed then.
         """
         self._require_phase("arm", CapturePhase.IDLE, CapturePhase.ARMED, CapturePhase.STOPPED)
-        self._require_no_offload()
         self._enter_busy()
         try:
+            await self._offloader.give_up_away()
+            self._require_no_offload()
             cams = [c for c in self._cameras.values() if c.enabled]
             self._plan_modes(cams, setup, modes)
             self._set_phase(CapturePhase.ARMING)
@@ -820,7 +821,7 @@ class CaptureController:
             raise CaptureStateError("the capture has no folder")
         self._folders.write_now(capture_id)
 
-    def resume_offload(self, capture_id: str) -> None:
+    async def resume_offload(self, capture_id: str) -> None:
         """Copy the files that an earlier capture is missing.
 
         Raises
@@ -830,6 +831,7 @@ class CaptureController:
             the connected cameras can give, or copying is not possible.
         """
         self._require_phase("copy missing videos", CapturePhase.IDLE, CapturePhase.ARMED, CapturePhase.STOPPED)
+        await self._offloader.give_up_away()
         try:
             self._offloader.resume(capture_id, [self._offload_target(c) for c in self._cameras.values()])
         except OffloadError as exc:

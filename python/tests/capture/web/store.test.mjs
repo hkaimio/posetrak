@@ -155,21 +155,20 @@ test("a snapshot without offload keeps the known state, and the summary adds the
 
 const mark = (id, t, extra = {}) => ({ id, capture_id: "c1", pressed_utc: `2026-12-20T10:00:0${t}.000+00:00`, note: null, deleted: 0, ...extra });
 
-test("bookmarks follow the recording capture and stay listed between takes", () => {
+test("bookmarks follow the recording capture and stay listed until the next take is armed", () => {
   let s = reduce(initialState(), snapshot({ phase: "recording", capture_id: "c1", bookmarks: [mark("a", 2)] }));
   s = reduce(s, event(11, "bookmark", mark("b", 1)));
   s = reduce(s, event(12, "bookmark", mark("a", 2, { note: "grip" })));
   s = reduce(s, event(13, "bookmark", { ...mark("x", 3), capture_id: "old" }));
   assert.deepEqual(s.bookmarks.list.map((b) => [b.id, b.note]), [["b", null], ["a", "grip"]]);
   s = reduce(s, event(14, "phase", { phase: "stopped", capture_id: "c1" }));
-  s = reduce(s, event(15, "phase", { phase: "armed", capture_id: null })); // the daemon forgets the capture at arm
-  s = reduce(s, snapshot({ seq: 16, phase: "armed", capture_id: null, bookmarks: [] }));
-  assert.equal(s.bookmarks.captureId, "c1");
   assert.equal(s.bookmarks.list.length, 2);
+  // Arming clears them, on the page that saw it and on one that learns of it from a snapshot.
+  assert.deepEqual(reduce(s, event(15, "phase", { phase: "arming", capture_id: null })).bookmarks, { captureId: null, list: [] });
+  s = reduce(s, snapshot({ seq: 16, phase: "armed", capture_id: null, bookmarks: [] }));
+  assert.deepEqual(s.bookmarks, { captureId: null, list: [] });
   s = reduce(s, event(17, "phase", { phase: "recording", capture_id: "c2" }));
   assert.deepEqual(s.bookmarks, { captureId: "c2", list: [] });
-  s = reduce(s, { type: "bookmarks", captureId: "c1", list: [mark("a", 2)] });
-  assert.equal(s.bookmarks.captureId, "c1");
 });
 
 test("a queued press is sent with its age from the monotonic clock and shown as last", () => {
@@ -271,6 +270,31 @@ test("the timing of the last capture is shown between takes, with the earlier on
   assert.equal(timingSummary(s), null);
   s = reduce(s, event(13, "phase", { phase: "stopped", capture_id: "d" }));
   assert.equal(timingSummary(s).last.word, "Waiting for videos");
+});
+
+test("captures being timed are shown beside the latest one, and their results when they come", () => {
+  const view = (id, number, extra) => ({ view: timed(id, number, "Ready", { active: false, attention: false, newest_then: number, ...extra }) });
+  const others = (s) => timingSummary(s)?.others.map((v) => `${v.number} ${v.word}`);
+  let s = reduce(initialState(), snapshot({ capture_id: "c", phase: "recording", capture: { number: 47 }, wand_analysis: { captures: {
+    a: view("a", 45, { attention: true }), b: view("b", 46, { word: "Paused while recording", active: true }) } } }));
+  // While recording: only what is being timed, and nothing about other captures' problems.
+  assert.equal(timingSummary(s).last, null);
+  assert.deepEqual([others(s), timingSummary(s).earlier], [["46 Paused while recording"], []]);
+
+  s = reduce(s, event(11, "phase", { phase: "stopped", capture_id: "c" }));
+  s = reduce(s, event(12, "wand_analysis", { capture_id: "c", ...view("c", 47, { word: "Queued", active: true }) }));
+  s = reduce(s, event(13, "wand_analysis", { capture_id: "b", ...view("b", 46, { newest_then: 47 }) }));
+  assert.equal(timingSummary(s).last.word, "Queued");
+  assert.deepEqual(others(s), ["46 Ready"]);
+  assert.deepEqual(timingSummary(s).earlier.map((v) => v.number), [45]);
+
+  // Still there after the next take has started at once, and gone with the one after it.
+  s = reduce(s, event(14, "wand_analysis", { capture_id: "c", ...view("c", 47, {}) }));
+  s = reduce(s, event(15, "phase", { phase: "armed", capture_id: null }));
+  assert.deepEqual([timingSummary(s).last.number, others(s)], [47, ["46 Ready"]]);
+  const after = (number) => reduce(reduce(s, event(16, "phase", { phase: "stopped", capture_id: "d" })), event(17, "capture_info", { number }));
+  assert.deepEqual(others(after(48)), ["46 Ready"]);
+  assert.deepEqual(others(after(49)), []);
 });
 
 test("a daemon that analyses no timing shows none", () => {

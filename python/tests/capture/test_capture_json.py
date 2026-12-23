@@ -296,7 +296,7 @@ def test_a_failed_copy_is_added_on_the_other_computer_and_survives_the_complete_
     rig.drivers[1].fail_download = None
 
     async def again():
-        rig.ctl.resume_offload(rig.ctl.capture_id)
+        await rig.ctl.resume_offload(rig.ctl.capture_id)
         await rig.ctl._offloader.wait()
 
     run(again())

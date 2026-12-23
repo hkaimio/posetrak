@@ -337,6 +337,7 @@ class CaptureOffloader:
             raise OffloadError("a copy is already running")
         self._capture_id = capture_id
         self._progress = {t.label: _Progress() for t in targets}
+        self._on_alert(None, "offload_failed", "", False)
         for t in targets:
             self._on_alert(t.label, "offload_failed", "", False)
             self._on_alert(t.label, "video_mode", "", False)

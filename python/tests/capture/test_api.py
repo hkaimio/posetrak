@@ -253,6 +253,7 @@ def test_reconnect_snapshot_equals_live_state(client: TestClient) -> None:
     snap.pop("type")
     for state in (snap, live):
         state["lease"].pop("expires_in_s")  # a running countdown
+        assert state.pop("recording_s") >= 0  # a running count
     assert snap == live
 
 
@@ -407,3 +408,41 @@ def test_any_client_retries_a_timing_and_nothing_is_analysed_while_recording(tmp
         assert c.post("/api/capture/stop", headers=A).status_code == 200
         until(c, "Not timed")
         assert "wand_request" in view(c)["reason"]
+
+
+def test_captures_are_listed_and_an_earlier_one_can_be_named(client: TestClient) -> None:
+    lease(client)
+    for name in ("first", "second"):
+        client.post("/api/capture/arm", headers=A)
+        client.post("/api/capture/start", json={"label": name}, headers=A)
+        assert client.get("/api/state", headers=A).json()["recording_s"] >= 0
+        client.post("/api/capture/stop", headers=A)
+    assert client.get("/api/state", headers=A).json()["recording_s"] is None
+    newest, first = client.get("/api/captures", headers=B).json()
+    assert (newest["number"], newest["label"], first["label"]) == (2, "second", "first")
+    assert first["cameras"] == 2 and first["no_video"] == ["cam0", "cam1"] and first["started_utc"]
+    assert client.get(f"/api/captures/{first['id']}/videos", headers=B).json() == []  # copying is not set up
+
+    with client.websocket_connect(f"/api/events?token={TOKEN}") as ws:
+        ws.receive_json()
+        body = {"label": "renamed", "notes": "n", "capture_id": first["id"]}
+        assert client.post("/api/capture/info", json=body, headers=B).status_code == 409
+        assert client.post("/api/capture/info", json=body, headers=A).status_code == 200
+        event = ws.receive_json()
+        assert (event["kind"], event["data"]) == ("capture_changed", {"capture_id": first["id"]})
+    newest, first = client.get("/api/captures", headers=B).json()
+    assert (newest["label"], first["label"], first["notes"]) == ("second", "renamed", "n")
+    assert client.post("/api/capture/info", json={**body, "capture_id": "none"}, headers=A).status_code == 404
+
+
+def test_a_failed_start_is_no_longer_reported_once_the_camera_is_armed_again(tmp_path: Path) -> None:
+    app, drivers = make_app(tmp_path)
+    drivers[1].start_error = "no answer"
+    with TestClient(app) as c:
+        lease(c)
+        c.post("/api/capture/arm", headers=A)
+        c.post("/api/capture/start", json={}, headers=A)
+        c.post("/api/capture/stop", headers=A)
+        assert [a["kind"] for a in c.get("/api/state", headers=A).json()["alerts"]][:1] == ["start_failed"]
+        c.post("/api/capture/arm", headers=A)
+        assert c.get("/api/state", headers=A).json()["alerts"] == []

@@ -16,6 +16,9 @@
 ``POST /api/bookmarks``                  bookmark the recording capture (``pressed_ago_ms`` ago; ``id`` deduplicates;
                                          ``topic_id`` for a topic button of the capture's plan)
 ``PATCH /api/bookmarks/{id}``            change a bookmark's note, or undo it
+``GET /api/captures``                    the captures of the daemon's session, newest first
+``GET /api/captures/{id}/videos``        whether the video of each camera of a capture is there, else why not
+``POST /api/capture/info``               name and comments of the current (or ``capture_id``) capture
 ``GET /api/bookmarks``                   the bookmarks of the current (or ``capture_id``) capture
 ``GET /api/plans``                       the plans that can be chosen for a capture
 ``PUT /api/next-capture/plan``           choose the next capture's plan (``plan_id``, null for none)
@@ -93,6 +96,8 @@ class ResumeOffloadRequest(BaseModel):
 
 
 class CaptureInfoRequest(BaseModel):
+    #: captures.id; None: the current capture
+    capture_id: str | None = None
     label: str = ""
     notes: str = ""
 
@@ -243,6 +248,14 @@ def create_app(
     async def bookmarks(request: Request, capture_id: str | None = None) -> list[dict[str, Any]]:
         return controller_of(request).bookmarks(capture_id)
 
+    @api.get("/captures")
+    async def captures(request: Request) -> list[dict[str, Any]]:
+        return controller_of(request).captures()
+
+    @api.get("/captures/{capture_id}/videos")
+    async def capture_videos(capture_id: str, request: Request) -> list[dict[str, Any]]:
+        return await controller_of(request).capture_videos(capture_id)
+
     @api.get("/plans")
     async def plans(request: Request) -> list[dict[str, Any]]:
         return controller_of(request).plans()
@@ -277,7 +290,7 @@ def create_app(
     @commands.post("/capture/info")
     @_guard
     async def capture_info(body: CaptureInfoRequest, request: Request) -> dict[str, Any]:
-        controller_of(request).set_capture_info(body.label, body.notes)
+        controller_of(request).set_capture_info(body.label, body.notes, body.capture_id)
         return {"ok": True}
 
     @commands.post("/capture/offload")

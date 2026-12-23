@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
+from app.fine_timing import FineTiming
 from posetrak.subject import markers
 from posetrak.subject.calibrations import latest_results, use_in_session
 
@@ -72,6 +73,8 @@ class MarkerSteps(QObject):
         self._stamp: tuple | None = None      # (trial and person, decisions) the shown result was fitted with
         self._tools: list = []                # windows opened from here
         self._dot_window = None
+        self._fine_timing = FineTiming()
+        self._fine_timing.waiting.connect(window.show_fine_timing)
         self._poll = QTimer(self)
         self._poll.setInterval(POLL_MS)
         self._poll.timeout.connect(self._look_for_decisions)
@@ -298,9 +301,12 @@ class MarkerSteps(QObject):
             return
         stamp = self._current_stamp()
 
+        fine_timing, cancelled = self._fine_timing, self.w.cancelled
+
         def job(session, registry):
+            fine_timing.of_dots(session, inp.dot_run, inp.t0, inp.t1, cancelled)
             return markers.fit_markers(session, registry, markers.load_inputs(session, inp.trial_id, inp.person_id),
-                                       again=again)
+                                       again=again, cancelled=cancelled)
 
         self._poll.stop()
         self.w._start("Fitting the markers" if again or self._result() is None else "Refitting after the decisions",

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QSizePolicy, QToolButton, QWidget,
 )
 
+from app.fine_timing import FineTiming
 from app.ui.tool_frames import ToolFrames
 from app.ui.tool_shell import BAND_COLOURS, ERROR_COLOUR, Band, ElidedLabel, ToolWindow
 from posetrak.db.run_names import CALIBRATION_POSE_VERSION
@@ -93,6 +94,11 @@ class JobThread(QThread):
     def cancel(self) -> None:
         self._stop = True
 
+    @property
+    def cancelling(self) -> bool:
+        """Whether the job was told to stop."""
+        return self._stop
+
     def run(self) -> None:
         from posetrak.db.db import open_session
         try:
@@ -102,7 +108,7 @@ class JobThread(QThread):
                 result = self.job(conn, self.progress.emit, lambda: self._stop)
             finally:
                 conn.close()
-        except Cancelled:
+        except (Cancelled, InterruptedError):
             self.cancelled_.emit()
         except Exception as error:         # shown in the window
             self.failed.emit(str(error) or type(error).__name__)
@@ -224,6 +230,8 @@ class _JobWindow(ToolWindow):
         self.use_button.clicked.connect(self._use_covered)
         self.run_bar.layout().insertWidget(1, self.use_button)
         self.thread_: JobThread | None = None
+        self.fine_timing = FineTiming()
+        self.fine_timing.waiting.connect(self._show_fine_timing)
         self._covered: tuple[float, float] | None = None
         self._trial_entries: list[tuple[str, tuple[float, float], bool]] = []
         self.frames = ToolFrames(session_path, capture_id, self)        # the pictures: the dot view's frame service
@@ -253,6 +261,10 @@ class _JobWindow(ToolWindow):
         raise NotImplementedError
 
     # --- helpers
+    def _show_fine_timing(self, text: str, _share: float) -> None:
+        if self.thread_ is not None and not self.thread_.cancelling:
+            self.set_status(text)
+
     def _timing_of(self, trial_id: str | None) -> str | None:
         """The resolved timing of a trial, None where it has none or the choice is open."""
         if not trial_id:
@@ -712,6 +724,7 @@ class CalibrateWindow(_JobWindow):
                     name=self.name_edit.text().strip() or self.name_edit.placeholderText())
 
         def run(conn, progress, cancelled):
+            self.fine_timing.of_dots(conn, args["dot"], t0, t1, cancelled)
             set_id, report = calibrate_set(conn, args["subject"], args["dot"], args["pose"], t0, t1,
                                       [catalog_module(m) for m in modules], seg_run=args["seg"],
                                       parent_set=args["parent"], include_locked=args["include"], name=args["name"],

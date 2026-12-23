@@ -20,6 +20,8 @@ from ipycanvas import Canvas, hold_canvas
 import ipywidgets as widgets
 from IPython.display import display
 
+import posetrak  # noqa: F401  keeps FFmpeg's log out of Python
+
 # RTMLib imports
 from rtmlib.tools.pose_estimation import RTMPose
 from rtmlib.tools.object_detection import YOLOX

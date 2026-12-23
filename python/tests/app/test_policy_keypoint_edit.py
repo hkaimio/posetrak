@@ -65,7 +65,7 @@ def test_edits_are_stored_at_the_shown_ordinal_and_shown_after_reopening(sequenc
     conn, _, sequence_id = sequence
     panel, grid = _open(conn, sequence_id, tmp_path)
     _seek(qapp, grid, _UNQUALIFIED / _RATE)
-    assert "unqualified" in grid._cells[1]._status_lbl.text()
+    assert "estimated, long gap" in grid._cells[1]._status_lbl.text()
     original = _drawn(grid, 1, 11)
     detected = _drawn(grid, 1, 10)
     _seek(qapp, grid, (_UNQUALIFIED + 1) / _RATE)

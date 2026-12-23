@@ -47,6 +47,7 @@ from posetrak.db.capture_status import OLD_POLICY, capture_sync_config
 from posetrak.db.seg_revisions import FrameIdentity, MaskWindows, display_refusal, display_run
 from posetrak.db.sync_repository import POLICY, SyncConfigRepository, UnsupportedSyncFormat
 from posetrak.sync.policy_frames import PolicyFrames
+from posetrak.sync.qualification_text import support_word
 
 _LOAD_DELAY_MS = 50  # lets the loading state paint before the UI thread is busy
 _KEPT_FRAMES = 8  # encoded frames per camera: stepping back and forth decodes nothing
@@ -62,19 +63,17 @@ _PLAY_TICK_S = 1 / 30  # shortest time between two shown steps
 _PLAY_MAX_STEP_S = 0.1
 _PLAY_RATE_WINDOW_S = 2.0  # the achieved speed is measured over this long
 PLAY_TEXT, PAUSE_TEXT = "\u25b6 Play", "\u23f8 Pause"
-_SUPPORT_WORDS = {"observed": "wand seen", "predicted": "estimated",
-                  "coarse": "wand code only", "unqualified": "estimated, long gap"}
 
 
 def describe_frame(timing, video_id, ordinal, count):
-    """"ordinal / last · support" of a native frame; the support kind is information only."""
+    """"ordinal / last · how its time is known" of a native frame."""
     estimate = timing.time_of_ordinal(video_id, ordinal)
     if not estimate.usable:
         support = f"no time: {estimate.reason}"
     elif estimate.support_kind == "unqualified":
-        support = f"unqualified timing estimate ({str(estimate.reason).replace('_', ' ')})"
+        support = f"{support_word(estimate.support_kind)} ({str(estimate.reason).replace('_', ' ')})"
     else:
-        support = str(estimate.support_kind)
+        support = support_word(estimate.support_kind)
     return f"{ordinal} / {count - 1} · {support}"
 
 
@@ -699,7 +698,7 @@ class PolicyScrubber(MultiVideoScrubber):
             estimate = self._sync_table.time_of_ordinal(video, ordinal)
             if estimate.usable:
                 text = (f"{ordinal} / {self._lengths[cell_idx] - 1} \u00b7 "
-                        f"{_SUPPORT_WORDS[str(estimate.support_kind)]}")
+                        f"{support_word(estimate.support_kind)}")
         if self._missing_mask(cell_idx, ordinal):
             text += " \u00b7 no mask"
         return f"{text} · {state}" if state else text

@@ -2271,7 +2271,7 @@ class CutieInitPanel(QWidget):
 
         shot_id = self._shot_id
         if self._sync_config_id is None:
-            self._set_status("No sync config for this capture yet — set one up first.")
+            self._set_status("This capture has no timing yet — find it in the capture page first.")
             return None
         sync_cfg_id = self._sync_config_id
         trial_id = self._trial_id

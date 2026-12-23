@@ -8,12 +8,13 @@ import re
 import pytest
 from PySide6.QtCore import QLocale, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtWidgets import QComboBox, QLabel, QPushButton, QTableWidget
 
 from app.setup.solutions_dialog import SolutionsDialog, SupportView
 from app.ui.content_panels import TrialPanel, _NewTrialDialog
 from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.trial_sync import (
+    check_trial_range,
     timing_name,
     create_pinned_trial,
     trial_config_history,
@@ -67,7 +68,8 @@ def test_offers_the_selected_config_and_its_descendants(qapp, wand):
     combo = dialog._config
     assert [combo.itemData(i) for i in range(combo.count())] == [parent, child]
     assert combo.currentData() == parent
-    assert combo.itemText(1) == f"{timing_name(conn, child)} ({child[:8]}) · refined child of {parent[:8]}"
+    assert combo.itemText(1) == f"{timing_name(conn, child)} · refined"
+    assert combo.itemData(1, Qt.ItemDataRole.ToolTipRole) == child
     assert (dialog._start.value(), dialog._end.value()) == (1.0, 2.0)  # the marks
 
 
@@ -125,7 +127,7 @@ def test_both_decimal_separators_work_in_both_dialogs(qapp, wand, tmp_path, loca
     solutions.close()
 
 
-def test_shows_the_shares_of_exactly_the_range_and_warns(qapp, wand):
+def test_details_show_the_shares_of_exactly_the_range(qapp, wand):
     conn, parent, *_ = wand
     timing = _timing(conn, parent)
     span = shared_range(timing)
@@ -137,31 +139,80 @@ def test_shows_the_shares_of_exactly_the_range_and_warns(qapp, wand):
     table = dialog._support.camera_table
     assert table.item(2, 5).text() == f"{100 * counts[3] / sum(counts):.2f} % ({counts[3]})"
     assert counts[3]
-    assert f"camera2: {counts[3]} unqualified frames" in dialog._support.warning_label.text()
     columns = dialog._support.timeline.column_counts(600)
     assert tuple(columns[2].sum(axis=1)) == counts
 
 
-def test_warns_of_unknown_support(qapp, wand):
+def _visible_text(dialog):
+    """All text a person sees in a shown dialog, combo boxes and table headers included."""
+    parts = [w.text() for kind in (QLabel, QPushButton) for w in dialog.findChildren(kind) if w.isVisible()]
+    parts += [c.currentText() for c in dialog.findChildren(QComboBox) if c.isVisible()]
+    for table in dialog.findChildren(QTableWidget):
+        if table.isVisible():
+            parts += [table.horizontalHeaderItem(i).text() for i in range(table.columnCount())]
+    return "\n".join(parts)
+
+
+def test_says_only_whether_the_range_can_be_used_until_details_is_opened(qapp, wand):
     conn, parent, *_ = wand
-    view = SupportView(conn, {"v0": "camera0", "absent": "camera9"}, warn=True)
+    dialog = _NewTrialDialog(conn, "capture", *_inner_range(_timing(conn, parent)))
+    dialog.show()
 
+    assert "This range can be used: 3 of 3 cameras have timing in it." in _visible_text(dialog)
+    assert not dialog._support.camera_table.isVisible() and not dialog._support.timeline.isVisible()
+    dialog._support.details_button.click()
+    assert dialog._support.camera_table.isVisible() and dialog._support.timeline.isVisible()
+    words = _visible_text(dialog)
+    assert "Wand seen" in words and "Estimated, long gap" in words
+    assert not re.search("observed|predicted|coarse|unqualified|sync config", words, re.IGNORECASE)
+    dialog.close()
+
+
+def test_a_single_timing_is_not_asked_about(qapp, stored_fixture):  # noqa: F811
+    conn, bundle, *_ = stored_fixture
+    parent = store_wand_candidate(conn, "capture", bundle)
+    select_wand_candidate(conn, "capture", parent, bundle, accept_unknown_uncertainty=True)
+    dialog = _NewTrialDialog(conn, "capture", *_inner_range(_timing(conn, parent)))
+    dialog.show()
+
+    assert not dialog._config.isVisible() and not dialog._reason.isVisible()
+    _create(dialog)
+
+    assert trial_effective_config(conn, conn.execute("SELECT id FROM trials").fetchone()[0]) == parent
+
+
+def test_names_the_cameras_without_timing_in_the_range(qapp, wand):
+    conn, parent, *_ = wand
+    view = SupportView(conn, {"v0": "camera0", "absent": "camera9"}, brief=True)
+    inner = _inner_range(_timing(conn, parent))
+
+    view.show_config(parent, lambda timing: inner)
+    assert view.summary_label.text() == (
+        "This range can be used: 1 of 2 cameras has timing in it.\nNo timing in it: camera9.")
     view.show_config(parent, lambda timing: (1000.0, 1001.0))
+    assert view.summary_label.text() == "This range cannot be used: no camera has timing in it."
 
-    text = view.warning_label.text()
-    assert "camera0: support unknown" in text and "camera9: support unknown" in text
+
+def test_a_range_between_two_frames_is_refused(wand):
+    conn, parent, *_ = wand
+    timing = _timing(conn, parent)
+    first = shared_range(timing)[0]
+
+    with pytest.raises(ValueError, match="No camera has timing in this range"):
+        check_trial_range(timing, first + 1e-6, first + 2e-6)
 
 
 @pytest.mark.parametrize("start, end, refusal", [
-    (-10.0, 1.0, "is outside the shared time range"),
-    (1.0, 1000.0, "is outside the shared time range"),
+    (-10.0, 1.0, "is outside the timed part of the videos"),
+    (1.0, 1000.0, "is outside the timed part of the videos"),
     (2.0, 2.0, "Trial start must be earlier than its end"),
 ])
 def test_refuses_a_range_the_config_cannot_serve(qapp, wand, start, end, refusal):
     conn, *_ = wand
     dialog = _NewTrialDialog(conn, "capture", start, end)
 
-    assert refusal in dialog._support.detail_label.text()
+    assert dialog._support.summary_label.text().startswith("This range cannot be used. ")
+    assert refusal in dialog._support.summary_label.text()
     assert dialog._support.camera_table.rowCount() == 0  # no clipped shares
     _create(dialog)
 
@@ -200,7 +251,7 @@ def test_policy_capture_without_a_selection_cannot_create(qapp, stored_fixture):
 
     dialog = _NewTrialDialog(conn, "capture")
 
-    assert "no selected synchronization config" in dialog._status.text()
+    assert "No timing is selected" in dialog._status.text()
     assert not next(b for b in dialog.findChildren(QPushButton)
                     if b.text() == "Create Trial").isEnabled()
 
@@ -218,7 +269,7 @@ def test_legacy_capture_is_unchanged(qapp, stored_fixture):  # noqa: F811
     assert trial_effective_config(conn, trial_id) is None
     panel = TrialPanel(conn, trial_id)
     texts = [label.text() for label in panel.findChildren(QLabel)]
-    assert "no config pinned" in texts
+    assert "the capture's" in texts
     assert panel.findChildren(SupportView) == []
 
 

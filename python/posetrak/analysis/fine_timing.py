@@ -137,13 +137,16 @@ class _Camera:
 class _Blocks(Mapping):
     """The stored blocks of a video: block number -> its pieces against the clock of the camera's timing."""
 
-    def __init__(self, session, camera):
+    def __init__(self, session, camera, only=None):
+        """*only* are the blocks to take; None takes all."""
         self._readings, self._pieces, self.shutter_ms = {}, {}, {}
         own = {}
         for key, block, pieces, readings, shutter in session.execute(
                 "SELECT b.camera_timing_id,b.block,b.pieces_json,b.readings,b.shutter_ms FROM fine_timing_blocks b "
                 "JOIN camera_timings t ON t.id=b.camera_timing_id WHERE t.video_id=? "
                 "ORDER BY b.camera_timing_id=?, b.created_at", (camera.video_id, camera.timing_id)):
+            if only is not None and block not in only:
+                continue
             self._readings[block], self.shutter_ms[block] = readings, shutter
             own[block] = json.loads(pieces) if key == camera.timing_id else None
         self._camera = camera
@@ -463,8 +466,8 @@ def _base(session, capture_id, config_id):
     return resolve_config_id(session, base_timing(session, config_id))
 
 
-def range_timing(session, capture_id, start_s, end_s, *, config_id=None):
-    """How a range is timed now; nothing is read or written.
+def range_timing(session, capture_id, start_s, end_s, *, config_id=None, as_stored=False):
+    """How a range is timed now; no video is read and nothing is written.
 
     Args:
         session: The session.
@@ -472,6 +475,7 @@ def range_timing(session, capture_id, start_s, end_s, *, config_id=None):
         start_s: Start of the range on the timing's clock, seconds.
         end_s: Its end.
         config_id: The timing, or a version of it; None takes the capture's.
+        as_stored: Take only the fine stretches the version *config_id* has, not those measured since.
 
     Returns:
         The ``RangeTiming``.
@@ -481,27 +485,58 @@ def range_timing(session, capture_id, start_s, end_s, *, config_id=None):
     """
     _checked_range(start_s, end_s)
     base = _base(session, capture_id, config_id)
+    version, only = finest_timing(session, base), None
+    if as_stored:
+        version = resolve_config_id(session, config_id)
+        provenance = SyncConfigRepository(session).load_policy(version).clock().document.get("provenance", {})
+        only = provenance.get("fine_timing", {}).get("blocks", {})
     _, cameras = _cameras(session, base)
     states = []
     for camera in cameras:
-        blocks = _Blocks(session, camera)
+        blocks = _Blocks(session, camera, None if only is None else only.get(camera.timing_id, ()))
         states.append(_state(camera, blocks, _correction(blocks, camera) if camera.model else None, start_s, end_s))
-    return RangeTiming(finest_timing(session, base), base, start_s, end_s, tuple(states))
+    return RangeTiming(version, base, start_s, end_s, tuple(states))
 
 
-def fine_stretches(session, capture_id):
+def timing_of_run(session, run_id):
+    """The timing a tracking run was made with, over the time it tracked.
+
+    Args:
+        session: The session.
+        run_id: ``tracking_runs.id``.
+
+    Returns:
+        ``(RangeTiming, better)``: the timing as it was for the run, and whether tracking again would use a finer
+        one, measured since or still to be measured.
+
+    Raises:
+        NotRefinable: If the run's timing cannot be made fine in ranges, or the run has no results.
+    """
+    capture_id, config_id, start_s, end_s = session.execute(
+        "SELECT c.shot_id, c.id, (SELECT MIN(timestamp_s) FROM tracking_results WHERE run_id=r.id),"
+        " (SELECT MAX(timestamp_s) FROM tracking_results WHERE run_id=r.id)"
+        " FROM tracking_runs r JOIN sync_configs c ON c.id=r.sync_config_id WHERE r.id=?", (run_id,)).fetchone()
+    if start_s is None or start_s >= end_s:
+        raise NotRefinable("The run has no results")
+    made, now = (range_timing(session, capture_id, start_s, end_s, config_id=config_id, as_stored=stored)
+                 for stored in (True, False))
+    return made, any(not a.fine and b.state in (FINE, OUTSIDE, NOT_READ) for a, b in zip(made.cameras, now.cameras))
+
+
+def fine_stretches(session, capture_id, config_id=None):
     """Where the cameras of a capture's timing are timed finely.
 
     Args:
         session: The session.
         capture_id: ``captures.id``.
+        config_id: The timing, or a version of it; None takes the capture's.
 
     Returns:
         Camera label -> its ``(start, end)`` stretches on the timing's clock, in seconds, without those in
         which the beacon could not be read. Empty for a timing that has none or cannot have any.
     """
     try:
-        _, cameras = _cameras(session, _base(session, capture_id, None))
+        _, cameras = _cameras(session, _base(session, capture_id, config_id))
     except (ValueError, OSError):
         return {}
     found = {}

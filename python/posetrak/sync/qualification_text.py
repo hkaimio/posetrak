@@ -52,9 +52,9 @@ _CAMERA = {
                   "“Find again from wand…”.",
     "none_timing": "has no timing and is left out. Make sure this camera sees the lit wand "
                    "steadily, face-on, for a few seconds.",
-    "coarse_held_out_contradiction": "a check window reads a different wand time than its "
-                                     "coarse clock. Leave this camera out.",
-    "no_coarse_held_out_lock": "no check window reads the wand's code, so its coarse clock is "
+    "coarse_held_out_contradiction": "a check window reads a different wand time than the "
+                                     "clock from the wand's code. Leave this camera out.",
+    "no_coarse_held_out_lock": "no check window reads the wand's code, so its clock is "
                                "unchecked. Analyse again with more check windows, or leave this "
                                "camera out.",
 }
@@ -66,6 +66,20 @@ STATE_WORDS = {
     "partial": "Ready, see notes",
     "needs-attention": "Needs a look",
 }
+
+
+# How the time of a frame is known, by its stored support kind (posetrak.sync.values.SupportKind).
+SUPPORT_WORDS = {
+    "observed": "wand seen",
+    "predicted": "estimated",
+    "coarse": "wand code only",
+    "unqualified": "estimated, long gap",
+}
+
+
+def support_word(kind) -> str:
+    """The displayed words for a support kind; an unknown one is shown as it is."""
+    return SUPPORT_WORDS.get(str(kind), str(kind))
 
 
 def state_word(status) -> str:
@@ -92,7 +106,7 @@ def timing_words(status, levels, quick, cameras) -> str:
 # A camera's timing level (posetrak.sync.wand_qualification.LEVELS) in words.
 LEVEL_WORDS = {
     "fine": "fine (within 1 ms)",
-    "coarse": "coarse (wand code only, about ±5–10 ms)",
+    "coarse": "wand code only (about ±5–10 ms)",
     "none": "none (left out)",
 }
 

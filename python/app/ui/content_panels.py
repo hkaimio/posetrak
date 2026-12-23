@@ -11,6 +11,7 @@ import functools
 import json
 import logging
 import sqlite3
+from app.fine_timing import RunTiming
 from app.ui.calibration_panel import CalibrationPanel, Method
 from app.ui.timeline_nav import slid_into_extent
 from app.ui.capture_steps import Action, CaptureSteps, page_state, set_primary
@@ -18,6 +19,7 @@ from app.ui.delete_dialog import confirm_and_delete
 from app.ui.folder_writer import FolderRow, FolderWriter
 from app.ui.missing_videos import MissingVideosDialog, MissingVideosRow
 from app.ui.timeline_nav import fmt_time
+from app.ui.timing_band import TimingBand
 from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.capture_status import TimingKind, capture_status, positions_status
 from posetrak.db.db import _connect
@@ -1143,6 +1145,7 @@ class CapturePanel(QWidget):
         self._listed_config: str | None = None  # capture timing the config box lists
         self._shown_timing: tuple[str, str] | None = None  # (config, format) of the view
         self._timing_refusal = ""  # why the pictures are shown without the timing
+        self._timing_band: TimingBand | None = None
         self._marked: set[str] = set()  # which ends of the range have been marked
         self._panel_open = False  # the calibration panel, once there is a calibration
         # The calibration whose missing cameras the user has been told about enough.
@@ -1152,6 +1155,8 @@ class CapturePanel(QWidget):
 
     def shutdown(self) -> None:
         self._missing_videos.shutdown()
+        if self._timing_band is not None:
+            self._timing_band.shutdown()
         if self._scrubber is not None:
             self._scrubber.shutdown()
 
@@ -1220,7 +1225,10 @@ class CapturePanel(QWidget):
         if videos:
             if timing is not None:
                 timing = (self._list_scrubber_configs(timing), timing[1])
+            self._timing_band = TimingBand(self._conn, self._session_path, self._capture_id, self._marked_range)
+            self._timing_band.timed.connect(self._take_finer_timing)
             root.addWidget(self._make_video_view(timing), 1)
+            root.addWidget(self._timing_band)
         else:
             root.addWidget(QLabel("No videos attached to this capture."), 1)
 
@@ -1366,22 +1374,37 @@ class CapturePanel(QWidget):
         from app.setup.frame_cache import FrameCache
         from app.setup.multi_video_scrubber import MultiVideoScrubber
         from app.setup.policy_scrub import PolicyScrubber, timing_refusal
-        from posetrak.db.sync_repository import LEGACY
+        from posetrak.db.sync_repository import LEGACY, finest_timing
 
         self._shown_timing = timing
         self._timing_refusal = ""
         if timing is not None and timing[1] == POLICY:
-            view = PolicyScrubber(self._video_cells, self._conn, timing[0])
+            view = PolicyScrubber(self._video_cells, self._conn, finest_timing(self._conn, timing[0]))
             view.timing_refused.connect(self._on_timing_refused)
         else:
             view = MultiVideoScrubber(self._video_cells, FrameCache(conn=None))
         self._scrubber = self._video_view = view
         view.set_own_sliders(self._own_sliders())
+        self._timing_band.show_view(view._global_slider, timing[0] if timing and timing[1] == POLICY else None)
         if timing is not None and timing[1] == LEGACY:
             self._load_sync_points(timing[0])
         elif timing is not None and timing[1] != POLICY:
             self._timing_refusal = timing_refusal(timing)
         return view
+
+    def _marked_range(self) -> tuple[float, float] | None:
+        """The range marked for a new trial, if both its ends are."""
+        marked = self._marked == {"start", "end"} and self._end_s > self._start_s
+        return (self._start_s, self._end_s) if marked else None
+
+    def _take_finer_timing(self) -> None:
+        """Show the pictures by the timing with the fine stretches just measured, at the same time."""
+        now, focused = self._scrubber.current_timestamp, self._scrubber.hasFocus()
+        self._replace_video_view(lambda: self._make_video_view(self._shown_timing))
+        self._scrubber.load_timing()
+        self._scrubber.seek_synced(now)
+        if focused:
+            self._scrubber.setFocus()
 
     def _on_timing_refused(self, reason: str) -> None:
         """Replace a time map that cannot be loaded by unsynchronised pictures."""
@@ -1416,8 +1439,7 @@ class CapturePanel(QWidget):
     def _style_new_trial(self) -> None:
         """Fill "New trial\u2026" when a trial is the next thing and its range is marked."""
         set_primary(self._detect_btn, self._steps.state.trials.next
-                    and self._detect_btn.isEnabled() and self._marked == {"start", "end"}
-                    and self._end_s > self._start_s)
+                    and self._detect_btn.isEnabled() and self._marked_range() is not None)
 
     def _on_step_action(self, action: Action, trial_id: str) -> None:
         if action is Action.OPEN_TRIAL:
@@ -1480,6 +1502,8 @@ class CapturePanel(QWidget):
             self.videos_changed.emit(find_timing)
             return
         self._refresh_sync()
+        if self._timing_band is not None:
+            self._timing_band.refresh()
         self._refresh_state()
         self.data_changed.emit()
 
@@ -1580,6 +1604,7 @@ class CapturePanel(QWidget):
         box.clear()
         for config in trial_config_choices(self._conn, self._capture_id):
             box.addItem(config_title(config), config.config_id)
+            box.setItemData(box.count() - 1, config.config_id, Qt.ItemDataRole.ToolTipRole)
         if not box.count():
             box.addItem(f"{config_id[:8]} · no capture selection", config_id)
         index = box.findData(wanted)
@@ -1736,7 +1761,7 @@ class _NewTrialDialog(QDialog):
     """Collect trial name and time range; insert a trials row.  No detection.
 
     On a capture timed by a policy time map the range is in shared seconds of a
-    chosen sync config, which is stored as the trial's effective one.
+    chosen timing, which is stored as the trial's own.
     """
 
     trial_created = Signal(str)  # trial_id
@@ -1819,16 +1844,16 @@ class _NewTrialDialog(QDialog):
     ) -> None:
         from app.setup.solutions_dialog import SupportView, config_title
 
-        self.resize(1000, 650)
         self._config = QComboBox()
         for config in trial_config_choices(self._conn, self._capture_id):
             self._config.addItem(config_title(config), config.config_id)
+            self._config.setItemData(self._config.count() - 1, config.config_id, Qt.ItemDataRole.ToolTipRole)
             if config.selected:
                 self._config.setCurrentIndex(self._config.count() - 1)
         preselected = self._config.findData(self._preselected_config)
         if preselected >= 0:
             self._config.setCurrentIndex(preselected)
-        form.insertRow(1, "Sync config:", self._config)
+        form.insertRow(1, "Timing:", self._config)
         for spin, value in ((self._start, time_start_s), (self._end, time_end_s)):
             # The spin box must not clip a value: the range check refuses it.
             spin.setRange(-100_000.0, 100_000.0)
@@ -1836,10 +1861,14 @@ class _NewTrialDialog(QDialog):
             spin.setKeyboardTracking(False)
             spin.valueChanged.connect(self._show_support)
         self._reason = QLineEdit()
-        self._reason.setPlaceholderText("optional: why this sync config")
+        self._reason.setPlaceholderText("optional: why this timing")
         form.addRow("Reason:", self._reason)
+        for field in (self._config, self._reason):  # nothing to choose, nothing to explain
+            form.setRowVisible(field, self._config.count() > 1)
         self._support = SupportView(
-            self._conn, capture_camera_labels(self._conn, self._capture_id), warn=True)
+            self._conn, capture_camera_labels(self._conn, self._capture_id), brief=True)
+        self._support.details_button.toggled.connect(
+            lambda shown: self.resize(1000, 650) if shown else QTimer.singleShot(0, self.adjustSize))
         layout.addWidget(self._support)
         self._status = QLabel()
         self._status.setWordWrap(True)
@@ -1849,7 +1878,7 @@ class _NewTrialDialog(QDialog):
             self._show_support()
         else:
             self._status.setText(
-                "Trial capture has no selected synchronization config. "
+                "No timing is selected for this capture. "
                 "Select one under “Details…” in the Timing step of the capture page.")
 
     def _show_support(self) -> None:
@@ -1979,7 +2008,7 @@ class TrialPanel(QWidget):
         info_form = QFormLayout()
         info_form.addRow("Time range:", QLabel(time_str))
         config_id = trial_effective_config(self._conn, self._trial_id)
-        config_label = QLabel(timing_name(self._conn, config_id) if config_id else "no config pinned")
+        config_label = QLabel(timing_name(self._conn, config_id) if config_id else "the capture's")
         if config_id:
             config_label.setToolTip(config_id)
             config_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -2121,13 +2150,13 @@ class TrialPanel(QWidget):
     def _make_support_section(
         self, config_id: str, start_s: float | None, end_s: float | None
     ) -> QWidget:
-        """Per-camera support of the trial range on its pinned sync config."""
+        """Whether the trial's range can be used on its timing, with each camera's timing behind Details."""
         from app.setup.solutions_dialog import SupportView
 
-        box = _section("Timing support in the trial range")
+        box = _section("Timing in the trial's range")
         view = SupportView(
-            self._conn, capture_camera_labels(self._conn, self._capture_id), warn=True)
-        view.detail_label.setText("Loading timing…")
+            self._conn, capture_camera_labels(self._conn, self._capture_id), brief=True)
+        view.summary_label.setText("Loading timing…")
         box.inner_layout().addWidget(view)
 
         def selection(timing):
@@ -2405,8 +2434,7 @@ class StandaloneRunPanel(QWidget):
             vbox.addStretch()
             return
         note.setText(
-            f"{span.start_s:.3f} – {span.end_s:.3f} s on sync config {span.config_id[:8]}. "
-            "Times are the time map's estimates; observed, predicted and unqualified describe their support.")
+            f"{span.start_s:.3f} – {span.end_s:.3f} s on {timing_name(self._conn, span.config_id)}.")
 
         assign_page, view_page = QWidget(), QWidget()
         assign_box, view_box = QVBoxLayout(assign_page), QVBoxLayout(view_page)
@@ -8842,6 +8870,8 @@ class _RunInfoPane(QWidget):
 
     _MIN_WIDTH = 260
 
+    track_again = Signal()
+
     def __init__(self, conn: sqlite3.Connection, parent=None) -> None:
         super().__init__(parent)
         self._conn = conn
@@ -8879,6 +8909,8 @@ class _RunInfoPane(QWidget):
         self._ri_ran_at = QLabel("—")
         self._ri_version = QLabel("—")
         self._ri_version.setWordWrap(True)
+        self._ri_timing = RunTiming()
+        self._ri_timing.track_again.connect(self.track_again)
         self._ri_frames = QLabel("—")
         self._ri_cfg = QLabel("—")
         self._ri_cfg.setWordWrap(True)
@@ -8887,6 +8919,7 @@ class _RunInfoPane(QWidget):
         run_form.addRow("Skeleton:", self._ri_skeleton)
         run_form.addRow("Person:", self._ri_person)
         run_form.addRow("Tracked at:", self._ri_ran_at)
+        run_form.addRow("Timing:", self._ri_timing)
         run_form.addRow("Binary:", self._ri_version)
         run_form.addRow("Frames:", self._ri_frames)
         run_form.addRow("Config:", self._ri_cfg)
@@ -8996,6 +9029,7 @@ class _RunInfoPane(QWidget):
         self._ri_stages.setText("—")
         self._stages_box.setVisible(False)
         self._fi_hier_note.setVisible(False)
+        self._ri_timing.show_run(self._conn, None)
         self._show_no_stats(None)
         self._nis_chart.set_data([], [])
         self._cov_chart.set_data([], [])
@@ -9026,6 +9060,7 @@ class _RunInfoPane(QWidget):
         self._ri_person.setText(run["person_names"] or "—")
         self._ri_ran_at.setText(_fmt_ts(run["ran_at"]))
         self._ri_version.setText(run["posetrak_version"] or "—")
+        self._ri_timing.show_run(self._conn, run_id)
         self._ri_frames.setText(str(n_frames))
         notes = run["notes"]
         self._ri_notes.setText(notes if notes else "—")
@@ -9764,6 +9799,7 @@ class PersonPanel(QWidget):
 
         # Run info pane (per-frame stats + charts) lives below the runs section
         self._info_pane = _RunInfoPane(self._conn)
+        self._info_pane.track_again.connect(self._open_run_tracker)
 
         sidebar_content = QWidget()
         sb_v = QVBoxLayout(sidebar_content)
@@ -10139,6 +10175,7 @@ class PersonPanel(QWidget):
 class TrackingRunPanel(QWidget):
     """Detail view for a tracking run."""
 
+    data_changed = Signal()  # the run was tracked again
     _export_done = Signal(str, str, str)  # (fmt, out_path, error — empty = success)
 
     def __init__(
@@ -10170,6 +10207,21 @@ class TrackingRunPanel(QWidget):
         self._trp_cur_ts: float | None = None
         self._export_done.connect(self._on_export_done)
         self._build()
+
+    def _track_again(self) -> None:
+        """Open the tracker window on the run's sequence."""
+        from app.pose.run_tracker import ObjectRunTrackerDialog, RunTrackerDialog
+        from posetrak.db.run_status import tracking_run_ids
+
+        sequence_id = self._run_row["observation_sequence_id"]
+        is_object = self._conn.execute("SELECT capture_object_id FROM detection_runs WHERE id = ?",
+                                       (self._run_row["detection_run_id"],)).fetchone()
+        dialog = (ObjectRunTrackerDialog if is_object and is_object[0] else RunTrackerDialog)(
+            conn=self._conn, session_path=str(self._session_path), sequence_id=sequence_id, parent=self)
+        before = tracking_run_ids(self._conn, sequence_id)
+        dialog.exec()
+        if tracking_run_ids(self._conn, sequence_id) != before:
+            self.data_changed.emit()
 
     def _build(self) -> None:
         run = self._conn.execute(_RUN_INFO_SQL, (self._run_id,)).fetchone()
@@ -10224,6 +10276,10 @@ class TrackingRunPanel(QWidget):
             notice_lbl.setStyleSheet(_NOTICE_STYLE)
             form.addRow(notice_lbl)
         form.addRow("Ran at:", QLabel(_fmt_ts(run["ran_at"])))
+        self._timing = RunTiming()
+        self._timing.show_run(self._conn, self._run_id)
+        self._timing.track_again.connect(self._track_again)
+        form.addRow("Timing:", self._timing)
         form.addRow("Frames:", QLabel(f"{n_frames}  |  ver. {run['posetrak_version'] or '—'}"))
         form.addRow("Person:", QLabel(run["person_names"] or "—"))
         try:

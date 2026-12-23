@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
+from app.fine_timing import FineTiming, SkipButton
 from app.pose.dot_detection import (
     CARRY_QUESTION, AttachItem, CarryPanel, DotCheckWorker, DotRunJob, attach_line, attach_plan,
 )
@@ -162,6 +163,9 @@ class DotDetectionWindow(ToolWindow):
         self._run_attach: list[AttachItem] = []         # where the last run's dots were to go
         self._carry_run: str | None = None
         self._propose_job = None
+        self._fine_timing = FineTiming()
+        self._fine_timing.waiting.connect(self._show_fine_timing)
+        self.run_bar.layout().insertWidget(1, SkipButton(self._fine_timing, "Go on with quick timing"))
         self._propose_for: tuple[str, str] = ("", "")   # run id, status line before the proposals
         self._reconfigure = False
         self._ended_line = False             # the status line still says how the last run ended
@@ -802,7 +806,10 @@ class DotDetectionWindow(ToolWindow):
                 self._status(f"{before} · no dot proposals made: {why}" if before else f"No dot proposals made: {why}")
             return
 
-        def job(conn, _progress, _cancelled):
+        fine_timing = self._fine_timing
+
+        def job(conn, _progress, cancelled):
+            fine_timing.of_dots(conn, inputs["detection_run"], inputs["t0"], inputs["t1"], cancelled)
             return len(propose_from_sets(conn, inputs["set_ids"], inputs["detection_run"], inputs["pose_runs"],
                                          inputs["t0"], inputs["t1"])[1])
 
@@ -815,6 +822,12 @@ class DotDetectionWindow(ToolWindow):
         self._status(f"{before} · making dot proposals…" if before else "Making dot proposals…")
         self.progress.start()
         thread.start()
+
+    def _show_fine_timing(self, text: str, _share: float) -> None:
+        if self._propose_job is not None:
+            before = self._propose_for[1]
+            text = text or "making dot proposals…"
+            self._status(f"{before} · {text}" if before else text[0].upper() + text[1:])
 
     def _proposed(self, n: int) -> None:
         run_id, before = self._propose_for
@@ -873,6 +886,8 @@ class DotDetectionWindow(ToolWindow):
             self._job.cancel()          # the thread must finish before the window goes
             e.ignore()
             return
+        if self._propose_job is not None:
+            self._propose_job.cancel()  # nobody waits for the fine timing now; proposals being made are finished
         self.frames.close()
         if self._worker is not None:
             self._worker.stop()

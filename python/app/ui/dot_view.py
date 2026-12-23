@@ -97,6 +97,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from app.fine_timing import FineTiming, SkipButton
 from app.pose.frame_service import FrameService
 from app.setup.policy_scrub import PLAY_WIDTH
 from app.ui.image_view import area_radius_img, fit_across, slid_view, wheel_view
@@ -2528,6 +2529,8 @@ class DotSwitch(QWidget):
         self.runs: list[tuple[str, str, int, str]] = []
         self._inputs: dict | None = None
         self._job = None
+        self._fine_timing = FineTiming()
+        self._fine_timing.waiting.connect(self._show_fine_timing)
         self._made_run: str | None = None           # detection run the proposals being made are for
         self.own_button, self.dots_button = QPushButton(own_title), QPushButton("Dots")
         for b in (self.own_button, self.dots_button):
@@ -2550,6 +2553,7 @@ class DotSwitch(QWidget):
             bar.addWidget(w)
         self.top_bar = bar
         bar.addWidget(self.notice, 1)
+        bar.addWidget(SkipButton(self._fine_timing, "Go on with quick timing"))
         bar.addStretch()
         self.stack = QStackedWidget()
         self.stack.addWidget(own)
@@ -2614,7 +2618,10 @@ class DotSwitch(QWidget):
         args = dict(self._inputs)
         self._made_run = args["detection_run"]
 
-        def job(conn, _progress, _cancelled):
+        fine_timing = self._fine_timing
+
+        def job(conn, _progress, cancelled):
+            fine_timing.of_dots(conn, args["detection_run"], args["t0"], args["t1"], cancelled)
             propose_from_sets(conn, args.pop("set_ids"), args.pop("detection_run"), args.pop("pose_runs"),
                               args.pop("t0"), args.pop("t1"))
 
@@ -2628,6 +2635,10 @@ class DotSwitch(QWidget):
         self.notice.setText("Making dot proposals…")
         self.notice.show()
         thread.start()
+
+    def _show_fine_timing(self, text: str, _share: float) -> None:
+        if self._job is not None:
+            self.notice.setText(text or "Making dot proposals…")
 
     def _proposals_made(self, _result) -> None:
         self._job = None
@@ -2730,5 +2741,7 @@ class DotSwitch(QWidget):
         self.show_dots(showing)
 
     def shutdown(self) -> None:
+        if self._job is not None:
+            self._job.cancel()          # nobody waits for the fine timing now; proposals being made are finished
         if self.view is not None:
             self.view.shutdown()

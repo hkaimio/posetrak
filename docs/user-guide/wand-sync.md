@@ -27,15 +27,15 @@ hardware sync signal. The same video also gives camera positions (see
 
 ## Concepts
 
-- **Support classes** (to be filled in with the labels shown in the screens):
-  *observed* (the wand's LEDs were decoded nearby in time), *predicted* (the clock model is
-  extrapolated across a gap within tested limits), *coarse* (the camera's clock comes from the
-  wand's code alone, to about ±5–10 ms), *unqualified* (outside every tested limit;
-  shown, never hidden).
+- **How a frame's time is known,** as the screens show it: *wand seen* (the wand's LEDs were decoded
+  nearby in time), *estimated* (the clock is carried across a gap within tested limits), *wand code
+  only* (the camera's clock comes from the wand's code alone, to about ±5–10 ms), *estimated, long
+  gap* (outside every tested limit; shown, never hidden). A new trial only says whether its range can
+  be used and which cameras have no timing in it; these shares are behind **Details**.
 - **Timing level per camera:** *fine* (the wand's LED phases give the clock, within 1 ms where
-  observed), *coarse* (only the wand's code was read: about ±5 ms near the code readings,
+  observed), *wand code only* (about ±5 ms near the code readings,
   growing with the clock drift towards the ends of a long take), *none* (no timing; the camera
-  is left out). Coarse is enough for most movement; fast movement, where the rolling shutter
+  is left out). The code is enough for most movement; fast movement, where the rolling shutter
   counts, needs fine. A timing can be selected when at least two cameras have one at some
   level; the dialog and the timing list name each camera's level. Camera positions from the
   wand use fine cameras only.
@@ -86,6 +86,18 @@ hardware sync signal. The same video also gives camera positions (see
   meaning; for the position in one video use the per-camera times.
 - **Several versions of one timing:** versions that only add cameras are the same timing. Detections and
   tracking runs made on an earlier one are used as they are, and a trial does not ask which to use.
+- **Fine timing of a range:** with a beacon that stays still, the whole capture is timed quickly first, and a
+  range is timed finely when it is worked on. Dot detection starts this beside its own work. Tracking, dot
+  proposals and marker calibration wait for it, with *Fine timing… 3 of 5 cameras*; **Track now with quick
+  timing** (**Go on with quick timing** in the other windows) ends the wait and uses what was measured so
+  far. What has been read is kept and never read again.
+- **Where the timing is fine:** the band under the time bar of the capture page has a line per camera, green
+  where it is timed finely. Point at it for the state of each camera in the trial there. Right-click it for
+  **Fine timing for this range**, which takes the marked range, or else the trial under the pointer. The band
+  is not shown for a timing that cannot be made fine in ranges, such as one from a moving wand.
+- **Which timing a run was made with:** the *Timing* line of a tracking run. *Made with quick timing* with
+  **Track again** means that tracking again would use a finer timing. Nothing is tracked again by itself.
+  There is no such button when it would not help, as for a camera whose view of the beacon is hidden.
 - **Per-trial history:** a trial may switch to a better configuration later; earlier tracking
   runs stay tied to the configuration they were run with.
 - **What the numbers mean and do not mean:** offsets and residuals are internal consistency;

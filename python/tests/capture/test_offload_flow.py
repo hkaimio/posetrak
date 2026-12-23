@@ -523,9 +523,9 @@ def test_deleting_is_refused_without_a_directory_to_copy_to(make) -> None:
 
 def test_finalized_hook_runs_after_registration_and_is_nonfatal(make):
     rig=make();calls=[]
-    def callback(capture,requested,*,missing,labels):
+    def callback(capture,requested,*,missing,labels,copying):
         calls.append((capture,requested,missing))
-        assert rig.session.execute("SELECT count(*) FROM capture_videos WHERE shot_id=?",(capture,)).fetchone()[0]==2
+        assert rig.session.execute("SELECT count(*) FROM capture_videos WHERE shot_id=?",(capture,)).fetchone()[0]==2-len(copying)
         raise RuntimeError("optional analysis unavailable")
     rig.ctl._offloader._on_finalized=callback
     async def go():
@@ -533,13 +533,13 @@ def test_finalized_hook_runs_after_registration_and_is_nonfatal(make):
         assert all(p["state"]=="done" for p in rig.ctl.snapshot()["offload"]["cameras"].values())
         await rig.ctl.close()
     run(go())
-    assert len(calls)==1 and len(calls[0][1])==2 and calls[0][2]=={}
+    assert len(calls)==2 and all(len(c[1])==2 and c[2]=={} for c in calls)
 
 
 def test_finishing_a_copy_reports_the_whole_capture_to_the_finalized_hook(make) -> None:
     rig = make()
     calls = []
-    rig.ctl._offloader._on_finalized = lambda capture, requested, *, missing, labels: calls.append(
+    rig.ctl._offloader._on_finalized = lambda capture, requested, *, missing, labels, copying: calls.append(
         (set(requested), {labels[c]: why for c, why in missing.items()}))
     rig.drivers[0].fail_download = "the card was ejected"
 
@@ -553,6 +553,36 @@ def test_finishing_a_copy_reports_the_whole_capture_to_the_finalized_hook(make) 
     run(go())
     cameras = {r["camera_instance_id"] for r in rig.videos_in_session()}
     assert calls == [(cameras, {"cam0": "copying failed: cam0: the card was ejected"}), (cameras, {})]
+
+
+def test_each_camera_is_handed_to_the_timing_when_its_own_video_is_registered(make) -> None:
+    rig = make(cameras=3)
+    calls = []
+    rig.ctl._offloader._on_finalized = lambda capture, requested, *, missing, labels, copying: calls.append(
+        (len(requested), sorted(labels[c] for c in copying), {labels[c]: why for c, why in missing.items()},
+         [r["source_path"][-5] for r in rig.videos_in_session()]))
+    rig.drivers[1].download_delay_s = 0.2
+    rig.drivers[2].download_delay_s = 0.4
+    rig.ctl._offloader._concurrency = 3
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        first = list(calls)
+        calls.clear()
+        rig.drivers[2].download_delay_s = 30.0
+        rig.drivers[2].recorded = {"100GOPRO/GX010012.MP4": b"later"}
+        await rig.take()
+        await asyncio.sleep(0.4)
+        rig.ctl.cancel_offload()
+        await rig.ctl._offloader.wait()
+        return first
+
+    first = run(go())
+    assert first == [(3, ["cam1", "cam2"], {}, ["0"]), (3, ["cam2"], {}, ["0", "1"]), (3, [], {}, ["0", "1", "2"])]
+    # A copy that is cancelled is reported too: nothing more is on its way.
+    assert calls[-1][1:3] == ([], {"cam0": "the camera has no new video", "cam1": "the camera has no new video",
+                                   "cam2": "copying failed: cancelled"})
 
 
 def test_a_camera_whose_videos_cannot_be_copied_raises_no_alert(make) -> None:

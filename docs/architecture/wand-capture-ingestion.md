@@ -52,8 +52,11 @@ a digest of the decoder package's code), covered by the bundle's artifact hashes
 
 ## Finalization boundary and release restrictions
 
-`CaptureOffloader._run` calls the hook when a copy has ended, with every camera that recorded the capture
-(its start events, its manifest and the cameras of the copy) and why the video of some did not arrive.
+`CaptureOffloader._run` calls the hook as soon as the videos of one camera are copied and registered, and once
+more when the copy has ended or was cancelled. It names every camera that recorded the capture
+(its start events, its manifest and the cameras of the copy), those still being copied (`copying`) and why the
+video of others did not arrive. A camera that is still being copied is no failure: the state says
+"Waiting for videos" until two cameras are timed, and nothing asks for attention.
 The cameras that can be analysed are analysed, also a single one. A camera can be when it has exactly one
 registered video with `verify_status='ok'`, collection provenance, source SHA-256, the mode it was armed
 with and a lens, and for a static target a stored readout of its mode. Every other camera is listed in
@@ -65,7 +68,9 @@ for HERO13 cameras in Linear 4K/120 mode only, so this does not establish the ac
 families or of mixed frame rates. A take in several files per camera is not supported.
 
 A camera whose video arrives while its capture is analysed starts another analysis afterwards, which
-reads only that camera's video. A stored analysis is bound to the videos it was made from, so it stays
+reads only that camera's video. A camera noted for such an analysis (`rerun`) is also taken along when the daemon
+stops before it. When a person stops the analysis during a copy, the cameras that arrive later in that copy do
+not start it again; Retry does. A stored analysis is bound to the videos it was made from, so it stays
 valid when another camera's video is added.
 
 ## One timing per camera, and one per capture
@@ -147,6 +152,13 @@ A source mode change requires corrected/re-finalized registration, not an acknow
 camera workers stop between frames, hold their memory and go on from there. A clock validation that has
 begun finishes, on one thread. The import of a finished result waits too.
 
+**Copying and timing run at the same time.** Waiting for the last copy would let one slow camera hold up the
+others. The analysis process and its workers run at below-normal priority, so the daemon, which receives and
+hashes the videos, gets the processor first. The copying is limited by the wireless link, far below what a disk
+reads and writes. The price is that the first camera is read alone: cameras that arrive while it is read
+are read together after it. A video that is registered while a result is published can refuse the write; the
+publication is then repeated, without reading a video again and without using up an attempt.
+
 On restart, queued/running jobs are recovered within that bound. Leftover child artifacts or scratch
 rows are never a parent commit receipt and are not promoted. A valid row already committed in the
 actual session can be recovered and revalidated, including a crash between SQL commit and operational
@@ -212,8 +224,8 @@ in the record and in the log.
 
 | Words | State |
 |---|---|
-| Waiting for videos | no camera's video is here |
-| Queued | waits for its turn |
+| Waiting for videos | no camera's video is here, or fewer than two cameras are timed and others are being copied |
+| Queued; *waits for the timing of capture 46* | waits for its turn; the second line names the capture it waits for, or says that its files are being checked |
 | Timing… · 3 of 5 cameras · 40 % | runs; the percentage covers reading the videos of all cameras |
 | Paused while recording | continues after STOP |
 | Interrupted, continues by itself | the daemon was stopped or killed during the analysis |
@@ -221,9 +233,11 @@ in the record and in the log.
 | 1 of 5 cameras timed | stored, but a timing needs two |
 | Not timed: *reason* | not analysed or failed, with the command or action that fixes it |
 
-The phone page shows the last capture's timing between takes; tapping it lists every camera with its state
-and reason. Earlier captures that someone should look at are one line. Nothing about timing is shown while
-a take is recording, and no timing state blocks arming.
+The phone page shows the last capture's timing between takes; tapping it lists every camera with its state.
+Beside it are the other captures that are being timed or wait for it. When such a capture gets its result while
+a later one is the newest (`newest_then`), the result stays on the page until the take after the next one starts.
+Earlier captures that someone should look at are one line. While a take is recording only the captures being
+timed are shown, as "Paused while recording". No timing state blocks arming.
 
 Read it without a GUI:
 

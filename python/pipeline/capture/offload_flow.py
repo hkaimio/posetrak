@@ -65,6 +65,10 @@ class _Progress:
     error: str | None = None
     videos: list[dict[str, Any]] = field(default_factory=list)
 
+    @property
+    def ended(self) -> bool:
+        return self.state in ("done", "failed", "skipped")
+
     def view(self) -> dict[str, Any]:
         return {
             "state": self.state,
@@ -103,9 +107,11 @@ class CaptureOffloader:
     registrar:
         Replaces :func:`pipeline.capture.register.register_video`, for simulated cameras.
     on_finalized:
-        ``(capture id, camera instance id -> mode id, missing=, labels=)`` after a copy has ended:
-        every camera that recorded the capture, why the video of some did not arrive (camera
-        instance id -> reason), and the cameras' labels by instance id.
+        ``(capture id, camera instance id -> mode id, missing=, labels=, copying=)`` when a camera's
+        videos are registered while others are still being copied, and once when the copy has ended,
+        also by being cancelled: every camera that recorded the capture, why the video of some did not
+        arrive (camera instance id -> reason), the cameras' labels by instance id, and the instance ids
+        of the cameras still being copied.
     on_copied:
         Called with the capture id after every copy, whatever its outcome, once its videos are
         registered.
@@ -291,6 +297,7 @@ class CaptureOffloader:
         root = manifest.capture_dir(self.destination, number[0] if number else None)  # type: ignore[arg-type]
         gate = asyncio.Semaphore(self._concurrency)
         registry: sqlite3.Connection | None = None
+        begun = False
         try:
             if holds_other_capture(self._session, capture_id, root):
                 raise OffloadError(f"{root} holds another capture. The videos are still on the cameras: move that "
@@ -299,23 +306,29 @@ class CaptureOffloader:
                 registry = open_registry(self._registry_path or DEFAULT_REGISTRY_PATH)
             opened = registry
 
-            await asyncio.gather(*(self._one(capture_id, t, root, opened, gate, only) for t in targets))
-            if self._on_finalized is not None:
-                self._finalized(capture_id, root, targets)
+            async def one(target: OffloadTarget) -> None:
+                await self._one(capture_id, target, root, opened, gate, only)
+                if self._progress[target.label].videos and not all(p.ended for p in self._progress.values()):
+                    self._finalized(capture_id, root, targets)
+
+            begun = True
+            await asyncio.gather(*(one(t) for t in targets))
         except asyncio.CancelledError:
             for p in self._progress.values():
-                if p.state in ("waiting", "copying", "registering"):
+                if not p.ended:
                     p.state, p.error = "failed", "cancelled"
             raise
         except Exception as exc:  # noqa: BLE001  (nothing awaits this task; report it)
             logger.exception("offload failed")
             for p in self._progress.values():
-                if p.state in ("waiting", "copying", "registering"):
+                if not p.ended:
                     p.state, p.error = "failed", str(exc)
             self._on_alert(None, "offload_failed", f"copying the videos failed: {exc}", True)
         finally:
             if registry is not None:
                 registry.close()
+            if begun:
+                self._finalized(capture_id, root, targets)
             self.refresh_incomplete()
             self._running = False
             if self._on_copied is not None:
@@ -323,11 +336,13 @@ class CaptureOffloader:
             self._publish()
 
     def _finalized(self, capture_id: str, root: Path, targets: list[OffloadTarget]) -> None:
-        """Tell the listener that a copy of *capture_id* has ended, and which cameras' videos did not arrive.
+        """Tell the listener which cameras' videos of *capture_id* are here, still on their way or did not arrive.
 
         A copy that finishes an earlier one covers only some cameras, so the cameras of the
         capture come from its start events and its manifest as well as from *targets*.
         """
+        if self._on_finalized is None:
+            return
         entries = manifest.load(root)
         requested = {
             r[0]: r[1] for r in self._session.execute(
@@ -338,9 +353,12 @@ class CaptureOffloader:
         requested.update({t.camera_instance_id: t.mode_id for t in targets})
         labels = {e.camera_instance_id: label for label, e in entries.items()}
         labels.update({t.camera_instance_id: t.label for t in targets})
-        missing = {}
+        missing, copying = {}, []
         for t in targets:
             p = self._progress[t.label]
+            if not p.ended:
+                copying.append(t.camera_instance_id)
+                continue
             refused = [v for v in p.videos if v["status"] == "not_registered"]
             if p.error:
                 missing[t.camera_instance_id] = p.error if p.state == "skipped" else f"copying failed: {p.error}"
@@ -349,7 +367,7 @@ class CaptureOffloader:
             elif not p.videos:
                 missing[t.camera_instance_id] = "the camera has no new video"
         try:
-            self._on_finalized(capture_id, requested, missing=missing, labels=labels)
+            self._on_finalized(capture_id, requested, missing=missing, labels=labels, copying=copying)
         except Exception:
             logger.exception("Optional wand ingestion enqueue failed")
 

@@ -784,6 +784,185 @@ def test_cameras_arriving_one_by_one_are_each_read_once(cameras):
     run(go())
 
 
+def _arrived(state, n):
+    """The first *n* of the three cameras have their video."""
+    with sqlite3.connect(state.db) as conn:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("UPDATE capture_videos SET shot_id=IIF(id<?,'capture','elsewhere')", (f"v{n}",))
+
+
+def _on_their_way(state, n):
+    return sorted(state.requested)[n:]
+
+
+def test_cameras_still_being_copied_are_no_failure(cameras):
+    make, state = cameras
+
+    async def go():
+        job = make()
+        job.start()
+        lines = []
+        for n in (0, 1, 2, 2):
+            _arrived(state, n)
+            last = len(lines) == 3  # the third camera's copy has failed
+            job.enqueue("capture", state.requested, copying=[] if last else _on_their_way(state, n),
+                        missing={"camera2": "copying failed: no card"} if last else {})
+            await job.wait()
+            view = _view(job)
+            lines.append((hook.view_line(view).split(":")[0], view["step"], view["attention"], view["active"]))
+            assert ("not timed" in str(view)) is False and ("left out" in str(view)) == last
+            assert bool(view["advice"]) == last
+        assert lines == [
+            ("Waiting for videos", "3 more videos are being copied", False, True),
+            ("Waiting for videos · 1 of 3 cameras timed", "2 more videos are being copied", False, True),
+            ("Ready, see notes · 2 of 3 cameras", "1 more video is being copied", False, True),
+            ("Ready, see notes · 2 of 3 cameras", None, False, False)]
+        assert state.calls == ["v0", "v1"]
+        await job.close()
+
+    run(go())
+
+
+@pytest.mark.parametrize("during", [True, False])
+def test_a_daemon_stopped_between_two_cameras_times_both_after_the_restart(cameras, during):
+    make, state = cameras
+
+    async def go():
+        job = make()
+        analyse, reached = job._runner, asyncio.Event()
+
+        async def runner(*args):
+            bundle = await analyse(*args)
+            if during and not reached.is_set():  # the second camera arrives now, and the daemon stops
+                _arrived(state, 2)
+                job.enqueue("capture", state.requested, copying=[])
+                reached.set()
+                await asyncio.sleep(0.2)
+            return bundle
+
+        job._runner = runner
+        job.start()
+        _arrived(state, 1)
+        job.enqueue("capture", state.requested, copying=_on_their_way(state, 1))
+        if during:
+            await reached.wait()
+        else:
+            await job.wait()
+        await job.close()
+        _arrived(state, 2)
+        job = make()
+        job.start()
+        await job.wait()
+        if not during:  # no copy goes on by itself, so the page no longer says so
+            assert _view(job)["word"] == "1 of 3 cameras timed" and not _view(job)["active"]
+            job.enqueue("capture", state.requested, copying=[])
+            await job.wait()
+        assert _view(job)["count"] == "2 of 3 cameras" and state.calls == ["v0", "v1"]
+        await job.close()
+
+    run(go())
+
+
+def test_a_camera_noted_for_another_analysis_is_not_lost_by_a_stop(cameras):
+    make, state = cameras
+
+    async def go():
+        job = make()
+        job.start()
+        _arrived(state, 1)
+        job.enqueue("capture", state.requested)
+        await job.wait()
+        job._record("capture", rerun=True)  # the result of the first camera was stored as the daemon stopped
+        await job.close()
+        _arrived(state, 2)
+        job = make()
+        job.start()
+        await job.wait()
+        assert _view(job)["count"] == "2 of 3 cameras"
+        await job.close()
+
+    run(go())
+
+
+def test_an_analysis_stopped_by_a_person_is_not_started_by_the_next_camera_of_the_copy(cameras):
+    make, state = cameras
+
+    async def go():
+        job = make()
+        job.start()
+        _arrived(state, 1)
+        job.set_recording(True)
+        job.enqueue("capture", state.requested, copying=_on_their_way(state, 1))
+        job.cancel("capture")
+        job.set_recording(False)
+        for n in (2, 3):
+            _arrived(state, n)
+            job.enqueue("capture", state.requested, copying=_on_their_way(state, n))
+            await job.wait()
+            assert state.calls == [] and _view(job)["word"] == "Not timed"
+        job.retry("capture")
+        await job.wait()
+        assert _view(job)["count"] == "3 of 3 cameras"
+        await job.close()
+
+    run(go())
+
+
+def test_a_queued_capture_says_what_it_waits_for_and_a_late_result_what_was_newest(cameras):
+    make, state = cameras
+
+    async def go():
+        with sqlite3.connect(state.db) as conn:
+            conn.execute("INSERT INTO captures (id, session_id, capture_number) "
+                         "SELECT 'next', session_id, capture_number + 1 FROM captures WHERE id='capture'")
+        job = make()
+        analyse, seen = job._runner, []
+
+        async def runner(*args):
+            job.enqueue("next", {"camera0": None})
+            seen.append(job.view()["captures"]["next"]["view"])
+            job.set_recording(True)
+            seen.append(job.view()["captures"]["next"]["view"])
+            job.set_recording(False)
+            return await analyse(*args)
+
+        job._runner = runner
+        job.start()
+        job.enqueue("capture", state.requested)
+        await job.wait()
+        assert [(v["word"], v["step"]) for v in seen] == [
+            ("Queued", "waits for the timing of capture 1"), ("Paused while recording", "continues after STOP")]
+        assert (_view(job)["number"], _view(job)["newest_then"], _view(job)["active"]) == (1, 2, False)
+        await job.close()
+
+    run(go())
+
+
+def test_a_video_registered_during_the_publication_does_not_fail_it(cameras, monkeypatch):
+    make, state = cameras
+    analyze, tries = hook.demo.analyze, []
+
+    def busy(*args, **kw):
+        if "input_guard" in kw:
+            tries.append(kw["output"].name)
+            if len(tries) == 1:
+                raise sqlite3.OperationalError("database is locked")
+        return analyze(*args, **kw)
+
+    monkeypatch.setattr(hook.demo, "analyze", busy)
+
+    async def go():
+        job = make()
+        job.start()
+        job.enqueue("capture", state.requested)
+        await job.wait()
+        assert tries == ["published", "publish-2"] and _view(job)["count"] == "3 of 3 cameras"
+        assert job.records["capture"]["attempts"] == 1
+        await job.close()
+
+    run(go())
+
+
 def test_the_daemon_keeps_its_target_beside_the_session(cameras, tmp_path):
     from posetrak.analysis.wand_targets import DAEMON_TARGET, targets_dir
 

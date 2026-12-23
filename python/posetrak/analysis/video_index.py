@@ -28,7 +28,6 @@ import numpy as np
 
 from posetrak.db import video_indexes as storage
 from posetrak.db.video_hashes import file_state
-from posetrak.ffmpeg_log import silent_ffmpeg_log
 
 from .decoder_configuration import DecoderConfiguration
 from .native_source import (
@@ -195,7 +194,7 @@ class _Observation:
         self.path, self.before = path, file_state(path)
         self.edit_list = edit_list_kind(path)
         self.packets = []  # (pts, time base, key frame, byte offset, discard, corrupt)
-        with av.open(str(path)) as container, silent_ffmpeg_log():
+        with av.open(str(path)) as container:
             if not container.streams.video:
                 raise VideoIndexRefused(Refusal.UNREADABLE, "No video stream")
             stream = container.streams.video[0]
@@ -572,7 +571,7 @@ def check_parity(session, stored: storage.StoredIndex, *, cancelled=lambda: Fals
     started = time.monotonic()
     count, first = 0, None
     totals = [0, 0, 0, 0]
-    with av.open(stored.location.path) as container, silent_ffmpeg_log():
+    with av.open(stored.location.path) as container:
         stream = container.streams.video[0]
         stream.thread_type = "FRAME"
         for frame in container.decode(stream):

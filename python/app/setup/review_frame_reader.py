@@ -38,7 +38,6 @@ from PySide6.QtCore import QThread, Signal
 from posetrak.analysis.native_source import NativeSourceError, source_hash
 from posetrak.analysis.native_video import frame_rotation, rotate, upright_size
 from posetrak.detection.step_log import step
-from posetrak.ffmpeg_log import silence_ffmpeg_log
 
 # A target at most this many frames ahead is reached by decoding on; anything
 # else seeks to the preceding keyframe. About half of a one second GOP at
@@ -131,7 +130,6 @@ class ReviewDecoder:
         self._container, self._stream, self._stat = container, stream, before
 
     def close(self):
-        silence_ffmpeg_log()  # also covers the later collection of the codec context
         if self._container is not None:
             self._container.close()
         self._container = self._stream = self._frames = self._position = self._rotation = None
@@ -175,7 +173,6 @@ class ReviewDecoder:
 
     def _frame(self, ordinal, cancelled):
         """The decoded frame of *ordinal*, from the cache or the file."""
-        silence_ffmpeg_log()
         if self._refusal:
             raise ReviewReadError(self._refusal)
         if not 0 <= ordinal < len(self._pts):

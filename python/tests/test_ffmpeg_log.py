@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Multi-threaded PyAV decoding runs without a Python FFmpeg log callback.
+"""No Python FFmpeg log callback, whatever asks for one.
 
 ``av.logging.set_level(av.logging.ERROR)`` is what importing torchvision does.
 """
@@ -11,20 +11,7 @@ import av
 import numpy as np
 import pytest
 
-from app.pose.frame_service import FrameDecoder
-from posetrak.analysis.native_video import VideoFrames
-from posetrak.detection.proxy_cache import ProxyCache, open_video
-from posetrak.ffmpeg_log import silence_ffmpeg_log, silent_ffmpeg_log
-
-
-def install_callback():
-    av.logging.set_level(av.logging.ERROR)
-
-
-@pytest.fixture(autouse=True)
-def restore_level():
-    yield
-    silence_ffmpeg_log()
+import posetrak  # noqa: F401  installs the guard
 
 
 def write_video(path, codec="mpeg4", size=(64, 48), frames=12, options=None):
@@ -40,77 +27,32 @@ def write_video(path, codec="mpeg4", size=(64, 48), frames=12, options=None):
     return str(path)
 
 
-@pytest.fixture
-def video(tmp_path):
-    return write_video(tmp_path / "video.mp4")
+_GUARD = """
+import logging
+import av
+import av.logging
+import posetrak
+
+logging.basicConfig(level=1)
+av.logging.set_level(av.logging.ERROR)
+av.logging.log(av.logging.ERROR, "probe", "kept on stderr")
+av.logging.log(av.logging.WARNING, "probe", "dropped")
+"""
 
 
-def test_context_silences_on_entry_and_exit():
-    install_callback()
-    with pytest.raises(RuntimeError), silent_ffmpeg_log():
-        assert av.logging.get_level() is None
-        install_callback()
-        raise RuntimeError
-    assert av.logging.get_level() is None
-
-
-def test_native_frames_silence_before_decoding_and_on_early_close(video):
-    install_callback()
-    frames = iter(VideoFrames(video, "v"))
-    next(frames)
-    assert av.logging.get_level() is None
-    install_callback()  # imported by a consumer while the decoder is open
-    frames.close()
-    assert av.logging.get_level() is None
-
-
-def test_open_video_silences_before_opening(video):
-    install_callback()
-    container, _, _ = open_video(video)
-    try:
-        assert av.logging.get_level() is None
-    finally:
-        container.close()
-
-
-def test_frame_decoder_silences_before_seek_and_close():
-    levels = []
-
-    class Container:
-        def seek(self, *args, **kwargs):
-            levels.append(av.logging.get_level())
-
-        def decode(self, stream):
-            return iter(())
-
-        def close(self):
-            levels.append(av.logging.get_level())
-
-    decoder = FrameDecoder.__new__(FrameDecoder)  # the two methods alone, without its thread
-    decoder._container, decoder._stream = Container(), None
-    decoder._fps, decoder._tb, decoder._index_offset = 30.0, 1 / 30, 0
-    for call in (lambda: decoder._seek(3), decoder._close_container):
-        install_callback()
-        call()
-    assert levels == [None, None]
-
-
-def test_proxy_build_silences_before_close(video, tmp_path):
-    def cancelled():
-        install_callback()  # while the decoder is open
-        return False
-
-    cache = ProxyCache(tmp_path / "cache.db")
-    try:
-        assert cache.build("v", video, step=1, cancelled=cancelled)
-    finally:
-        cache.close()
-    assert av.logging.get_level() is None
+def test_a_later_log_level_does_not_bring_the_python_callback_back():
+    done = subprocess.run([sys.executable, "-c", _GUARD], capture_output=True, text=True,
+                          timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "kept on stderr" in done.stderr
+    assert "dropped" not in done.stderr
+    assert "libav" not in done.stderr  # the Python handler names its logger
 
 
 _EARLY_CLOSES = """
 import sys
 import av
+import posetrak
 from posetrak.analysis.decoder_configuration import DecoderConfiguration
 from posetrak.analysis.native_video import VideoFrames
 
@@ -130,7 +72,7 @@ print("closed")
 
 @pytest.mark.slow
 def test_threaded_decoder_closes_after_a_log_callback_appears(tmp_path):
-    """Without silencing, closing this HEVC decoder early hangs the process."""
+    """With a Python log callback, closing this HEVC decoder early hangs the process now and then."""
     if "libx265" not in av.codecs_available:
         pytest.skip("no HEVC encoder to make the clip")
     clip = write_video(tmp_path / "hevc.mp4", "libx265", (640, 360), 90,

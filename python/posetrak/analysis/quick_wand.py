@@ -19,8 +19,6 @@ import av
 import cv2
 import numpy as np
 
-from posetrak.ffmpeg_log import silent_ffmpeg_log
-
 from .native_source import NativeIndex, NativeSource, NativeView, ledger_of
 from .native_video import FrameIdentity, NativeImage, file_view, frame_rotation
 
@@ -63,7 +61,7 @@ def decoder_reads_quick():
 
 def jumped_mode(path):
     """The entry of :data:`JUMPED_MODES` a file was recorded in, or None."""
-    with av.open(str(path)) as container, silent_ffmpeg_log():
+    with av.open(str(path)) as container:
         stream = container.streams.video[0]
         found = (stream.width, stream.height), stream.average_rate, stream.codec_context.name
         firmware = container.metadata.get("firmware", "")
@@ -91,7 +89,7 @@ def list_frames(path, video_id):
     view = file_view(path)
     if view is None:
         raise NotQuick("no picture of the file can be decoded")
-    with av.open(str(path)) as container, silent_ffmpeg_log():
+    with av.open(str(path)) as container:
         stream = container.streams.video[0]
         packets = [(p.pts, p.time_base, p.is_keyframe, p.is_discard or p.is_corrupt)
                    for p in container.demux(stream) if p.size]
@@ -175,7 +173,7 @@ class QuickFrames:
 
         times = [float(references[k].pts * references[k].time_base) for k in self.keys]
         wanted = sorted({min(range(len(times)), key=lambda i: abs(times[i] - t)) for t in times_s})
-        with av.open(str(self.path)) as container, silent_ffmpeg_log():
+        with av.open(str(self.path)) as container:
             stream = container.streams.video[0]
             stream.thread_type = "SLICE"
             decoder = stream.codec_context

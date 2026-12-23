@@ -19,7 +19,6 @@ import struct
 import av
 from av.sidedata.sidedata import SideDataContainer
 
-from posetrak.ffmpeg_log import silent_ffmpeg_log
 from posetrak.sync.values import NATIVE_VIEWS
 
 from .decoder_configuration import (
@@ -140,7 +139,7 @@ def file_view(path):
 @lru_cache(maxsize=256)
 def _file_view(path, _size, _mtime_ns):
     try:
-        with av.open(path) as container, silent_ffmpeg_log():
+        with av.open(path) as container:
             stream = container.streams.video[0]
             stream.thread_type = "NONE"
             frame = next(container.decode(stream))
@@ -287,7 +286,7 @@ class VideoFrames:
             opencv_thread_budget(self.decoder_config)
             if self.decoder_config is not None and self.own_opencv_pool else nullcontext()
         )
-        with budget, av.open(self.path) as container, silent_ffmpeg_log():
+        with budget, av.open(self.path) as container:
             stream = container.streams.video[0]
             stream.thread_type = (
                 self.decoder_config.threading_mode if self.decoder_config else "SLICE"

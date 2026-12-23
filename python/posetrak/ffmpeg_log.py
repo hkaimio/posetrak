@@ -1,38 +1,29 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Keep FFmpeg's log messages out of Python while PyAV decoders run.
+"""Keep PyAV from handling FFmpeg's log messages in Python.
 
-PyAV discards FFmpeg's messages by default. Importing torchvision (also done by
-SAM2 and timm) sets a PyAV log level, which installs a callback that takes the
-interpreter lock for every message, on FFmpeg's decoder threads too. Seeking and
-freeing a decoder wait for those threads while holding the lock, so a process with
-a multi-threaded decoder can then hang there for good.
+``av.logging.set_level(<level>)``, which importing torchvision does (and so do SAM2
+and timm), installs a log callback that takes the interpreter lock for every message,
+on FFmpeg's decoder threads too. Freeing or seeking a multi-threaded decoder waits for
+those threads while holding the lock, so the process then hangs for good. Silencing
+around those operations is not enough: a thread that is already waiting for the lock
+inside the callback stays there, and the garbage collector can free a decoder at any
+time.
 
-The import can happen at any time, also while a decoder is open, so silencing once
-at process start does not help. Call this before a multi-threaded decoder is
-opened, and again before each seek and close. Single-threaded decoding
-(``thread_type = "NONE"``) has no such threads and needs no call.
+Importing this module, which ``import posetrak`` does, therefore turns
+``av.logging.set_level`` into a no-op and hands the messages to FFmpeg's own callback,
+which writes errors to stderr without Python. The messages do not reach the ``logging``
+module, ``av.logging.Capture`` gets nothing, and PyAV's exceptions carry no FFmpeg log
+line.
 """
 
-from contextlib import contextmanager
+import av.logging
 
 
-def silence_ffmpeg_log():
-    """Restore PyAV's default of discarding FFmpeg's log messages."""
-    import av  # here, so that importing a user of this module does not load FFmpeg
-
-    av.logging.set_level(None)
+def _keep_python_out(level):
+    """Stand in for ``av.logging.set_level``; *level* is ignored."""
 
 
-@contextmanager
-def silent_ffmpeg_log():
-    """Silence on entry and on exit.
-
-    Name it after the container in the same ``with`` statement, so that it exits,
-    and silences, before the container closes.
-    """
-    silence_ffmpeg_log()
-    try:
-        yield
-    finally:
-        silence_ffmpeg_log()
+av.logging.set_level = _keep_python_out
+av.logging.restore_default_callback()
+av.logging.set_libav_level(av.logging.ERROR)

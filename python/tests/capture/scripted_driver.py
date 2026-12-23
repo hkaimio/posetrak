@@ -60,6 +60,14 @@ class ScriptedDriver(CameraDriver):
 
     # -- test controls -----------------------------------------------------
 
+    def switch(self, on: bool) -> None:
+        """Turn the camera off or on: while it is off, listing and copying wait as a real driver's retries do."""
+        self.push_status(link=LinkState.UP if on else LinkState.DOWN)
+
+    async def _reach(self) -> None:
+        while self.status.link != LinkState.UP:
+            await asyncio.sleep(0.01)
+
     def push_status(self, **changes: Any) -> None:
         """Change the reported status as a real driver's poller would."""
         self._set_status(replace(self._status, **changes))
@@ -111,6 +119,7 @@ class ScriptedDriver(CameraDriver):
     async def list_media(self) -> list[MediaFile]:
         if not self.supports_offload:
             return await super().list_media()
+        await self._reach()
         return [MediaFile(p, len(c), 1_700_000_000 + i) for i, (p, c) in enumerate(self.media.items())]
 
     supports_delete = True
@@ -123,6 +132,7 @@ class ScriptedDriver(CameraDriver):
 
     async def download(self, file: MediaFile, dest: Path, progress=None) -> Downloaded:
         await asyncio.sleep(self.download_delay_s)
+        await self._reach()
         if self.fail_download:
             raise OffloadError(f"{self.label}: {self.fail_download}")
         import hashlib

@@ -160,7 +160,7 @@ def test_a_copy_that_goes_on_later_uses_the_captures_own_folder(make) -> None:
 
     async def go():
         await ctl.connect()
-        ctl.resume_offload(rig.ctl.capture_id)
+        await ctl.resume_offload(rig.ctl.capture_id)
         await ctl._offloader.wait()
         await ctl.close()
 

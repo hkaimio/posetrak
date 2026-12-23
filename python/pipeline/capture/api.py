@@ -295,7 +295,7 @@ def create_app(
     @commands.post("/offload/resume")
     @_guard
     async def resume_offload(body: ResumeOffloadRequest, request: Request) -> dict[str, Any]:
-        controller_of(request).resume_offload(body.capture_id)
+        await controller_of(request).resume_offload(body.capture_id)
         return {"ok": True}
 
     @commands.post("/offload/cancel")

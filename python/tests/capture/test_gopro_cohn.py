@@ -500,3 +500,20 @@ def test_route_warning_is_silent_for_cameras_on_other_networks_and_without_route
     monkeypatch.setattr(network, "lan_addresses", lambda: ["192.168.1.20"])
     assert network.route_warning("not-an-address") is None
     assert network.route_warning("10.77.0.5") is None  # not our network: unreachable, nothing to explain
+
+
+def test_the_link_is_seen_down_while_a_request_for_the_recordings_is_retried() -> None:
+    """The copying goes by the link state to let go of a camera that is off."""
+    async def go():
+        with FakeGoPro("1234") as camera:
+            async with driver_for(camera, request_timeout_s=0.2) as driver:
+                camera.link_up = False
+                listing = asyncio.ensure_future(driver.list_media())
+                async with asyncio.timeout(15):
+                    while driver.status.link != LinkState.DOWN:
+                        await asyncio.sleep(0.05)
+                assert not listing.done()
+                camera.link_up = True
+                assert await asyncio.wait_for(listing, 15) == []
+
+    run(go())

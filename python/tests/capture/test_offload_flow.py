@@ -343,7 +343,7 @@ def test_a_capture_with_a_failed_copy_is_incomplete_until_the_missing_video_is_c
         await rig.ctl._offloader.wait()
         first = rig.ctl.snapshot()["offload"]["incomplete"]
         rig.drivers[0].fail_download = None
-        rig.ctl.resume_offload(rig.ctl.capture_id)
+        await rig.ctl.resume_offload(rig.ctl.capture_id)
         await rig.ctl._offloader.wait()
         return first, rig.ctl.snapshot()["offload"]
 
@@ -396,7 +396,7 @@ def test_a_missing_file_that_is_gone_from_the_camera_is_reported(make) -> None:
         await rig.ctl._offloader.wait()
         rig.drivers[0].fail_download = None
         rig.drivers[0].media.clear()
-        rig.ctl.resume_offload(rig.ctl.capture_id)
+        await rig.ctl.resume_offload(rig.ctl.capture_id)
         await rig.ctl._offloader.wait()
         return rig.ctl.snapshot()["offload"]
 
@@ -412,7 +412,7 @@ def test_nothing_is_resumed_for_a_complete_capture(make) -> None:
         await rig.take()
         await rig.ctl._offloader.wait()
         with pytest.raises(CaptureStateError, match="not missing"):
-            rig.ctl.resume_offload(rig.ctl.capture_id)
+            await rig.ctl.resume_offload(rig.ctl.capture_id)
 
     run(go())
 
@@ -547,7 +547,7 @@ def test_finishing_a_copy_reports_the_whole_capture_to_the_finalized_hook(make) 
         await rig.take()
         await rig.ctl._offloader.wait()
         rig.drivers[0].fail_download = None
-        rig.ctl.resume_offload(rig.ctl.capture_id)
+        await rig.ctl.resume_offload(rig.ctl.capture_id)
         await rig.ctl._offloader.wait()
 
     run(go())
@@ -598,3 +598,229 @@ def test_a_camera_whose_videos_cannot_be_copied_raises_no_alert(make) -> None:
     assert cameras["cam0"]["state"] == "done"
     assert cameras["cam1"]["state"] == "skipped" and "by hand" in cameras["cam1"]["error"]
     assert rig.ctl.alerts == []
+
+
+# -- a camera that is off ---------------------------------------------------------------------------
+
+
+async def _until(condition) -> None:
+    async with asyncio.timeout(10):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+async def _take_and_switch_off(rig, off=0) -> None:
+    """A take after which camera *off* is turned off before it can list its videos; the others are copied."""
+    stop = rig.drivers[off].stop
+
+    async def stop_and_off():
+        result = await stop()
+        rig.drivers[off].switch(False)
+        return result
+
+    rig.drivers[off].stop = stop_and_off
+    await rig.take()
+    rig.drivers[off].stop = stop
+    await _until(lambda: not rig.ctl.snapshot()["offload"]["busy"])
+
+
+async def _next_take(rig, *without) -> None:
+    """Another take, with new files, leaving out the cameras *without*."""
+    for i, d in enumerate(rig.drivers):
+        await rig.ctl.set_enabled(d.label, i not in without)
+        d.recorded = {} if i in without else {f"100GOPRO/GX01001{i}.MP4": f"second {i}".encode()}
+    assert (await rig.ctl.arm()).ready
+    await rig.ctl.start_capture()
+
+
+def _by_take(rig) -> dict[int, list[str]]:
+    rows = rig.session.execute("SELECT c.capture_number, v.source_path FROM capture_videos v "
+                               "JOIN captures c ON c.id = v.shot_id ORDER BY 1, 2").fetchall()
+    return {n: [r[1].split("/")[1] for r in rows if r[0] == n] for n in {r[0] for r in rows}}
+
+
+@pytest.fixture
+def quick_link(monkeypatch) -> None:
+    monkeypatch.setattr(offload_flow, "LINK_CHECK_S", 0.02)
+
+
+def test_a_camera_that_is_off_is_named_at_once_and_copied_by_itself_when_it_is_back(make, quick_link) -> None:
+    rig = make(cameras=3)
+    calls = []
+    rig.ctl._offloader._on_finalized = lambda capture, requested, *, missing, labels, copying: calls.append(
+        ({labels[c]: why for c, why in missing.items()}, [labels[c] for c in copying]))
+
+    async def go():
+        await _take_and_switch_off(rig)
+        view = rig.ctl.snapshot()["offload"]
+        assert [(c["number"], list(c["cameras"])) for c in view["incomplete"]] == [(1, ["cam0"])]
+        assert view["cameras"]["cam0"]["state"] == "away" and view["videos"]["summary"] == "2 of 3 cameras"
+        assert calls[-1] == ({"cam0": offload_flow.AWAY}, [])
+        rig.drivers[0].switch(True)
+        await rig.ctl._offloader.wait()
+        assert rig.ctl.snapshot()["offload"]["incomplete"] == [] and calls[-1] == ({}, [])
+
+    run(go())
+    assert _by_take(rig) == {1: ["GX010000.MP4", "GX010001.MP4", "GX010002.MP4"]}
+    assert rig.ctl.alerts == []
+
+
+@pytest.mark.parametrize("back", ["before the next take", "during the next take", "in the take after it"])
+def test_the_video_of_a_camera_that_was_off_goes_to_its_own_take(make, quick_link, back) -> None:
+    rig = make(cameras=3)
+
+    async def go():
+        await _take_and_switch_off(rig)
+        first = rig.ctl.capture_id
+        if back == "before the next take":  # and it records the next take, without a copy in between
+            rig.ctl._offloader.cancel()
+            await rig.ctl._offloader.wait()
+            rig.drivers[0].switch(True)
+            await _next_take(rig)
+        else:
+            await _next_take(rig, 0)
+            if back == "during the next take":
+                rig.drivers[0].switch(True)
+        await rig.ctl.stop_capture()
+        await rig.ctl._offloader.wait()
+        if back == "in the take after it":
+            rig.drivers[0].switch(True)
+            await rig.ctl.set_enabled("cam0", True)
+            for i, d in enumerate(rig.drivers):
+                d.recorded = {f"100GOPRO/GX01002{i}.MP4": b"third"}
+            assert (await rig.ctl.arm()).ready
+            await rig.ctl.start_capture()
+            await rig.ctl.stop_capture()
+            await rig.ctl._offloader.wait()
+        assert "GX010000.MP4" not in sum(_by_take(rig).values(), [])
+        assert [(c["number"], list(c["cameras"])) for c in rig.ctl.snapshot()["offload"]["incomplete"]] == [(1, ["cam0"])]
+        await rig.ctl.resume_offload(first)
+        await rig.ctl._offloader.wait()
+        assert rig.ctl.snapshot()["offload"]["incomplete"] == []
+
+    run(go())
+    takes = _by_take(rig)
+    assert takes[1] == ["GX010000.MP4", "GX010001.MP4", "GX010002.MP4"]
+    assert takes[2] == (["GX010010.MP4"] if back == "before the next take" else []) + ["GX010011.MP4", "GX010012.MP4"]
+    if back == "in the take after it":
+        assert takes[3] == ["GX010020.MP4", "GX010021.MP4", "GX010022.MP4"]
+    assert {r["camera_mode_id"] for r in rig.videos_in_session()} == {rig.mode_id}
+
+
+def test_a_camera_that_never_comes_back_stays_known_as_missing_after_a_restart(make, quick_link) -> None:
+    rig = make()
+
+    async def go():
+        await _take_and_switch_off(rig)
+        await rig.ctl.close()
+        rig.ctl._offloader._incomplete = []
+        rig.ctl._offloader.refresh_incomplete()
+
+    run(go())
+    (incomplete,) = rig.ctl.snapshot()["offload"]["incomplete"]
+    assert incomplete["cameras"] == {"cam0": {"files": [], "partial": {}}}
+    assert _by_take(rig) == {1: ["GX010001.MP4"]}
+
+
+@pytest.mark.parametrize("case,why", [
+    ("two recordings", "several new recordings"), ("another card", "card may be another one"),
+    ("not listed at arming", "recorded capture 2 since"), ("nothing new", "no new video"),
+    ("start not confirmed", "start was not confirmed")])
+def test_a_late_video_that_may_be_of_something_else_is_not_added(make, quick_link, monkeypatch, case, why) -> None:
+    rig = make()
+    camera = rig.drivers[0]
+
+    async def go():
+        await _take_and_switch_off(rig)
+        first = rig.ctl.capture_id
+        await rig.ctl._offloader.give_up_away()
+        camera.switch(True)
+        if case == "two recordings":
+            camera.media["100GOPRO/GX010099.MP4"] = b"filmed by hand"
+        elif case == "another card":
+            camera.media = {"100GOPRO/GX010099.MP4": b"filmed by hand"}
+        elif case == "nothing new":
+            del camera.media["100GOPRO/GX010000.MP4"]
+        elif case == "start not confirmed":
+            rig.session.execute("UPDATE capture_events SET start_confirm_ts = NULL")
+        else:
+            listing = camera.list_media
+            monkeypatch.setattr(offload_flow, "BASELINE_TIMEOUT_S", 0.05)
+            camera.list_media = lambda: asyncio.sleep(60)
+            await _next_take(rig)
+            camera.list_media = listing
+            await rig.ctl.stop_capture()
+            await rig.ctl._offloader.wait()
+        before = _by_take(rig)
+        await rig.ctl.resume_offload(first)
+        await rig.ctl._offloader.wait()
+        view = rig.ctl.snapshot()["offload"]
+        assert _by_take(rig) == before and why in view["cameras"]["cam0"]["error"]
+        assert [c["number"] for c in view["incomplete"]] == [1]  # still named, for a person to add it
+
+    run(go())
+
+
+def test_the_chapters_of_one_recording_are_copied_late_together(make, quick_link) -> None:
+    rig = make()
+    rig.drivers[0].recorded = {"100GOPRO/GX010007.MP4": b"one", "100GOPRO/GX020007.MP4": b"two"}
+
+    async def go():
+        await _take_and_switch_off(rig)
+        await rig.ctl._offloader.give_up_away()
+        rig.drivers[0].switch(True)
+        await rig.ctl.resume_offload(rig.ctl.capture_id)
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    assert _by_take(rig) == {1: ["GX010001.MP4", "GX010007.MP4", "GX020007.MP4"]}
+
+
+def test_a_camera_turned_off_while_it_is_copied_does_not_hold_the_next_take(make, quick_link) -> None:
+    rig = make()
+    rig.drivers[0].download_delay_s = 0.1
+
+    async def go():
+        await rig.take()
+        await _until(lambda: rig.ctl.snapshot()["offload"]["cameras"]["cam0"]["state"] == "copying")
+        rig.drivers[0].switch(False)
+        await _until(lambda: not rig.ctl.snapshot()["offload"]["busy"])
+        first = rig.ctl.capture_id
+        await _next_take(rig, 0)
+        await rig.ctl.stop_capture()
+        await rig.ctl._offloader.wait()
+        rig.drivers[0].switch(True)
+        await rig.ctl.resume_offload(first)
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    assert _by_take(rig) == {1: ["GX010000.MP4", "GX010001.MP4"], 2: ["GX010011.MP4"]}
+
+
+def test_a_new_take_is_recorded_while_an_older_one_is_timed(make, quick_link) -> None:
+    rig = make(cameras=3)
+    wand = rig.ctl._wand
+    words = lambda: {r["number"]: r["view"]["word"] for r in wand.view()["captures"].values()}  # noqa: E731
+
+    async def go():
+        async def slow(cancel):
+            while not released:
+                await asyncio.sleep(0.01)
+
+        released = []
+        wand._while_recording = slow
+        await _take_and_switch_off(rig)
+        assert words() == {1: "Queued"}
+        await _next_take(rig, 0)
+        assert words() == {1: "Paused while recording"}
+        await rig.ctl.stop_capture()
+        await rig.ctl._offloader.wait()
+        steps = {r["number"]: r["view"]["step"] for r in wand.view()["captures"].values()}
+        assert steps[2] == "waits for the timing of capture 1"
+        released.append(1)
+        await wand.wait()
+        assert words() == {1: "Not timed", 2: "Not timed"}  # there is no target here
+        assert [r["view"]["newest_then"] for r in wand.view()["captures"].values()] == [2, 2]
+        await rig.ctl.close()
+
+    run(go())

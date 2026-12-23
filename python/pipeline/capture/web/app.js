@@ -262,7 +262,7 @@ function CameraTile({ cam, options, override, canControl, onAction, onMode }) {
 }
 
 const MB = (bytes) => `${(bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`;
-const OFFLOAD_STATE = { waiting: "waiting", copying: "copying", registering: "adding to the capture", done: "done", failed: "failed", skipped: "skipped" };
+const OFFLOAD_STATE = { waiting: "waiting", copying: "copying", registering: "adding to the capture", done: "done", failed: "failed", skipped: "skipped", away: "off or out of reach" };
 
 function Offload({ offload, canControl, canCopyNow, canResume, onAuto, onDeleteAfter, onNow, onCancel, onResume }) {
   if (!offload.available) return null;
@@ -296,7 +296,7 @@ function Offload({ offload, canControl, canCopyNow, canResume, onAuto, onDeleteA
           <strong>Capture ${c.number} is missing videos</strong>
           ${Object.entries(c.cameras).map(
             ([label, cam]) => html`<div class="fault-text">
-              ${label}: ${cam.files.map((f) => `${f.split("/").pop()}${cam.partial[f] ? ` (${MB(cam.partial[f])} copied)` : ""}`).join(", ")}
+              ${label}: ${cam.files.length === 0 ? "not read from the camera yet; is it on?" : cam.files.map((f) => `${f.split("/").pop()}${cam.partial[f] ? ` (${MB(cam.partial[f])} copied)` : ""}`).join(", ")}
             </div>`,
           )}
           ${canResume && html`<button class="small" onClick=${() => onResume(c.capture_id)}>Copy the missing videos</button>`}

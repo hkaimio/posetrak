@@ -226,6 +226,8 @@ ends it. The daemon does not offer to copy a skipped camera's files again.
 
 `manifest.json` holds the size of each file the camera listed under `sizes` (`{file: bytes}`), also of those
 that were not copied. A folder without it is read as before.
+A camera that could not be read after the take has no `files` but `before`, the videos that were on it when it was
+armed; the capture daemon uses it to tell the take's video later, and other readers can ignore it.
 
 **Finding a video.** `capture find-videos --capture N FOLDER` looks through a folder or a card and proposes
 files, the strongest evidence first. It adds nothing.

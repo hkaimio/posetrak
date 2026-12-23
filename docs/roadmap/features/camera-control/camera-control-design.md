@@ -308,6 +308,17 @@ stopping; Hero11 and Insta360 cameras go on the dock after teardown.
    capture by itself. A copy that stalls is retried for a few minutes: a camera on a
    marginal link is unreachable for tens of seconds at a time, and several cameras can stall
    at the same moment when the access point or the controller's WLAN is the cause.
+   Nobody waits for it: a camera whose link is down is named as missing at once with "Copy the
+   missing videos", and once only such cameras are left the next take can be armed, which ends
+   the attempt. A camera that is still off is excluded from that take.
+   If the camera could not list its recordings yet, the manifest holds the videos that were on
+   it before the take (`before`) in place of the files. What the take recorded is told from that
+   when the camera answers again, or when it is armed for a later take, before it records
+   anything new. The video is refused, for a person to add, when it could be of something else:
+   the camera has recorded a later take without having been listed, its start was not confirmed,
+   it has several new recordings, or its earlier videos are gone. One case cannot be told: a
+   card that was empty before the take, was emptied again without its video being copied, and
+   then holds exactly one recording made without the daemon.
 7. **Free the card** (opt-in, `delete_after_offload`). A recording is deleted from its
    camera only when it belongs to the capture being copied, its copy on disk has the size the
    camera announced and a sidecar with the checks, and it is registered as a readable video.

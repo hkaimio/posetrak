@@ -9,6 +9,9 @@ written to ``manifest.json`` in the capture's directory. A file is missing while
 has no registered video for it; a file that stalled halfway also leaves a ``.part`` file, which
 names a missing file even in a directory without a manifest. Missing files are what "copy the
 missing videos" finishes, and they stay known after the daemon restarts.
+
+A camera that could not list its recordings after the take has no files in the manifest but ``before``, the
+videos that were on it when it was armed. What the take recorded is told from that list later.
 """
 
 from __future__ import annotations
@@ -36,6 +39,8 @@ class ManifestEntry:
     files: tuple[str, ...]
     #: size in bytes the camera announced, by camera path; a file whose size it did not say is absent
     sizes: dict[str, int] = field(default_factory=dict)
+    #: videos on the camera before the take, while its new ones are not listed yet; None once they are
+    before: tuple[str, ...] | None = None
 
 
 @dataclass
@@ -46,6 +51,8 @@ class IncompleteCamera:
     files: list[str] = field(default_factory=list)
     #: bytes already on disk of files that stalled halfway, by camera path
     partial: dict[str, int] = field(default_factory=dict)
+    #: as in :class:`ManifestEntry`; None when the files are known
+    before: tuple[str, ...] | None = None
 
 
 @dataclass
@@ -84,14 +91,25 @@ def highest_number(destination: Path) -> int:
 
 
 def record(root: Path, label: str, camera_instance_id: str, mode_id: str | None, files: list[str],
-           sizes: dict[str, int] | None = None) -> None:
-    """Add the files expected from a camera to the manifest of the capture directory *root*."""
+           sizes: dict[str, int] | None = None, before: list[str] | None = None) -> None:
+    """Put a camera into the manifest of the capture directory *root*, in place of what it says of the camera.
+
+    Args:
+        root: The capture directory; made if it is not there.
+        label: The camera's label.
+        camera_instance_id: ``camera_instances.id``.
+        mode_id: ``camera_modes.id`` it was armed with, if any.
+        files: Camera paths of the files to copy.
+        sizes: Their sizes in bytes, by camera path, where known.
+        before: The videos that were on the camera before the take, when *files* cannot be told yet.
+    """
     manifest = load(root)
-    manifest[label] = ManifestEntry(camera_instance_id, mode_id, tuple(files), sizes or {})
+    manifest[label] = ManifestEntry(camera_instance_id, mode_id, tuple(files), sizes or {},
+                                    None if before is None else tuple(before))
     root.mkdir(parents=True, exist_ok=True)
     data = {
         name: {"camera_instance_id": e.camera_instance_id, "mode_id": e.mode_id, "files": list(e.files),
-               "sizes": e.sizes}
+               "sizes": e.sizes, **({} if e.before is None else {"before": list(e.before)})}
         for name, e in sorted(manifest.items())
     }
     path = root / MANIFEST_NAME
@@ -105,7 +123,8 @@ def load(root: Path) -> dict[str, ManifestEntry]:
     try:
         data = json.loads((root / MANIFEST_NAME).read_text(encoding="utf-8"))["cameras"]
         return {
-            label: ManifestEntry(e["camera_instance_id"], e.get("mode_id"), tuple(e["files"]), e.get("sizes") or {})
+            label: ManifestEntry(e["camera_instance_id"], e.get("mode_id"), tuple(e["files"]), e.get("sizes") or {},
+                                 None if e.get("before") is None else tuple(e["before"]))
             for label, e in data.items()
         }
     except (OSError, ValueError, KeyError, TypeError):
@@ -140,8 +159,9 @@ def find_incomplete(destination: Path, session: sqlite3.Connection, session_id: 
         modes = {label: e.mode_id for label, e in manifest.items()}
         for label, entry in manifest.items():
             missing = [f for f in entry.files if (entry.camera_instance_id, f) not in registered]
-            if missing:
-                cameras.setdefault(label, IncompleteCamera()).files.extend(missing)
+            unlisted = entry.before is not None and entry.camera_instance_id not in {key for key, _ in registered}
+            if missing or unlisted:
+                cameras[label] = IncompleteCamera(missing, before=entry.before if unlisted else None)
         for part in root.rglob("*" + PART_SUFFIX):
             relative = part.relative_to(root)
             label, camera_path = relative.parts[0], "/".join(relative.parts[1:])[: -len(PART_SUFFIX)]

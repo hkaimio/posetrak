@@ -419,6 +419,19 @@ def test_a_stored_beacon_whose_tags_are_seen_is_filled_in(
     dialog.close()
 
 
+def test_without_a_stored_beacon_the_dialog_takes_the_one_of_the_captures_timing(
+        qapp, stored_fixture, monkeypatch, tmp_path):  # noqa: F811
+    from app.setup import wand_sync_dialog
+
+    own = tmp_path / "request.json"
+    own.write_text(json.dumps(dict(target=json.loads(TARGET_PATH.read_text(encoding="utf-8")))), encoding="utf-8")
+    monkeypatch.setattr(wand_sync_dialog, "timing_request", lambda conn, capture: own)
+    dialog = CreateWandSyncDialog(stored_fixture[0], tmp_path / "session.db", "capture", _LABELS)
+    assert dialog.target_edit.text() == str(own)
+    assert "which the capture was timed with" in dialog.choice_label.text()
+    dialog.close()
+
+
 def test_without_a_stored_beacon_the_dialog_says_it_uses_the_wand(qapp, wand):
     dialog, *_ = wand
     assert dialog.choice_label.text() == (

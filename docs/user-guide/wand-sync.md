@@ -113,7 +113,8 @@ stays in one place for the whole capture, each row of 14 LEDs (a *bank*) with it
 the cameras. Its target file says `"static": true`. A beacon that is not built to a drawing is
 surveyed in each session, from the capture itself (see [Setting up a static
 beacon](#setting-up-a-static-beacon)). The survey stores the target with the session, and an
-analysis started without a target uses it when the capture shows its markers. Otherwise it uses the target of the
+analysis started without a target uses it when the capture shows its markers. Otherwise it uses the target the capture
+was timed with before, also on another computer; for a capture that was never timed, the target of the
 capture computer (`wand_request`, or the one chosen in the Settings of the phone page), which the capture daemon keeps beside the session, and without one the T-wand. Any other target file can
 be chosen as the wand target (the dialog's **Wand target** field, or `--target` of
 `posetrak sync analyze`).

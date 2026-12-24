@@ -26,7 +26,7 @@ from posetrak.analysis.wand_capture import MEMORY_SHARE, worker_memory_bytes, wo
 from posetrak.analysis.wand_first_pass import first_pass_dir
 from posetrak.analysis import wand_targets
 from posetrak.data.wand import TARGET_PATH
-from posetrak.db.wand_analysis import list_wand_videos, renew_selection, selected_wand_config_id
+from posetrak.db.wand_analysis import list_wand_videos, renew_selection, selected_wand_config_id, timing_request
 from posetrak.sync.qualification_text import explain, level_lines, state_word
 
 _WORKERS = 3  # camera files decoded at once when memory allows; the service default
@@ -213,6 +213,13 @@ class CreateWandSyncDialog(QDialog):
         self.target_edit.setText(str(TARGET_PATH))
         self._load_target()
         stored = wand_targets.stored_targets(self._session_path)
+        self._own_request = timing_request(self._conn, self._capture_id)
+        if not stored and self._own_request:
+            choice = wand_targets.choose_target(self._session_path, (), self._own_request)
+            self.target_edit.setText(str(choice.path))
+            self._load_target()
+            self.choice_label.setText(f"Target: {choice.reason}.")
+            return
         if not stored:
             self.choice_label.setText(
                 "Target: the bundled T-wand (the session has no surveyed beacon target).")
@@ -238,7 +245,7 @@ class CreateWandSyncDialog(QDialog):
     def _on_tags_found(self, seen):
         if not self._end_tag_search():
             return
-        choice = wand_targets.choose_target(self._session_path, seen)
+        choice = wand_targets.choose_target(self._session_path, seen, self._own_request)
         if self.target_edit.text().strip() == str(TARGET_PATH):  # not changed meanwhile
             self.target_edit.setText(str(choice.path))
             self._load_target()

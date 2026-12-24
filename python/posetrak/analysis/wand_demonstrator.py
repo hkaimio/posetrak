@@ -76,7 +76,8 @@ def read_target(path):
     if not isinstance(document, dict):
         raise ValueError("Not a wand target or decode request file: " + str(path))
     if "target" in document:
-        return document["target"], document.get("options", {})
+        # A request with videos was made for one analysis, and its options for that one.
+        return document["target"], {} if document.get("videos") else document.get("options", {})
     return document, {}
 
 

@@ -12,6 +12,7 @@ import pytest
 from posetrak.analysis.wand_targets import (
     capture_tag_ids, choose_for_capture, choose_target, keep_daemon_target, store_target, stored_targets,
 )
+from posetrak.analysis.wand_demonstrator import read_target
 from posetrak.data.wand import TARGET_PATH
 
 
@@ -76,6 +77,28 @@ def test_the_daemons_target_is_used_where_no_newer_survey_of_the_beacon_is_store
     keep_daemon_target(session, None)
     assert [t["id"] for _, t in stored_targets(session)] == ["again"]
     assert choose_target(session, {51}).path == TARGET_PATH
+
+
+def test_the_survey_a_capture_was_timed_with_goes_before_the_daemons_and_the_wand(tmp_path):
+    session, own = tmp_path / "s.db", tmp_path / "request.json"
+    own.write_text(json.dumps(dict(target=_target("beacon-20260301-100000", [70, 71]), videos=[{}],
+                                   options=dict(quick=True))), encoding="utf-8")
+    assert read_target(own)[1] == {}  # they were for the analysis it was made for
+    choice = choose_for_capture(session, [], own)
+    assert choice.path == own and "beacon-20260301-100000, which the capture was timed with" in choice.reason
+
+    daemon = tmp_path / "daemon.json"
+    daemon.write_text(json.dumps(dict(target=_target("daemon", [70, 71]))), encoding="utf-8")
+    keep_daemon_target(session, daemon)
+    store_target(session, _target("beacon-20260228", [70, 71]))
+    os.utime(tmp_path / "s.wand-targets" / "beacon-20260228.json", (1, 1))
+    for seen in ({70, 71}, set()):
+        assert choose_target(session, seen, own).path == own
+    (tmp_path / "s.wand-targets" / "capture-daemon.json").unlink()
+    assert choose_target(session, {70, 71}, own).path == own  # an older survey
+    newer = store_target(session, _target("beacon-20260301-120000", [70, 71]))
+    assert choose_target(session, {70, 71}, own).path == newer
+    assert choose_target(session, set(), own).path == own
 
 
 def test_videos_are_searched_only_when_a_beacon_is_stored(tmp_path):

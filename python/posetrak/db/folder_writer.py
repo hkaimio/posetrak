@@ -162,7 +162,7 @@ def write_folder(session: sqlite3.Connection, capture_id: str, folder: Path,
 
 
 def export_capture(session_path: Path, registry_path: Path | None, capture_id: str) -> str:
-    """Export a capture with ``posetrak capture write-folder`` in a process of its own, and wait for it.
+    """Export a capture with ``posetrak capture export`` in a process of its own, and wait for it.
 
     A large capture takes neither the time nor the memory of the program that asks.
 
@@ -178,7 +178,7 @@ def export_capture(session_path: Path, registry_path: Path | None, capture_id: s
     try:
         done = subprocess.run(
             [sys.executable, "-c", "from posetrak.cli.main import main; main()", "--session",
-             str(Path(session_path).resolve()), *registry, "capture", "write-folder", "--capture", capture_id],
+             str(Path(session_path).resolve()), *registry, "capture", "export", "--capture", capture_id],
             cwd=PACKAGE_ROOT, env={**os.environ, "PYTHONUTF8": "1"}, stdin=subprocess.DEVNULL, capture_output=True,
             text=True, encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))

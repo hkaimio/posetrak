@@ -103,7 +103,7 @@ keeps its full path. A camera calibration made from another capture comes withou
 
 ### When it is written
 
-**Export capture** on the capture's page in the application and on the phone, or `posetrak capture write-folder
+**Export capture** on the capture's page in the application and on the phone, or `posetrak capture export
 --capture N`. No program writes it by itself, so it holds the state of the last export; the page, the phone and
 `posetrak capture show N` say when that was. To move a whole session, copy its directory instead
 ([Copying a session](user-guide/copying-a-session.md)).

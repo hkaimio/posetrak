@@ -959,12 +959,12 @@ def _print_merge(merge) -> None:
         click.echo(f"selected timing: {merge.selected_timing[:12]}")
 
 
-@capture_group.command("write-folder")
+@capture_group.command("export")
 @click.option("--capture", required=True, metavar="N", help="Capture number, id or unique id prefix")
 @click.option("--folder", default=None, type=click.Path(file_okay=False, path_type=Path),
               help="The capture folder. Default: the one the capture's videos are in.")
 @click.pass_obj
-def capture_write_folder(obj: dict, capture: str, folder: Path | None) -> None:
+def capture_export(obj: dict, capture: str, folder: Path | None) -> None:
     """Export a capture: write everything about it into its folder, to open it in another session.
 
     Writes FOLDER/capture.db with the capture's trials, persons, props,

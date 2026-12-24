@@ -24,7 +24,7 @@ from tests.capture.test_timing_move import _laptop, _lens, cleanup  # noqa: F401
 
 def _write(session: Path, registry: Path) -> None:
     result = CliRunner().invoke(main, ["--session", str(session), "--registry", str(registry), "capture",
-                                       "write-folder", "--capture", "1"])
+                                       "export", "--capture", "1"])
     assert result.exit_code == 0, result.output
 
 

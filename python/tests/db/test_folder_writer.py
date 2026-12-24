@@ -35,7 +35,7 @@ def _cli(host, *arguments, code=0) -> str:
 
 
 def _export(host, *options, code=0) -> str:
-    return _cli(host, "capture", "write-folder", "--capture", 1, *options, code=code)
+    return _cli(host, "capture", "export", "--capture", 1, *options, code=code)
 
 
 @pytest.fixture
@@ -83,7 +83,7 @@ def test_a_killed_export_leaves_the_old_file_and_the_next_one_cleans_up(laptop, 
     code = ("import os, sys, time; from posetrak.db import capture_db; from posetrak.cli.main import main\n"
             "capture_db.copy_tables = lambda *a: (print(os.getpid(), flush=True), time.sleep(60)); main()")
     program = subprocess.Popen(
-        [sys.executable, "-c", code, "--session", str(laptop.path), "capture", "write-folder", "--capture", "1"],
+        [sys.executable, "-c", code, "--session", str(laptop.path), "capture", "export", "--capture", "1"],
         stdout=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)})
     # Not program.kill(): in a virtual environment on Windows that is only the launcher of the interpreter.
     os.kill(int(program.stdout.readline()), signal.SIGTERM)
@@ -226,5 +226,5 @@ def test_a_capture_without_videos_is_found_by_its_noted_folder(laptop, tmp_path)
     assert capture_db.note_folder(conn, "take", tmp_path / "capture-002")
     conn.commit()
     conn.close()
-    _cli(laptop, "capture", "write-folder", "--capture", 2)
+    _cli(laptop, "capture", "export", "--capture", 2)
     assert (tmp_path / "capture-002" / FILE_NAME).is_file()

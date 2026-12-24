@@ -38,8 +38,6 @@ export const initialState = () => ({
   changed: 0,
   // Seconds since START when the last snapshot was made.
   recordingS: null,
-  // Whether each capture's folder can be copied as it is, by capture id: { state, text }, as the daemon words it.
-  folders: {},
   alerts: [],
   lease: { holder: null, label: null, expires_in_s: null },
   // Bookmarks of the capture being recorded, or of the last one until the cameras are armed again.
@@ -84,7 +82,6 @@ export function applySnapshot(state, snap) {
     canTime: snap.wand_analysis?.target_configured !== false,
     target: snap.wand_analysis?.target ?? null,
     recordingS: snap.recording_s ?? null,
-    folders: snap.folders ?? {},
     alerts: snap.alerts,
     lease: snap.lease ?? state.lease,
     plans: snap.plans ?? state.plans,
@@ -138,8 +135,6 @@ function fold(state, msg) {
       return { ...next, offload: d };
     case "wand_analysis":
       return { ...next, timing: { ...next.timing, [d.capture_id]: d.view } };
-    case "folder":
-      return { ...next, folders: { ...next.folders, [d.capture_id]: d } };
     case "plan":
       return { ...next, checklist: d.checklist, modes: { ...next.modes, selected: d.setup } };
     case "alert": {
@@ -230,7 +225,6 @@ export function captureState(state, c) {
   }
   if (copyAlerts(state, c.id).length) return { level: "need", word: "Check the videos" };
   if (view?.attention && state.canTime) return { level: "need", word: `Timing: ${view.word}` };
-  if (state.folders[c.id]?.state === "failed") return { level: "need", word: "Folder not written" };
   if (view?.active) return { level: "busy", word: view.percent == null ? view.word : `${view.word} ${view.percent} %` };
   if (view && state.canTime) return { level: "ok", word: view.cameras.every((x) => x.state.startsWith("timed")) ? "All ready" : `${view.word} · ${view.count}` };
   return c.cameras ? { level: "ok", word: "Videos copied" } : { level: "quiet", word: "Not recorded here" };

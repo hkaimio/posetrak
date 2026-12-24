@@ -21,7 +21,6 @@ import asyncio
 import contextlib
 import datetime
 import enum
-import functools
 import json
 import logging
 import sqlite3
@@ -41,7 +40,6 @@ from pipeline.capture.devices import (
     OffloadError,
 )
 from pipeline.capture.events import EventBus
-from pipeline.capture.folder_writes import FolderWrites
 from pipeline.capture.modes import ModeChoice, ModePlanner
 from pipeline.capture.offload_flow import CaptureOffloader, OffloadTarget
 from pipeline.capture import offload_manifest
@@ -56,8 +54,8 @@ from posetrak.db.capture_control import (
     utc_now_iso,
 )
 from posetrak.db.db import DEFAULT_REGISTRY_PATH, create_capture
-from posetrak.db.capture_db import take_charge
-from posetrak.db.folder_writer import find_folder, in_charge
+from posetrak.db.capture_db import note_folder
+from posetrak.db.folder_writer import export_capture, find_folder, folder_state, foreign_work
 
 logger = logging.getLogger(__name__)
 
@@ -291,10 +289,7 @@ class CaptureController:
             if database
             else None
         )
-        #: writes capture.db into the capture folders; None for a session without a file
-        self._folders = FolderWrites(
-            Path(database), self._snapshot_registry, functools.partial(self.bus.publish, "folder")
-        ) if database else None
+        self._exporting: set[str] = set()  # captures.id of the captures being exported
         self._offloader = CaptureOffloader(
             session,
             session_id,
@@ -329,16 +324,12 @@ class CaptureController:
 
         await asyncio.gather(*(one(c) for c in self._cameras.values()))
         self._offloader.refresh_incomplete()
-        if self._folders:
-            self._folders.start()
 
     async def close(self) -> None:
         self._offloader.cancel()
         await self._offloader.wait()
         if self._wand:
             await self._wand.close()
-        if self._folders:
-            await self._folders.close()
         await asyncio.gather(
             *(c.driver.close() for c in self._cameras.values()), return_exceptions=True
         )
@@ -666,7 +657,9 @@ class CaptureController:
             ``videos``, how each camera stands as :meth:`posetrak.db.missing_videos.CaptureCamera.view` gives it;
             ``folder``, the path of the capture's folder; both are empty when videos are not copied. ``target``, the
             beacon or wand its stored timing was made with, as
-            :func:`posetrak.analysis.wand_targets.describe_target` gives it, or None.
+            :func:`posetrak.analysis.wand_targets.describe_target` gives it, or None. ``export``, when it was last
+            exported, as :meth:`posetrak.db.folder_writer.FolderState.view` gives it, and whether it is ``running``;
+            None without a folder.
 
         Raises:
             KeyError: If the session has no such capture.
@@ -676,7 +669,7 @@ class CaptureController:
         folder = self.capture_folder(capture_id)
         config_id = self._wand.records.get(capture_id, {}).get("config_id") if self._wand else None
         if self._database is None:
-            return {"videos": [], "folder": None, "target": None}
+            return {"videos": [], "folder": None, "target": None, "export": None}
 
         def look() -> dict[str, Any]:
             # needs the packages of the application
@@ -687,11 +680,13 @@ class CaptureController:
             with contextlib.closing(sqlite3.connect(f"{self._database.as_uri()}?mode=ro", uri=True)) as conn:
                 views = [c.view() for c in capture_cameras(conn, capture_id, folder=folder)] if folder else []
                 target = timing_target(conn, capture_id, config_id)
+                export = folder_state(conn, capture_id)
                 return {
                     # A camera without a video or a copy list can be known to the daemon only.
                     "videos": [v | {"camera": labels.get(v["camera_id"], v["camera"])} for v in views],
                     "folder": str(find_folder(conn, capture_id) or folder) if folder else None,
                     "target": describe_target(self._database, target) if target else None,
+                    "export": export.view() | {"running": capture_id in self._exporting} if export.folder else None,
                 }
 
         return await asyncio.to_thread(look)
@@ -915,35 +910,35 @@ class CaptureController:
             logger.warning("%s cannot be read, takes are numbered by the session only: %r", destination, exc)
 
     def _open_folder(self) -> None:
-        """Take charge of the current capture's folder and put its ``capture.json`` there."""
+        """Note the current capture's folder and put its ``capture.json`` there."""
         if (folder := self.capture_folder()) is not None:
             try:
                 with self._session:
-                    take_charge(self._session, self.capture_id, folder)
+                    note_folder(self._session, self.capture_id, folder)
             except sqlite3.Error:  # never a reason not to record
                 logger.exception("could not note the folder of capture %s", self.capture_id)
         self._mirror()
 
     def _mirror(self, capture_id: str | None = None) -> None:
-        """Rewrite the ``capture.json`` of a capture's folder from the session, and have its ``capture.db`` follow.
+        """Rewrite the ``capture.json`` of a capture's folder from the session.
 
         Stored timing results of the capture whose bundles are not in the folder yet are copied
         into its ``timing/`` first, so that ``capture.json`` can list them.
 
         A failure is logged and never stops the capture: the session holds the same data. Nothing is
-        written for a capture another session file keeps, as when this one is a copy.
+        written into a folder whose ``capture.db`` has work that is not in this session.
 
         Args:
             capture_id: ``captures.id``; None for the current capture.
         """
         capture_id = capture_id or self.capture_id
         folder = self.capture_folder(capture_id)
-        if folder is None or not (capture_id == self.capture_id or in_charge(self._session, capture_id)):
+        if folder is None or not (capture_id == self.capture_id or folder.is_dir()):
             return
         registry = None
         try:
-            if capture_json.holds_other_capture(self._session, capture_id, folder):
-                logger.error("%s holds another capture; nothing of capture %s is put there", folder, capture_id)
+            if reason := foreign_work(self._session, capture_id, folder):
+                logger.error("nothing of capture %s is put into %s: %s", capture_id, folder, reason)
                 return
             path = self._snapshot_registry
             if path is not None and Path(path).is_file():
@@ -958,21 +953,33 @@ class CaptureController:
         finally:
             if registry is not None:
                 registry.close()
-        if self._folders:
-            self._folders.changed(capture_id)
 
-    def write_folder(self, capture_id: str) -> None:
-        """Write ``capture.db`` into a capture's folder now, or as soon as no take is recording.
+    async def export_capture(self, capture_id: str) -> None:
+        """Write everything about a capture to ``capture.db`` in its folder, and wait until that is done.
 
-        A person asks for this: the session keeps the folder up to date from then on, also if another did.
+        Args:
+            capture_id: ``captures.id``.
 
         Raises:
-            CaptureStateError: If there is no such capture, or its videos are not copied to a folder.
+            CaptureStateError: If a take is being recorded, the capture is being exported already, or it failed.
+            KeyError: If the session has no such capture.
         """
-        folder = self.capture_folder(capture_id)
-        if self._folders is None or folder is None or not folder.is_dir():
+        self._require_capture(capture_id)
+        if self._database is None:
             raise CaptureStateError("the capture has no folder")
-        self._folders.write_now(capture_id)
+        if self.phase in (CapturePhase.STARTING, CapturePhase.RECORDING, CapturePhase.STOPPING):
+            raise CaptureStateError("a capture can be exported when the recording has ended")
+        if capture_id in self._exporting:
+            raise CaptureStateError("the capture is being exported already")
+        self._exporting.add(capture_id)
+        self.bus.publish("capture_changed", capture_id=capture_id)
+        try:
+            problem = await asyncio.to_thread(export_capture, self._database, self._snapshot_registry, capture_id)
+        finally:
+            self._exporting.discard(capture_id)
+            self.bus.publish("capture_changed", capture_id=capture_id)
+        if problem:
+            raise CaptureStateError(problem)
 
     async def resume_offload(self, capture_id: str) -> None:
         """Copy the files that an earlier capture is missing.
@@ -1066,7 +1073,6 @@ class CaptureController:
             "alerts": [vars(a) for a in self._alerts.values()],
             "modes": {**self.mode_options(), "selected": self.setup},
             "offload": self._offloader.view(),
-            "folders": self._folders.states if self._folders else {},
             "wand_analysis": self._wand.view()
             if self._wand
             else {
@@ -1102,9 +1108,8 @@ class CaptureController:
     def _set_phase(self, phase: CapturePhase) -> None:
         self.phase = phase
         recording = phase in (CapturePhase.STARTING, CapturePhase.RECORDING, CapturePhase.STOPPING)
-        for work in (self._wand, self._folders):
-            if work:
-                work.set_recording(recording)
+        if self._wand:
+            self._wand.set_recording(recording)
         self.bus.publish("phase", phase=str(phase), capture_id=self.capture_id)
 
     def _set_state(self, cam: _Camera, state: DeviceState, fault: str | None = None) -> None:

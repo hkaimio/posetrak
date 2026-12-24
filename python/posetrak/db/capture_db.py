@@ -37,7 +37,6 @@ import contextlib
 import hashlib
 import json
 import os
-import platform
 import re
 import sqlite3
 import tempfile
@@ -50,7 +49,7 @@ from pathlib import Path
 
 from posetrak.db.calibrations import note_other_origins
 from posetrak.db.camera_timings import folder_names
-from posetrak.db.capture_json import TIMING_DIR
+from posetrak.db.capture_json import TIMING_DIR, read as read_capture_json
 from posetrak.db.db import SESSION_SCHEMA_VERSION, create_session, open_session
 from posetrak.db.deletion import RULES, _Unlink
 from posetrak.db.transfer_plan import (
@@ -58,7 +57,7 @@ from posetrak.db.transfer_plan import (
 )
 from posetrak.db.transfer_writer import copy_tables
 from posetrak.db.trial_export import open_source_readonly
-from posetrak.db.video_hashes import database_path, verified_sha256
+from posetrak.db.video_hashes import verified_sha256
 from posetrak.db.video_indexes import TABLES as INDEX_TABLES, copy_indexes, read_bound_indexes
 from posetrak.db.wand_analysis import _supersedes, adopt_wand_analysis, load_wand_analysis
 from posetrak.sync.wand_qualification import selects_itself
@@ -244,8 +243,7 @@ def capture_db_id(folder: Path) -> str | None:
     return f"{stat.st_size}:{stat.st_mtime_ns}"
 
 
-def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path, *, file_id: str | None = None,
-                     cancelled: Callable[[], bool] = lambda: False) -> Path:
+def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path, *, file_id: str | None = None) -> Path:
     """Write ``capture.db`` of one capture into its folder, replacing an older one in one step.
 
     The session is only read, in one snapshot. Running jobs and segmentation revisions that are
@@ -256,7 +254,6 @@ def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path,
         capture_id: ``captures.id``.
         folder: The capture folder. Paths of files inside it are stored relative to it.
         file_id: The new file's :func:`capture_db_id`; None makes one.
-        cancelled: Asked many times a second; once it says True, the write stops and the old file stays.
 
     Returns:
         The file written.
@@ -264,22 +261,21 @@ def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path,
     Raises:
         ValueError: If the session has no such capture, or its rows cannot be copied.
         OSError: If the file cannot be written, or a program has the old one open.
-        InterruptedError: If it was cancelled.
     """
     folder = Path(folder).resolve()
     if session.execute("SELECT 1 FROM captures WHERE id = ?", (capture_id,)).fetchone() is None:
         raise ValueError(f"no capture {capture_id} in the session")
     target = folder / FILE_NAME
-    partial = folder / (FILE_NAME + ".partial")
-    _remove(partial)
     folder.mkdir(parents=True, exist_ok=True)
+    for left in folder.glob(f"{FILE_NAME}*.partial*"):  # by a program that was killed
+        with contextlib.suppress(OSError):  # another program is writing it
+            left.unlink()
+    partial = folder / f"{FILE_NAME}.{uuid.uuid4().hex[:8]}.partial"
     try:
         with contextlib.closing(create_session(partial)) as copy:
             # A failed write is thrown away whole, so no journal: it would double the disk space and the time.
             # It also makes the result one file that can be copied at any moment, without a log beside it.
             copy.execute("PRAGMA journal_mode = OFF")
-            for conn in (session, copy):
-                conn.set_progress_handler(cancelled, 10_000)  # virtual machine steps
             session.execute("BEGIN")
             try:
                 plan = build_plan(session, (RootSelection("captures", (capture_id,)),), "full",
@@ -302,22 +298,10 @@ def write_capture_db(session: sqlite3.Connection, capture_id: str, folder: Path,
             copy.execute("INSERT INTO capture_folder_writes (capture_id, file_id) VALUES (?, ?)",
                          (capture_id, file_id or str(uuid.uuid4())))
             copy.commit()
-        if cancelled():
-            raise InterruptedError("the write was cancelled")
         os.replace(partial, target)
-    except (ValueError, sqlite3.Error) as exc:
-        if cancelled():
-            raise InterruptedError("the write was cancelled") from exc
-        raise
     finally:
-        session.set_progress_handler(None, 0)
-        _remove(partial)
+        partial.unlink(missing_ok=True)
     return target
-
-
-def _remove(path: Path) -> None:
-    for suffix in ("", "-wal", "-shm", "-journal"):
-        path.with_name(path.name + suffix).unlink(missing_ok=True)
 
 
 def _relative(path: str, folder: Path) -> str:
@@ -427,17 +411,8 @@ def content_sha256(table: str, row: dict) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def session_place(session: sqlite3.Connection) -> tuple[str, str]:
-    """What tells a session database from its copies: the file's absolute path ("" without a file) and the computer."""
-    path = database_path(session)
-    return (path.resolve().as_posix() if path else ""), platform.node()
-
-
-def take_charge(session: sqlite3.Connection, capture_id: str, folder: Path) -> bool:
-    """Have this session database keep a capture's folder up to date from now on; the caller commits.
-
-    The next write makes a new file also if nothing changed, so that another session database that kept the
-    folder does not take the file for its own.
+def note_folder(session: sqlite3.Connection, capture_id: str, folder: Path) -> bool:
+    """Remember the folder of a capture that may have no video in it yet; the caller commits.
 
     Args:
         session: The session database.
@@ -450,9 +425,8 @@ def take_charge(session: sqlite3.Connection, capture_id: str, folder: Path) -> b
     folder, at = Path(folder).resolve(), capture_folder_of(session, capture_id)
     if at is not None and at.resolve() != folder:
         return False
-    session.execute("INSERT INTO capture_folder_writes (capture_id) VALUES (?) ON CONFLICT DO NOTHING", (capture_id,))
-    session.execute("UPDATE capture_folder_writes SET folder = ?, kept_by = ?, kept_on = ?, content_sha256 = NULL, "
-                    "error = NULL WHERE capture_id = ?", (folder.as_posix(), *session_place(session), capture_id))
+    session.execute("INSERT INTO capture_folder_writes (capture_id, folder) VALUES (?, ?) "
+                    "ON CONFLICT DO UPDATE SET folder = excluded.folder", (capture_id, folder.as_posix()))
     return True
 
 
@@ -516,6 +490,10 @@ class _Import:
         self.use_folder, self.progress = use_folder, progress
         self.session_id = session_id
         capture = self._rows(source, "captures")[0]
+        self.doc = None  # capture.json of the same capture
+        with contextlib.suppress(ValueError):  # unreadable: the caller tells that
+            doc = read_capture_json(folder)
+            self.doc = doc if doc and doc["capture"]["id"] == capture["id"] else None
         self.number = capture["capture_number"] if number is None else number
         here = self._here("captures", capture)
         if here is not None and here["session_id"] != session_id:
@@ -575,11 +553,9 @@ class _Import:
         return self.merge
 
     def _folder_known(self):
-        """Note that the session has the folder's work now, so that its capture.db may be replaced. A folder other
-        than the one the videos are in is not written to."""
+        """Note that the session has the folder's work now, so that its capture.db may be replaced."""
         capture = self.merge.capture_id
-        self.session.execute("UPDATE capture_folder_writes SET content_sha256 = NULL WHERE capture_id = ?", (capture,))
-        if take_charge(self.session, capture, self.folder):
+        if note_folder(self.session, capture, self.folder):
             self.session.execute("UPDATE capture_folder_writes SET file_id = ?, writing_id = NULL WHERE capture_id = ?",
                                  (capture_db_id(self.folder), capture))
 
@@ -705,7 +681,7 @@ class _Import:
         raise sqlite3.IntegrityError(f"no free name for {row['name']}")
 
     def _items(self, table):
-        rows = self._rows(self.source, table)
+        rows = [row | self._later(table, row) for row in self._rows(self.source, table)]
         in_folder = set()
         waiting = rows
         while waiting:
@@ -725,6 +701,17 @@ class _Import:
         for row in self._rows(self.session, table) if gone else ():
             if (key := _key(table, row)) in gone:
                 self._list(table, key, f"{_name(table, row)} was deleted in the folder; it stays here")
+
+    def _later(self, table, row):
+        """What the folder's capture.json says of a row; it is written with each capture.db, and also after it."""
+        if table == "captures":
+            later = {c: self.doc["capture"].get(c) for c in ("label", "notes")} if self.doc else {}
+            return {c: v or None for c, v in later.items() if v is not None and v != (row[c] or "")}
+        if table != "capture_events" or not self.doc:
+            return {}
+        event = next((e for e in self.doc.get("events") or []
+                      if e["camera_instance_id"] == row["camera_instance_id"]), {})
+        return {c: v for c, v in event.items() if v is not None and c in row}
 
     def _list_refused(self, table, refused):
         """List rows the session cannot hold, one line per reason."""

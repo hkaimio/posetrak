@@ -84,10 +84,9 @@ written.
 ## capture.db
 
 A session database (`session_schema.sql`, version in `PRAGMA user_version`) that holds exactly one capture.
-It is written by itself (see [below](#when-it-is-written)) or with `posetrak capture write-folder --capture N`,
-which also brings `capture.json` and `timing/` up to date.
-It is written beside the old file as `capture.db.partial` and takes its name in one step, so a reader never
-sees half of it; if a program has the old one open, Windows refuses that and the old file stays. Nobody
+It is written only when a person asks (see [below](#when-it-is-written)); `capture.json` and `timing/` are brought up
+to date with it. It is written beside the old file as `capture.db.*.partial` and takes its name in one step, so a
+reader never sees half of it; if a program has the old one open, Windows refuses that and the old file stays. Nobody
 works in it. Written and read by `posetrak.db.capture_db`.
 
 | In it | Not in it |
@@ -104,32 +103,17 @@ keeps its full path. A camera calibration made from another capture comes withou
 
 ### When it is written
 
-| Written by | When |
-|---|---|
-| capture daemon | after STOP, after a video is copied, when a timing is finished, and before it stops |
-| main application | one minute after the last change, after a finished run, before the session is closed |
-| either | when it opens a session whose folder is behind, for example after a crash |
+**Export capture** on the capture's page in the application and on the phone, or `posetrak capture write-folder
+--capture N`. No program writes it by itself, so it holds the state of the last export; the page, the phone and
+`posetrak capture show N` say when that was. To move a whole session, copy its directory instead
+([Copying a session](user-guide/copying-a-session.md)).
 
-- **Only the session file in charge of a folder writes it by itself**, `capture.json` included: the one that
-  recorded the capture or imported the folder, or in which a person used **Write now** or `capture write-folder`.
-  It is recorded by its path and computer (`kept_by`, `kept_on`), so a copied or moved session file, and a
-  capture from before this was recorded, writes nothing until a person asks. A copy says which file is in charge;
-  after **Write now** there, the other one no longer writes to the folder.
-- **Nothing is written while a take is recording**, except `capture.json`. The daemon holds the lock file
-  `<session>.recording` meanwhile, and a write in progress stops.
-- A capture whose last write took more than 10 seconds is written only on closing and with **Write now**.
-- One program writes at a time (lock file `<session>.folder-writer`). Both locks end with the program that holds
-  them, also when it is killed; the files stay and mean nothing.
-- The writer is a program of its own with low priority (`python -m posetrak.db.folder_writer SESSION`). It
-  compares a hash of the capture's rows with the one of the last write (`capture_folder_writes`), so it does not
-  matter which program changed something, and nothing is written when nothing changed.
-- A failed write leaves the old file and is tried again after five minutes.
+- The phone exports only while no take is being recorded.
+- A failed or stopped export leaves the old file.
 - A `capture.db` that this session neither wrote nor imported is **not replaced**: it can hold work from another
-  computer. The message says to import the folder first. Nothing is imported by itself.
-
-The capture page and the phone show the state: "Folder up to date · 14:32", "Folder: changes not written yet",
-"Folder could not be written: reason", "Folder is not kept up to date by this session". `posetrak capture show N`
-prints the same. The application's **Show folder** writes what is missing first, if the session is in charge.
+  session. The message says to import the folder first. `capture_folder_writes` records which file is known.
+- The daemon writes `capture.json` when recording starts and when something of the capture changes, but not beside
+  such a `capture.db`.
 
 ### Importing it, also again
 
@@ -161,8 +145,9 @@ Each item keeps its id. The import remembers what each item looked like when it 
   (see [Moving cameras between computers](user-guide/moving-cameras.md)); the registry is not written.
 - A video that is missing or whose content is not the recorded one is listed and stops nothing.
 
-Afterwards `capture.json` and `manifest.json` add what was put into the folder since `capture.db` was
-written: videos, camera events, bookmarks and timings.
+`capture.db` can be older than the rest of the folder. `capture.json` and `manifest.json` add what came since:
+videos, camera events, bookmarks and timings, and the capture's name and comments, which are compared as in the
+table above. Lock files that earlier versions left are ignored.
 
 **Versions.** An older `capture.db` is upgraded in a temporary copy. One of a newer Posetrak is not read:
 the videos, camera events, bookmarks and timings come from `capture.json`, and the import says to update

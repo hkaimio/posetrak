@@ -248,12 +248,10 @@ when neither the trial nor the capture has a default of its own.
 - **Choose the beacon or wand on the phone**, in Settings, from those surveyed for the session. The page of the next
   capture shows it, and warns when there is none. Every capture keeps the one it was recorded with, also when its timing
   is retried later.
-- **The capture folder is kept up to date by itself**, so it can be copied to another computer at any
-  time: the capture program writes it after a capture, the application a minute after the last change and
-  before closing. A capture that takes more than about 10 seconds to write is written only on closing
-  and with **Write now**. The capture page and the capture's page on the phone show whether the folder is up to date.
-  A folder with work from another computer is not overwritten; import it first. For captures from
-  before this update, and in a copied or moved session file, use **Write now** once.
+- **Export capture** writes everything about a capture to `capture.db` in its folder, to open it in another session.
+  It is on the capture's page in the application and on the phone, and says when it was last done. No program writes
+  that file by itself. A file with work from another session is not overwritten; import it first. To move a whole
+  session, copy its directory ([Copying a session](user-guide/copying-a-session.md)).
 
 ## The application
 

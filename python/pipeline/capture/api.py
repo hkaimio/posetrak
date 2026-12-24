@@ -17,7 +17,8 @@
                                          ``topic_id`` for a topic button of the capture's plan)
 ``PATCH /api/bookmarks/{id}``            change a bookmark's note, or undo it
 ``GET /api/captures``                    the captures of the daemon's session, newest first
-``GET /api/captures/{id}``               the videos of a capture's cameras, its folder and what it was timed with
+``GET /api/captures/{id}``               the videos of a capture's cameras, its folder, what it was timed with and
+                                         when it was last exported
 ``POST /api/captures/{id}/skip-camera``  no video of a camera (``camera_id``) will come; ``skipped`` false: undo
 ``GET /api/timing-targets``              the beacons and wands that captures can be timed with
 ``PUT /api/timing-target``               choose the one (``id``) for the captures that start from now on
@@ -26,14 +27,14 @@
 ``GET /api/plans``                       the plans that can be chosen for a capture
 ``PUT /api/next-capture/plan``           choose the next capture's plan (``plan_id``, null for none)
 ``POST /api/wand/{capture_id}/retry``    analyse a capture's timing again (any client, no lease)
-``POST /api/folder/{capture_id}/write``   write a capture's folder now (any client, no lease)
+``POST /api/captures/{id}/export``       write a capture to ``capture.db`` in its folder (any client, no lease)
 ``POST /api/wand/{capture_id}/cancel``   stop the timing analysis of a capture
 
 Every ``/api`` request carries the access token, as ``Authorization: Bearer
 <token>`` or a ``token`` query parameter (browsers cannot set headers on a
 WebSocket). Commands also carry ``X-Client-Id``, a random id the client keeps;
-only the lease holder's id is accepted. Retrying a timing analysis or writing a capture folder is not such a
-command: it sends nothing to a camera, waits while a take is recording and does
+only the lease holder's id is accepted. Retrying a timing analysis or exporting a capture is not such a
+command: it sends nothing to a camera, does not run while a take is recording and does
 the same however often it is asked for, so any client may do it. Static files (the web UI) are served
 without a token: they contain nothing secret and must load before the page
 knows the token.
@@ -362,10 +363,10 @@ def create_app(
         controller_of(request).retry_wand(capture_id)
         return {"ok": True}
 
-    @api.post("/folder/{capture_id}/write")
+    @api.post("/captures/{capture_id}/export")
     @_guard
-    async def write_folder(capture_id: str, request: Request) -> dict[str, Any]:
-        controller_of(request).write_folder(capture_id)
+    async def export_capture(capture_id: str, request: Request) -> dict[str, Any]:
+        await controller_of(request).export_capture(capture_id)
         return {"ok": True}
 
     @commands.post("/offload/auto")

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import gc
 import shutil
 import sqlite3
 import time
@@ -192,12 +193,23 @@ def test_three_takes_over_two_starts_and_a_copy_of_the_directory(tmp_path, monke
         assert computer.take(client)["number"] == 3
     assert not computer.elsewhere.exists()
 
+    assert not list(directory.rglob("capture.db*"))
+
     copy = Path(shutil.copytree(directory, tmp_path / "usb" / "dojo"))
+    del client, computer.app, computer.drivers
+    gc.collect()  # the ended daemon's connection keeps Windows from renaming the directory
+    directory = directory.rename(tmp_path / "gone")  # as on another computer
     client, line = computer.start(copy)
     assert line == (f"continuing session {copy / 'session.db'} with 3 captures; videos go to {copy / 'videos'}")
     with client:
         shown = computer.take(client)
         assert (shown["number"], Path(shown["folder"])) == (4, copy / "videos" / "capture-004")
+        for capture in client.get("/api/captures", headers=H).json():
+            details = client.get(f"/api/captures/{capture['id']}", headers=H).json()
+            folder = copy / "videos" / f"capture-00{capture['number']}"
+            assert Path(details["folder"]) == folder and [v["state"] for v in details["videos"]] == ["video"] * 2
+            assert client.post(f"/api/captures/{capture['id']}/export", headers=H).status_code == 200
+            assert (folder / "capture.db").is_file()
     assert _rows(directory / "session.db", "SELECT MAX(capture_number) FROM captures") == [(3,)]
     assert len(list((directory / "videos").iterdir())) == 3
 

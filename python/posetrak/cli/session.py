@@ -473,7 +473,7 @@ def capture_show(obj: dict, capture_id: str) -> None:
     """Show details for one capture, including its video files.
 
     The capture is its number in the session, its id or a unique prefix of the id.
-    folder says whether the capture.db in its capture folder is up to date.
+    folder says when the capture was last exported into its capture folder.
     """
     from posetrak.db.folder_writer import folder_state
 
@@ -900,7 +900,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                     for p in doc.get("plans") or []:
                         copy_plan(p, registry)
             if merge is None:
-                capture_db.take_charge(conn, capture_id, folder)
+                capture_db.note_folder(conn, capture_id, folder)
             calibrated = conn.execute("SELECT extrinsic_calibration_id FROM captures WHERE id = ?",
                                       (capture_id,)).fetchone()[0]
             conn.commit()
@@ -960,49 +960,33 @@ def _print_merge(merge) -> None:
               help="The capture folder. Default: the one the capture's videos are in.")
 @click.pass_obj
 def capture_write_folder(obj: dict, capture: str, folder: Path | None) -> None:
-    """Write everything about a capture into its folder, to move it to another computer.
+    """Export a capture: write everything about it into its folder, to open it in another session.
 
     Writes FOLDER/capture.db with the capture's trials, persons, props,
     calibrations, timings, detections, edits and tracking runs, and brings
     FOLDER/capture.json and FOLDER/timing/ up to date. Runs that are still
     running are left out. Read it on the other computer with 'capture import'.
 
-    The application and the capture daemon do this by themselves when a
-    capture has changed; 'capture show' says whether the folder is up to
-    date. They do it only for a session file that recorded or imported the
-    capture, or in which this command or Write now was used: a copy of the
-    session file does not write to the folder by itself. A capture.db with work from another computer that is not in the
-    session yet is not replaced: import the folder first.
+    Nothing writes capture.db by itself: this command does, and Export
+    capture in the application and on the phone. 'capture show' says when it
+    was last done. A capture.db with work that is not in the session yet is
+    not replaced: import the folder first. To move a whole session, copy its
+    directory instead.
     """
-    from posetrak.db import capture_db, capture_json, folder_writer
+    from posetrak.db import folder_writer
 
     conn = _open_session_required(obj)
     registry = None
     try:
         capture_id = _resolve(conn, "captures", capture)
-        state = folder_writer.folder_state(conn, capture_id)
-        own = state.folder
-        folder = folder or own
+        folder = folder or folder_writer.find_folder(conn, capture_id)
         if folder is None:
             raise click.ClickException("The capture's videos are not in a capture folder; pass --folder.")
-        if folder_writer.is_recording(obj["session"]):
-            raise click.ClickException("A take is being recorded into this session; write the folder after it.")
         if obj.get("registry") and Path(obj["registry"]).is_file():
             registry = _open_registry(obj)
-        with folder_writer.only_writer(obj["session"]):
-            if own is None or folder.resolve() == own.resolve():
-                if not folder_writer.in_charge(conn, capture_id):
-                    click.echo("This session keeps the folder up to date from now on" + (
-                        f"; {state.keeper} no longer writes there." if state.keeper else "."), err=True)
-                    capture_db.take_charge(conn, capture_id, folder)
-                    conn.commit()
-                path = folder_writer.write_folder(conn, capture_id, folder, registry)
-            else:  # a copy somewhere else, which is not kept up to date
-                path = capture_db.write_capture_db(conn, capture_id, folder)
-                capture_json.copy_timing(conn, capture_id, folder)
-                capture_json.write(folder, capture_json.build(conn, capture_id, folder, registry))
+        path = folder_writer.write_folder(conn, capture_id, folder, registry)
     except (ValueError, OSError, sqlite3.Error) as exc:
-        raise click.ClickException(f"The capture folder was not written: {exc}") from exc
+        raise click.ClickException(f"The capture was not exported: {folder_writer.failure(exc)}") from exc
     finally:
         conn.close()
         if registry is not None:

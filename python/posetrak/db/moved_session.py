@@ -14,7 +14,6 @@ it (:func:`_confirmed`). Opening a session never reads whole videos; ``posetrak 
 
 Not changed:
 
-- ``capture_folder_writes.kept_by``: a moved or copied session file writes to no capture folder until a person asks.
 - ``capture_videos.source_path``: a record of where a file came from.
 - ``video_source_locations``: a record of files that were read completely. The first reader that needs the index of
   a moved video checks the file's hash and adds the new place

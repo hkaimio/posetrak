@@ -11,7 +11,7 @@ import { html, render, useCallback, useEffect, useReducer, useRef, useState } fr
 import {
   allCameras, armedCount, blockers, bookmarkOffset, bookmarkRows, captureList, capturePlan, captureState, chosenSetup, copyAlerts,
   doneTopics, findPlan, formatDuration, formatStorage, generalAlerts, initialState, isTaking, landing, leftOut, nextIsOpen, offloadSummary,
-  parseRoute, permissions, pressBody, reduce, tileView, topicLabel, uuid4,
+  parseRoute, permissions, pressBody, reduce, tileView, timingOf, topicLabel, uuid4,
 } from "./store.js";
 
 const LEASE_REFRESH_MS = 10_000;
@@ -390,8 +390,8 @@ function TargetPick({ state, perms, act }) {
     <p class="muted">${targets?.length === 0 ? "The computer knows no beacon or wand. Survey one there first." : "The choice is for captures started from now on. Earlier captures keep theirs."}</p>`;
 }
 
-function Timing({ state, id, target, onRetry }) {
-  const view = state.timing?.[id];
+function Timing({ state, capture, target, onRetry }) {
+  const view = timingOf(state, capture);
   if (!view) return null;
   return html`
     <h2>Timing</h2>
@@ -403,7 +403,7 @@ function Timing({ state, id, target, onRetry }) {
       ${target && html`<div>Timed with <b>${target.id}</b> <span class="muted">${targetFacts(target)}</span></div>`}
       ${view.cameras.map((c) => html`<div key=${c.camera}>${c.camera} <span class="muted">${c.state}</span></div>`)}
     </div>
-    ${view.can_retry && html`<button class="small" onClick=${() => onRetry(id)}>Retry</button>`}`;
+    ${view.can_retry && html`<button class="small" onClick=${() => onRetry(capture.id)}>Retry</button>`}`;
 }
 
 // The path of a folder on the computer: a tap selects all of it. Copying goes through the selection, as the
@@ -653,7 +653,7 @@ function CapturePage(props) {
     <h1>Capture ${capture.number} <span class="muted">${[captureTime(capture), capture.label, plan?.name].filter(Boolean).join(" · ")}</span></h1>
     <div class="now"><${StateWord} state=${captureState(state, capture)} /></div>
     <${Videos} state=${state} capture=${capture} cameras=${videos} perms=${perms} act=${act} />
-    <${Timing} state=${state} id=${id} target=${target} onRetry=${act.retryTiming} />
+    <${Timing} state=${state} capture=${capture} target=${target} onRetry=${act.retryTiming} />
     <${BookmarkList} state=${state} capture=${capture} list=${live ? state.bookmarks.list : marks} canEdit=${perms.mine} onNote=${onNote} />
     <h2>Name and comments</h2>
     <${CaptureInfo} info=${edit ?? capture} setInfo=${setEdit} canEdit=${perms.mine} />

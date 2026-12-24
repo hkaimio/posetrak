@@ -21,6 +21,8 @@ import pytest
 from click.testing import CliRunner
 
 from pipeline.capture import wand_ingestion
+from pipeline.capture.offload_manifest import find_incomplete
+from pipeline.capture.service import CaptureController
 from posetrak.cli.main import main
 from posetrak.db import capture_json
 from posetrak.sync.from_analysis import fingerprint
@@ -338,3 +340,20 @@ def test_the_timing_comes_along_once_a_missing_video_was_added_by_hand(tmp_path,
     result = _import(session_path, registry_path, folder)
     assert "selected as on the capture computer" in result.output, result.output
     assert len(_rows(session_path, "SELECT * FROM capture_sync_selections")) == 1
+
+
+def test_the_phone_shows_the_timing_and_the_videos_of_an_imported_capture(tmp_path, monkeypatch, cleanup) -> None:
+    rig, folder = _laptop(tmp_path, monkeypatch)
+    cleanup(rig)
+    session_path, registry_path = _workstation(tmp_path)
+    assert _import(session_path, registry_path, folder).exit_code == 0
+    with sqlite3.connect(session_path) as conn:  # a folder without the videos' paths on the cameras
+        conn.execute("UPDATE capture_videos SET source_path = NULL, verify_status = NULL")
+        session_id, = conn.execute("SELECT session_id FROM captures").fetchone()
+        assert find_incomplete(folder.parent, conn, session_id) == []
+        conn.row_factory = sqlite3.Row
+        ctl = CaptureController([], conn, session_id)
+        [capture] = ctl.captures()
+    assert (capture["timing"]["word"], capture["timing"]["count"]) == ("Ready", "3 of 3 cameras")
+    assert [c["state"] for c in capture["timing"]["cameras"]] == ["timed"] * 3
+    assert not capture["timing"]["can_retry"] and not capture["timing"]["attention"]

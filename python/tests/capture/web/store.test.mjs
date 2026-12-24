@@ -258,6 +258,14 @@ test("a capture's state: what needs a person first, and nothing is missing while
   assert.deepEqual(stateOf({}, row({ cameras: 0 })), { level: "quiet", word: "Not recorded here" });
 });
 
+test("the timing an imported capture came with is shown, also without a beacon chosen here", () => {
+  const come = timing("Ready").wand_analysis.captures.c.view;
+  const none = { wand_analysis: { target_configured: false, captures: {} } };
+  assert.deepEqual(stateOf(none, row({ timing: come })), { level: "ok", word: "All ready" });
+  assert.deepEqual(stateOf(none, row({ timing: { ...come, word: "Needs a look", attention: true } })), { level: "need", word: "Timing: Needs a look" });
+  assert.equal(stateOf(timing("Timing…", { active: true, percent: 40 }), row({ timing: come })).word, "Timing… 40 %");
+});
+
 test("a further file of a camera that has a video is missing too", () => {
   const incomplete = [{ capture_id: "c", number: 3, cameras: { a: { files: ["100GOPRO/GX020001.MP4"], partial: {} } } }];
   assert.equal(stateOf(copying({ busy: false, incomplete })).word, "Video of a missing");

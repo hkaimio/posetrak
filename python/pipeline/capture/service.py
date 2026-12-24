@@ -635,7 +635,8 @@ class CaptureController:
         Returns:
             For each its ``id``, ``number``, ``label``, ``notes``, ``plan_id``, ``started_utc`` (the first START
             sent to a camera, None for a capture this daemon's session did not record), ``cameras`` (how many it
-            was recorded with) and ``no_video`` (labels of those without a video that no person skipped).
+            was recorded with), ``no_video`` (labels of those without a video that no person skipped) and
+            ``timing``, the view of a timing made elsewhere, as an imported one; None without one.
         """
         found = {
             row[0]: {"id": row[0], "number": row[1], "label": row[2] or "", "notes": row[3] or "", "plan_id": row[4],
@@ -656,6 +657,8 @@ class CaptureController:
                 row["started_utc"] = started
             if lacking:
                 row["no_video"].append(name or labels.get(camera, camera))
+        for capture_id, row in found.items():
+            row["timing"] = self._wand and self._wand.stored_view(self._session, capture_id)
         return list(found.values())
 
     async def capture_details(self, capture_id: str) -> dict[str, Any]:

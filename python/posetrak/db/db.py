@@ -3475,12 +3475,14 @@ def _migrate_session_v59_to_v60(conn: sqlite3.Connection) -> None:
 
 
 def open_session(
-    path: Path, *, on_backup: Callable[[Path], None] | None = None
+    path: Path, *, on_backup: Callable[[Path], None] | None = None,
+    on_move: Callable[[str], None] | None = None,
 ) -> sqlite3.Connection:
     """Open an existing session database, upgrading one of an older schema version.
 
     Before an upgrade the file is copied beside itself and the copy's path is
-    logged as a warning.
+    logged as a warning. Videos that are missing but found in the directory of the
+    file, as after a move, get their new path (:mod:`posetrak.db.moved_session`).
 
     Parameters
     ----------
@@ -3489,6 +3491,9 @@ def open_session(
     on_backup:
         Called with the path of the copy, before the upgrade starts. Not called
         when nothing is upgraded.
+    on_move:
+        Called with one line for the user when missing videos were found. The line
+        is logged as a warning too.
 
     Returns
     -------
@@ -3849,6 +3854,9 @@ def open_session(
     if actual == 112:
         _migrate_session_v112_to_v113(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
+    from posetrak.db.moved_session import follow_move
+
+    follow_move(conn, path, on_move)
     return conn
 
 

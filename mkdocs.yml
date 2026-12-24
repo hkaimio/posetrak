@@ -53,6 +53,7 @@ nav:
       - Your first capture: user-guide/first-capture.md
       - Camera intrinsics: user-guide/camera-intrinsics.md
       - Moving cameras between computers: user-guide/moving-cameras.md
+      - Copying a session to another place: user-guide/copying-a-session.md
       - Extrinsics calibration: user-guide/extrinsics-calibration.md
       - Synchronizing videos: user-guide/synchronizing-videos.md
       - Segmenting multi-person scenes: user-guide/segmentation.md

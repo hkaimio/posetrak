@@ -158,8 +158,9 @@ class MainWindow(QMainWindow):
             return False
 
         backups: list[Path] = []
+        moves: list[str] = []
         try:
-            conn = open_session(path, on_backup=backups.append)
+            conn = open_session(path, on_backup=backups.append, on_move=moves.append)
         except Exception as exc:
             QMessageBox.critical(
                 self,
@@ -169,6 +170,7 @@ class MainWindow(QMainWindow):
             return False
 
         self._set_session(conn, path)
+        self._status_label.setText(" · ".join([self._status_label.text(), *moves]))
         show_upgrade_notice(self, backups)
         return True
 

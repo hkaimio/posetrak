@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
 """Which registry the application uses, and choosing one in it."""
+import gc
 import os
 import sqlite3
 import sys
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QObject, QSettings
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMessageBox
 
@@ -172,9 +173,11 @@ def test_the_application_starts_with_the_named_registry_and_says_so(user, monkey
     monkeypatch.setattr(sys, "argv", ["posetrak-ui", "--registry", str(named)])
     shown = []
     monkeypatch.setattr(MainWindow, "show", lambda self: shown.append(self))
+    gc.enable()
 
     assert ui_main.main() == 0
 
+    assert not gc.isenabled()  # else a worker thread could destroy a closed window
     [window] = shown
     text = window._registry_label.text()
     assert "named.db" in text and "set by --registry" in text
@@ -340,7 +343,7 @@ def test_a_failed_upgrade_names_the_copy_with_the_error(user, monkeypatch, how):
     assert "disk I/O error" in told
 
 
-class _Application:
+class _Application(QObject):
     def setApplicationName(self, name):
         pass
 

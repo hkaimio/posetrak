@@ -134,7 +134,9 @@ def cmd_ui(session_db):
     import sys
     from PySide6.QtWidgets import QApplication
     from app.pose.main import PoseExtractionWindow
+    from app.qt_garbage import collect_on_main_thread
     app = QApplication(sys.argv)
+    collect_on_main_thread(app)
     win = PoseExtractionWindow(session_db=session_db)
     win.show()
     sys.exit(app.exec())

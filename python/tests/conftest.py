@@ -83,3 +83,13 @@ def _own_computer_locks(monkeypatch):
 @pytest.fixture(autouse=True)
 def _own_verified_files(monkeypatch):
     monkeypatch.setenv("POSETRAK_VERIFIED_FILES", str(_STORES / f"{next(_numbers)}.db"))
+
+
+@pytest.fixture(autouse=True)
+def _collect_windows_on_the_main_thread():
+    """As in the application: no worker thread of a later test destroys the windows that a test left behind."""
+    yield
+    if QtCore.QCoreApplication.instance() is not None:
+        from app.qt_garbage import collect_if_due
+
+        collect_if_due()

@@ -281,6 +281,8 @@ when neither the trial nor the capture has a default of its own.
 
 ### Starting and sessions
 
+- Fixed: the application could end without a message while something was loading or running in the
+  background, because a window closed earlier was destroyed by a background thread.
 - The setup wizard is gone; `posetrak-setup [session.db]` starts the main application.
 - Creating a session database asks for the session's **location and notes**. Session >
   Session details shows them with the recorded date and the number of captures, and changes

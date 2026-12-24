@@ -258,6 +258,11 @@ def test_automatic_attempts_are_bounded_and_a_retry_by_hand_tries_again(rig):
         await job.wait()
         assert len(calls) == 2
         assert "failed 2 times: one camera failed" in job.records["capture"]["reason"]
+        # Another camera's missing video is not what is wrong.
+        job.records["capture"]["cameras"].append(
+            dict(camera_id="late", camera="late", video=False, reason="copying failed", code="no_video"))
+        view = _view(job)
+        assert (view["word"], view["advice"]) == ("Failed", "Press Retry to time the cameras again.")
         job.retry("capture")
         await job.wait()
         assert len(calls) == 4
@@ -1025,7 +1030,7 @@ def test_when_every_camera_fails_only_a_retry_tries_again(cameras):
         state.fail = {"v0", "v1", "v2"}
         job.enqueue("capture", state.requested)
         await job.wait()
-        assert len(state.calls) == 6 and _view(job)["word"] == "Not timed" and _view(job)["can_retry"]
+        assert len(state.calls) == 6 and _view(job)["word"] == "Failed" and _view(job)["can_retry"]
         job.enqueue("capture", state.requested)
         await job.wait()
         assert len(state.calls) == 6
@@ -1087,6 +1092,16 @@ def test_the_state_is_shown_in_these_words(record, paused, line):
     assert [c["reason"] for c in view["cameras"]] == [None] * 3 + ["copying failed"] * 2
     waits = record["state"] in ("queued", "running") or record.get("waiting")
     assert view["advice"] == (None if waits else "Copy the video of cam3, cam4 to the computer to time it too.")
+
+
+def test_a_missing_video_is_advised_only_when_nothing_else_is_wrong():
+    record = _record(state="not_analyzed", reason="0 of 5 cameras can be timed")
+    for camera in record["cameras"][:3]:
+        camera.update(reason="no lens calibration", code="no_lens")
+    assert hook.timing_view(record)["advice"].startswith("Choose a lens calibration for cam0, cam1, cam2 ")
+    for camera in record["cameras"][:3]:
+        camera.update(reason="its capture mode is not confirmed", code="retry")
+    assert hook.timing_view(record)["advice"].startswith("Press Retry.")
 
 
 def test_nothing_starts_while_a_take_is_recording_and_a_late_camera_is_taken_along(rig):

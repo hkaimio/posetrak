@@ -363,9 +363,10 @@ def timing_view(record, paused=False, waits_for=None, whole=None):
                          f"--sync-config {record.get('config_id')}")
     else:
         waiting = record.get("waiting") or copying
-        word, reason = "Waiting for videos" if waiting else "Not timed", record.get("reason")
+        word = "Waiting for videos" if waiting else "Failed" if record.get("code") == "failed" else "Not timed"
+        reason = record.get("reason")
         if not waiting:
-            todo = advice([record["code"]] if record.get("code") else left_out or ["retry"], names)
+            todo = advice([record["code"]] if record.get("code") else left_out or ["retry"], names, timed=False)
     if copying and not analysing:
         step, todo = f"{len(copying)} more video{'s are' if len(copying) > 1 else ' is'} being copied", None
     elif whole and not analysing:
@@ -1145,6 +1146,7 @@ class WandIngestion:
             self._record(
                 capture,
                 state="not_analyzed",
+                code="failed",
                 reason=(f"the analysis failed {record['attempts']} times: {record['last_error']}"
                         if record.get("last_error")
                         else f"the analysis was interrupted {record['attempts']} times"),

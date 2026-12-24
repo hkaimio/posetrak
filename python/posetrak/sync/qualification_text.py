@@ -204,7 +204,7 @@ def advice(reasons, camera_names, *, timed=True, quick=()):
         reasons: Reason codes of the qualification, and codes of :data:`_ADVICE`, plain or as ``CAMERA:code``.
         camera_names: Camera id to label.
         timed: Whether any camera has a timing. Without one, cameras that did not see the beacon are not the
-            exception, so the beacon is looked at first.
+            exception, so the beacon is looked at first, and a missing video is only named when nothing else is wrong.
         quick: Ids of the cameras of which only a few stretches were read.
 
     Returns:
@@ -218,6 +218,8 @@ def advice(reasons, camera_names, *, timed=True, quick=()):
         cameras = found.setdefault(code, [])
         if camera and camera not in cameras:
             cameras.append(camera)
+    if not timed and len(found) > 1:
+        found.pop("no_video", None)
     code = next((c for c in _ADVICE if c in found), None)
     if code is None:
         return None

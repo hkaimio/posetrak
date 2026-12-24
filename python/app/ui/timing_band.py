@@ -143,18 +143,13 @@ class TimingBand(QWidget):
 
     def words_at(self, time_s: float) -> str:
         """The state of every camera in the trial at a time, or just around it."""
-        from posetrak.analysis.fine_timing import NOT_READ
-
         trial = self._trial_at(time_s)
         name, start, end = trial or ("", max(0.0, time_s - _AROUND_S), time_s + _AROUND_S)
         timing = self._range(start, end)
         if timing is None:
             return ""
-        lines = [f"{name} · {start:.1f}–{end:.1f} s".removeprefix(" · ")]
-        for c in timing.cameras:
-            partly = c.state == NOT_READ and c.fine_s
-            lines.append(f"{c.camera}: " + (f"fine for {c.fine_s:.1f} of {end - start:.1f} s" if partly else c.words))
-        return "\n".join(lines)
+        return "\n".join([f"{name} · {start:.1f}–{end:.1f} s".removeprefix(" · "),
+                          *(f"{c.camera}: {timing.words_of(c)}" for c in timing.cameras)])
 
     def menu(self, time_s: float) -> QMenu:
         """The menu at a time: fine timing for the marked range, else for the trial there."""

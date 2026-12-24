@@ -68,12 +68,14 @@ STATE_WORDS = {
 }
 
 
-# How the time of a frame is known, by its stored support kind (posetrak.sync.values.SupportKind).
+# How the time of a frame is known, by its stored support kind (posetrak.sync.values.SupportKind). "quick" is not
+# stored: it is an "unqualified" frame of a camera of which only a few stretches were read, where that is normal.
 SUPPORT_WORDS = {
     "observed": "wand seen",
     "predicted": "estimated",
     "coarse": "wand code only",
     "unqualified": "estimated, long gap",
+    "quick": "quick",
 }
 
 

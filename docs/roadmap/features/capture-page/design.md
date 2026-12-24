@@ -346,7 +346,7 @@ calibration) are unchanged here; section 7 names the screens that replace them.
 | Camera name on an empty picture | Moved, **Built** | name and frame on every picture |
 | Slider under each picture | Moved / Advanced, **Built** | shown when there is no timing; with timing, replaced by the footage bar on the picture, and "One slider per camera" brings the sliders back |
 | Line under each picture: camera, frame / last frame | Moved, **Built** | camera and frame on the picture; last frame in the tooltip |
-| Same line: observed / predicted / unqualified | Moved, **Built** | per capture in the Timing step ("wand seen / estimated / estimated, long gap"), per frame in the tooltip |
+| Same line: observed / predicted / unqualified | Moved, **Built** | per capture in the Timing step ("wand seen / estimated / quick / estimated, long gap"), per frame in the tooltip |
 | Same line: "no frame", "loading", decode refusal, "not in the timing configuration", "no mask" | Moved, **Built** | text or badge on the picture |
 | Play button, play speed line, keys Space, arrows, Shift+arrows, Home, End | Kept | time line; speed line only while playing |
 | "Time:" slider and time readout | Kept | time line |

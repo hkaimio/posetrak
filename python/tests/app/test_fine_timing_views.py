@@ -328,6 +328,28 @@ def test_the_band_shows_each_camera_and_times_the_trial_under_the_pointer(beacon
     assert capture_view._config_box.currentData() == quick
 
 
+def test_a_quick_timing_is_normal_and_a_finely_timed_range_says_so(beacon, qapp):
+    from app.setup.solutions_dialog import SupportView
+    from posetrak.db.capture_status import capture_status
+
+    conn, _, quick = beacon
+    shares = capture_status(conn, "capture").timing.support
+    assert shares.unqualified == 0 and 0.3 < shares.quick < 0.9
+    fine.refine_range(conn, "capture", 40, 44)
+    view = SupportView(conn, {f"{c}-video": c for c in ("left", "middle", "right")}, brief=True)
+
+    def shown(start, end):
+        view.show_config(quick, lambda timing: (start, end))
+        table = view.camera_table
+        return [[table.item(r, c).text().split(" ")[0] if c > 1 else table.item(r, c).text() for c in range(7)]
+                for r in range(table.rowCount())]
+
+    assert shown(40.5, 43.5) == [[c, "fine", "100.00", "0.00", "0.00", "0.00", "0.00"] for c in ("left", "middle", "right")]
+    assert shown(60, 62) == [[c, "quick", "0.00", "0.00", "0.00", "0.00", "100.00"] for c in ("left", "middle", "right")]
+    assert shown(40, 48)[0][1] == "fine for 4.0 of 8.0 s"
+    assert view.timeline.column_counts(100)[:, 3].sum() == 0  # nothing is red
+
+
 def test_the_band_shows_a_range_partly_fine_and_a_camera_that_cannot_be(beacon, capture_view):
     conn, _, _ = beacon
     band = capture_view._timing_band

@@ -140,7 +140,7 @@ def test_details_show_the_shares_of_exactly_the_range(qapp, wand):
     assert table.item(2, 5).text() == f"{100 * counts[3] / sum(counts):.2f} % ({counts[3]})"
     assert counts[3]
     columns = dialog._support.timeline.column_counts(600)
-    assert tuple(columns[2].sum(axis=1)) == counts
+    assert tuple(columns[2].sum(axis=1)) == (*counts, 0)
 
 
 def _visible_text(dialog):

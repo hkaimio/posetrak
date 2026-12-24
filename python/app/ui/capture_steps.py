@@ -123,7 +123,7 @@ def _timing_step(timing: TimingStatus) -> Step:
     facts = "" if shares is None else " · ".join(
         f"{words} {_percent(share)}" for words, share in (
             (SUPPORT_WORDS["observed"], shares.observed), (SUPPORT_WORDS["predicted"], shares.predicted),
-            (SUPPORT_WORDS["unqualified"], shares.unqualified),
+            (SUPPORT_WORDS["quick"], shares.quick), (SUPPORT_WORDS["unqualified"], shares.unqualified),
             (f"{SUPPORT_WORDS['coarse']}, ±5–10 ms", shares.coarse)) if share > 0)
     mark = "✓" if every else "⚠"
     return Step("Timing", f"{mark} {timing.words or ('from wand' if every else count)}", facts,

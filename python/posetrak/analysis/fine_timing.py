@@ -90,6 +90,12 @@ class RangeTiming:
     cameras: tuple[CameraState, ...]
     frames_read: int = 0  # by this call
 
+    def words_of(self, camera):
+        """The state of one of its cameras as it is shown, with how much is fine when that is a part."""
+        if camera.state == NOT_READ and camera.fine_s:
+            return f"fine for {camera.fine_s:.1f} of {self.end_s - self.start_s:.1f} s"
+        return camera.words
+
     @property
     def words(self):
         """"Timing: fine · 4 of 5 cameras, Left quick (beacon hidden)", as shown for a trial or a run."""

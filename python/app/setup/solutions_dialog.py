@@ -9,6 +9,7 @@ own database connection.
 """
 
 import sqlite3
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -33,8 +34,10 @@ from posetrak.db.calibrations import replaces_another
 from posetrak.db.wand_candidates import apply_wand_candidate, list_wand_candidates
 from posetrak.sync.policy_frames import SUPPORT_ORDER, camera_timing, shared_range
 
-# By SUPPORT_ORDER: observed, predicted, coarse, unqualified.
-_SUPPORT_COLORS = (QColor(60, 160, 80), QColor(230, 170, 40), QColor(70, 120, 210), QColor(210, 50, 50))
+# What a frame is shown as: by SUPPORT_ORDER observed, predicted, coarse, unqualified; then quick.
+_SHOWN = (*SUPPORT_ORDER, "quick")
+_SUPPORT_COLORS = (QColor(60, 160, 80), QColor(230, 170, 40), QColor(70, 120, 210), QColor(210, 50, 50),
+                   QColor(175, 215, 185))
 _NO_FRAME_COLOR = QColor(128, 128, 128, 60)
 _LABEL_WIDTH = 120
 _ROW_HEIGHT = 22
@@ -162,7 +165,7 @@ class SupportTimeline(QWidget):
         painter.drawText(axis, Qt.AlignmentFlag.AlignRight, f"{self._range[1]:.2f} s")
         painter.drawText(axis, Qt.AlignmentFlag.AlignHCenter,
                          " · ".join(f"{colour} {SUPPORT_WORDS[kind]}" for colour, kind in zip(
-                             ("green", "amber", "blue", "red"), SUPPORT_ORDER)) + " · grey no time")
+                             ("green", "amber", "blue", "red", "light green"), _SHOWN)) + " · grey no time")
 
 
 def _count(n, what):
@@ -202,6 +205,7 @@ class SupportView(QWidget):
         self._conn = conn
         self._labels = labels
         self._timings = {}  # config id -> {video id: CameraTiming}, or the refusal text
+        self._shown = {}  # config id -> the same with kinds by _SHOWN
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         self.summary_label = _label()
@@ -223,7 +227,7 @@ class SupportView(QWidget):
         self.detail_label = _label()
         layout.addWidget(self.detail_label)
         self.camera_table = _table(
-            ["Camera", "Timing", *(SUPPORT_WORDS[k].capitalize() for k in SUPPORT_ORDER), "No time", "Clock"])
+            ["Camera", "Timing", *(SUPPORT_WORDS[k].capitalize() for k in _SHOWN), "No time", "Clock"])
         self.camera_table.setMinimumHeight(150)
         layout.addWidget(self.camera_table)
         self.timeline = SupportTimeline()
@@ -245,6 +249,42 @@ class SupportView(QWidget):
             self._timings[config_id] = value
         return self._timings[config_id]
 
+    def _as_shown(self, config_id, timing):
+        """*timing* with the finely timed frames as wand seen, and the rest of a quickly read camera as quick."""
+        if config_id not in self._shown:
+            from posetrak.analysis.fine_timing import fine_stretches
+
+            try:
+                record = wand_qualification(self._conn, config_id)
+            except _ERRORS:  # shown elsewhere; the times can be used all the same
+                record = None
+            fine = fine_stretches(self._conn, None, config_id)
+            shown = {}
+            for video, camera in timing.items():
+                key, label = self._conn.execute(
+                    "SELECT i.id, i.label FROM capture_videos v JOIN camera_instances i ON i.id = v.camera_instance_id "
+                    "WHERE v.id = ?", (video,)).fetchone()
+                kinds = camera.kinds.copy()
+                if record and key in record.quick:
+                    kinds[kinds == _SHOWN.index("unqualified")] = _SHOWN.index("quick")
+                for start, end in fine.get(label, ()):
+                    kinds[(camera.times_s >= start) & (camera.times_s <= end)] = _SHOWN.index("observed")
+                shown[video] = replace(camera, kinds=kinds)
+            self._shown[config_id] = shown
+        return self._shown[config_id]
+
+    def _range_words(self, config_id, span):
+        """Video id -> how it is timed in a range; empty for a timing that cannot be made fine in ranges."""
+        from posetrak.analysis.fine_timing import range_timing
+
+        try:
+            found = range_timing(self._conn, None, *span, config_id=config_id) if span else None
+        except (ValueError, OSError, ImportError):  # not such a timing, or its files or the decoder are not here
+            found = None
+        if found is None:
+            return {}
+        return {c.video_id: found.words_of(c) for c in found.cameras}
+
     def show_config(self, config_id, selection):
         """Show *config_id*, or nothing when it is None.
 
@@ -264,10 +304,11 @@ class SupportView(QWidget):
                 selected = selection(timing)
                 text += ("; shares of all frames" if selected is None
                          else "; shares of the frames timed in the range")
+                words = self._range_words(config_id, selected or shared)
                 for video, camera in sorted(
-                        timing.items(), key=lambda item: self._labels.get(item[0], item[0])):
+                        self._as_shown(config_id, timing).items(), key=lambda item: self._labels.get(item[0], item[0])):
                     label = self._labels.get(video, video)
-                    counts, untimed = camera.counts(selected)
+                    counts, untimed = camera.counts(selected, len(_SHOWN))
                     total = sum(counts) + (untimed or 0)
                     cells = [f"{100 * n / total:.2f} % ({n})" if total else "unknown"
                              for n in (*counts, untimed or 0)]
@@ -277,7 +318,8 @@ class SupportView(QWidget):
                         f"segment {m.pts_segment}: rate {(m.rate - 1) * 1e6:+.2f} ppm, "
                         f"offset {m.offset_s:.6f} s, {m.source_kind}"
                         for m in camera.models) or "unknown"
-                    rows.append((label, LEVEL_WORDS[camera.level], *cells, models))
+                    level = words.get(video) if camera.level == "fine" else None
+                    rows.append((label, level or LEVEL_WORDS[camera.level], *cells, models))
                     bars.append((label, camera))
                 self.summary_label.setText(range_words(timing, self._labels, selected))
                 if selected is not None:

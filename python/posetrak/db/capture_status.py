@@ -9,6 +9,7 @@ computed for every capture of a session on the UI thread.
 from __future__ import annotations
 
 import sqlite3
+from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
 
@@ -37,6 +38,7 @@ class SupportShares:
     predicted: float    # bridged within tested limits
     unqualified: float  # estimated beyond them
     coarse: float = 0.0  # timed by the wand's code alone, to a few milliseconds
+    quick: float = 0.0  # between the stretches read of a quickly timed camera
 
 
 @dataclass(frozen=True)
@@ -124,12 +126,18 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
         return TimingStatus(kind, config_id, fmt, cameras_timed=timed, cameras=cameras)
     if fmt != POLICY:
         return TimingStatus(TimingKind.UNREADABLE, config_id, fmt, cameras=cameras)
-    frames = dict(conn.execute(
-        "SELECT support, SUM(end_frame - first_frame) FROM sync_time_intervals "
-        "WHERE sync_config_id = ? GROUP BY support", (config_id,)).fetchall())
+    try:
+        record = wand_qualification(conn, config_id)
+    except ValueError:
+        record = None
+    frames = Counter()
+    for camera, support, count in conn.execute(
+            "SELECT v.camera_instance_id, i.support, SUM(i.end_frame - i.first_frame) FROM sync_time_intervals i "
+            "JOIN capture_videos v ON v.id = i.shot_video_id WHERE i.sync_config_id = ? GROUP BY 1, 2", (config_id,)):
+        frames["quick" if support == "unqualified" and record and camera in record.quick else support] += count
     total = sum(frames.values())
     support = SupportShares(*(
-        frames.get(name, 0) / total for name in ("observed", "predicted", "unqualified", "coarse")
+        frames[name] / total for name in ("observed", "predicted", "unqualified", "coarse", "quick")
     )) if total else None
     timed = conn.execute(
         "SELECT COUNT(*) FROM sync_map_videos WHERE sync_config_id = ?",
@@ -137,10 +145,6 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
     selected = conn.execute(
         "SELECT 1 FROM capture_sync_selections WHERE capture_id = ? AND sync_config_id = ?",
         (capture_id, config_id)).fetchone() is not None
-    try:
-        record = wand_qualification(conn, config_id)
-    except ValueError:
-        record = None
     words = "" if record is None else timing_words(record.status, record.camera_levels, bool(record.quick), cameras)
     return TimingStatus(TimingKind.WAND, config_id, fmt, support, selected, timed, cameras, words)
 

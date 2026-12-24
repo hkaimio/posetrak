@@ -30,7 +30,8 @@ hardware sync signal. The same video also gives camera positions (see
 - **How a frame's time is known,** as the screens show it: *wand seen* (the wand's LEDs were decoded
   nearby in time), *estimated* (the clock is carried across a gap within tested limits), *wand code
   only* (the camera's clock comes from the wand's code alone, to about ±5–10 ms), *estimated, long
-  gap* (outside every tested limit; shown, never hidden). A new trial only says whether its range can
+  gap* (outside every tested limit; shown, never hidden), *quick* (between the short stretches that a
+  quick timing reads, which is normal). A new trial only says whether its range can
   be used and which cameras have no timing in it; these shares are behind **Details**.
 - **Timing level per camera:** *fine* (the wand's LED phases give the clock, within 1 ms where
   observed), *wand code only* (about ±5 ms near the code readings,

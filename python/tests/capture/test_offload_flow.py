@@ -761,6 +761,34 @@ def test_a_late_video_that_may_be_of_something_else_is_not_added(make, quick_lin
     run(go())
 
 
+def test_start_ends_a_copy_of_missing_videos(make, quick_link) -> None:
+    rig = make()
+
+    async def go():
+        await _take_and_switch_off(rig)
+        first = rig.ctl.capture_id
+        await rig.ctl._offloader.give_up_away()
+        rig.drivers[0].switch(True)
+        for i, d in enumerate(rig.drivers):
+            d.recorded = {f"100GOPRO/GX01001{i}.MP4": b"second"}
+        assert (await rig.ctl.arm()).ready
+        rig.drivers[0].download_delay_s = 30
+        await rig.ctl.resume_offload(first)
+        await _until(lambda: rig.ctl.snapshot()["offload"]["cameras"]["cam0"]["state"] == "copying")
+        await rig.ctl.start_capture()
+        assert not rig.ctl._offloader._running
+        rig.drivers[0].download_delay_s = 0
+        await rig.ctl.stop_capture()
+        await rig.ctl._offloader.wait()
+        assert [(c["number"], list(c["cameras"])) for c in rig.ctl.snapshot()["offload"]["incomplete"]] == [(1, ["cam0"])]
+        await rig.ctl.resume_offload(first)
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    takes = _by_take(rig)
+    assert "GX010000.MP4" in takes[1] and len(takes[2]) == len(rig.drivers)
+
+
 def test_the_chapters_of_one_recording_are_copied_late_together(make, quick_link) -> None:
     rig = make()
     rig.drivers[0].recorded = {"100GOPRO/GX010007.MP4": b"one", "100GOPRO/GX020007.MP4": b"two"}

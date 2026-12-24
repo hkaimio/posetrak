@@ -415,6 +415,17 @@ class SessionIndexProvider:
     def load(self, video_id, path, cancelled):
         try:
             found = verified_index(self.session, video_id, evidence=True, cancelled=cancelled)
+            if (found.status == IndexStatus.STALE and not self.session.in_transaction
+                    and verified_index(self.session, video_id).status == IndexStatus.STALE):
+                # A copied or moved file has another place or identity; its hash tells whether the index is still
+                # its own, which is much faster than decoding it again.
+                try:
+                    if reuse_index(self.session, video_id, cancelled=cancelled):
+                        found = verified_index(self.session, video_id, evidence=True, cancelled=cancelled)
+                except InterruptedError:
+                    raise
+                except _NOT_STORABLE:
+                    pass  # the first reason says why the file is decoded
         except (ValueError, sqlite3.Error) as error:
             return None, str(error)
         if found.status != IndexStatus.VERIFIED:

@@ -36,6 +36,10 @@ or registry.
   `--sync-registry`) in the same way. A dry run upgrades nothing, and does not compare the
   rows against an older destination.
 
+**A session directory can be moved or copied as a whole.** Opening the session finds the videos in its new
+place; see [Copying a session](user-guide/copying-a-session.md). `video relocate` is needed only for videos outside
+the directory, and `video relocate --by-hash` for those that opening could not confirm.
+
 ## Tracking
 
 ### Marked props

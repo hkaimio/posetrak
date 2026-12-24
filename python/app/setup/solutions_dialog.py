@@ -261,7 +261,7 @@ class SupportView(QWidget):
             for video, camera in timing.items():
                 key, label = self._conn.execute(
                     "SELECT i.id, i.label FROM capture_videos v JOIN camera_instances i ON i.id = v.camera_instance_id "
-                    "WHERE v.id = ?", (video,)).fetchone()
+                    "WHERE v.id = ?", (video,)).fetchone() or (None, None)
                 kinds = camera.kinds.copy()
                 if record and key in record.quick:
                     kinds[kinds == _SHOWN.index("unqualified")] = _SHOWN.index("quick")

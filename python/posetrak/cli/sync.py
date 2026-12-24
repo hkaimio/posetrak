@@ -362,6 +362,7 @@ def summary(ctx, database, config_id, capture_id, state_root):
             from posetrak.analysis.fine_timing import fine_stretches
             from posetrak.db.db import resolve_id_prefix
             from posetrak.db.wand_analysis import stored_timings
+            from posetrak.sync.qualification_text import advice
 
             capture_id = resolve_id_prefix(conn, "captures", capture_id)
             stored = stored_timings(conn, capture_id)
@@ -391,6 +392,9 @@ def summary(ctx, database, config_id, capture_id, state_root):
                     click.echo(f"    fine from {a:.1f} to {b:.1f} s")
             if analysed_here or not stored:
                 view = timing_view(state)
+                if view["advice"] == advice(["retry"], {}):  # it says to run this command
+                    view["advice"] = ("Time it here: posetrak --session DB sync analyze --capture "
+                                      f"{state.get('number') or capture_id}")
                 click.echo(f"Ingestion analysis: {view_line(view)}")
                 if view["advice"]:
                     click.echo(f"  What to do: {view['advice']}")

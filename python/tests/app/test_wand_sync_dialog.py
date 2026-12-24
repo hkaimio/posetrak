@@ -196,13 +196,30 @@ def test_stored_candidate_is_reported_with_shares_and_not_selected(
     (config,) = _configs(conn)
     text = dialog.status.text()
     assert f"Stored timing configuration {config.config_id}." in text
-    assert "The analysis does not select it" in text and "Details…" in text
+    assert "The analysis does not select it" in text and "Use this timing…" in text
     assert "Earlier analysis old1 not compared: old format" in text
     assert selected_wand_config_id(conn, "capture") is None
     assert not dialog.support.isHidden()
     table = dialog.support.camera_table
     assert [table.item(r, 0).text() for r in range(table.rowCount())] == list(_LABELS.values())
     assert all("%" in table.item(r, c).text() for r in range(3) for c in (2, 3, 4, 5))
+
+    # The button leads to the stored timings with this one highlighted; selecting there is seen here.
+    opened = []
+
+    def choose(solutions):
+        opened.append(solutions.current_config().config_id)
+        wand_demonstrator.select(conn, "capture", config.config_id, bundle,
+                                 accept_unknown_uncertainty=True, accept_excluded_intervals=True)
+
+    monkeypatch.setattr("app.setup.wand_sync_dialog.SolutionsDialog.exec", lambda self: None)
+    assert not dialog.select_button.isHidden()
+    dialog.select_button.click()
+    assert not dialog.select_button.isHidden()  # closed without selecting
+    monkeypatch.setattr("app.setup.wand_sync_dialog.SolutionsDialog.exec", choose)
+    dialog.select_button.click()
+    assert opened == [config.config_id] and dialog.select_button.isHidden()
+    assert "uses this timing now" in dialog.status.text()
 
 
 def test_skipped_earlier_analysis_is_shown_while_running(wand):

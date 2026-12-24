@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.setup.job_runner import BackgroundJob, confirm_stop_and_close
-from app.setup.solutions_dialog import SupportView, _button, _label, _table, camera_names
+from app.setup.solutions_dialog import SolutionsDialog, SupportView, _button, _label, _table, camera_names
 from app.setup.video_hash import HashStatus, VideoHashRow, hash_text, video_hasher
 from posetrak.analysis import wand_demonstrator
 from posetrak.analysis.wand_demonstrator import check_windows
@@ -184,6 +184,9 @@ class CreateWandSyncDialog(QDialog):
         layout.addWidget(self.elapsed_label)
         self.status = _label()
         layout.addWidget(self.status)
+        self.select_button = _button("Use this timing…", self._select_result)
+        self.select_button.hide()
+        layout.addWidget(self.select_button)
         self.support = SupportView(conn, camera_labels)
         self.support.hide()
         layout.addWidget(self.support)
@@ -438,6 +441,7 @@ class CreateWandSyncDialog(QDialog):
         for r in range(len(self._videos)):
             self.video_table.item(r, _PROGRESS).setText("")
         self.support.hide()
+        self.select_button.hide()
         self._cancelled = False
         self._first_pass, self._reused_analysis, self._decoding = {}, False, set()
         self._job = _AnalysisJob(
@@ -533,12 +537,23 @@ class CreateWandSyncDialog(QDialog):
         else:
             lines.append(
                 "The analysis does not select it. The capture's selection is "
-                f"{selected or 'none'}. To use {key[:8]}, open “Details…” in the Timing "
-                "step of the capture page, highlight it and press Select.")
+                f"{selected or 'none'}. To use this one, press “Use this timing…”, read its "
+                "notes and press Select there.")
+        self._stored_config = key
+        self.select_button.setVisible(selected != key)
         self.status.setText("\n".join(lines))
         self.support.show_config(key, lambda _timing: None)
         self.support.show()
         self._finish_close()
+
+    def _select_result(self):
+        """Open the stored timings at the one just made; selecting asks there for what it leaves open."""
+        dialog = SolutionsDialog(self._conn, self._session_path, self._capture_id, self._labels, parent=self)
+        dialog._reload_configs(highlight=self._stored_config)
+        dialog.exec()
+        if selected_wand_config_id(self._conn, self._capture_id) == self._stored_config:
+            self.select_button.hide()
+            self.status.setText("The capture uses this timing now. Close this window to go on.")
 
     def _on_failed(self, message):
         output = self._job.output

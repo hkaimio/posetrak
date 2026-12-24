@@ -265,7 +265,7 @@ def test_detection_job_from_segmentation_finalises_without_manual_stitching(qapp
         def __init__(self, **kwargs):
             pipelines.append(kwargs)
 
-        def run(self, on_progress=None, on_camera_done=None):
+        def run(self, on_progress=None, on_camera_done=None, on_prepare=None):
             return PipelineResult(detection_run_id="run-1")
 
     class FakeEstimator:

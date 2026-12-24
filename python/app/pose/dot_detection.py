@@ -121,7 +121,7 @@ class DotRunJob(BackgroundJob):
     camera_frames = Signal(str, int, int)       # camera label, frames done, frames in the range
     preparing = Signal(str, str)                # camera label, what it is doing before its frames
     attached = Signal(str)                      # the line after the run; the reasons of refusals follow a newline
-    stopped = Signal(str)                       # run id of the run that was cancelled
+    stopped = Signal(str)                       # run id of the run that was cancelled, "" if it had none yet
 
     def __init__(self, session_path: str, capture_id: str, sync_id: str, start: float, end: float,
                  cameras: list[str], options: dict, trial_id: str | None = None,
@@ -158,6 +158,11 @@ class DotRunJob(BackgroundJob):
             if result.status != "complete":
                 raise RuntimeError(f"Detection run {result.detection_run_id} ended with status '{result.status}'.")
             self.attached.emit(self._attach(session, result.detection_run_id, cameras))
+        except InterruptedError:
+            if not self._stop.is_set():
+                raise
+            self.stopped.emit("")
+            return
         finally:
             session.close()         # before `finished`, which has the main thread read the session
         self.finished.emit(result.detection_run_id)

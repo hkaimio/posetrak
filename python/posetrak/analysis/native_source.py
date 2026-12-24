@@ -9,18 +9,20 @@ from fractions import Fraction
 import logging
 from pathlib import Path
 from queue import Empty, SimpleQueue
+import threading
+import time
 from typing import Protocol
 
 import av
 
-from .native_video import FrameIdentity, SeekMissed, VideoFrames
+from .native_video import FrameIdentity, SeekMissed, VideoFrames, file_view
 from .decoder_configuration import (
     DecoderConfiguration,
     require_decoder_configuration,
 )
 from posetrak.db.video_hashes import FileChanged, verified_sha256
 from posetrak.sync.identity import frame_ledger_id
-from posetrak.sync.values import FrameLedger, NativeFrame
+from posetrak.sync.values import NATIVE_VIEWS, FrameLedger, NativeFrame
 
 _log = logging.getLogger(__name__)
 
@@ -30,6 +32,7 @@ DECODER = "posetrak.pyav-presentation-order.v1"
 # frame keeps it from landing on a key frame past it.
 _SEEK_LEAD = 16
 PRODUCER = f"{DECODER}/pyav-{av.__version__}"
+_TIME_LEFT_AFTER_S = 3  # decoding this long gives a steady speed
 
 
 class NativeSourceError(ValueError):
@@ -116,13 +119,18 @@ def expected_frames(path):
 def percent_reporter(say, step=1):
     """A ``progress(done, expected)`` callback that calls ``say(text)`` each time the
     whole percent of *expected* (a multiple of *step*) changes; with no expected
-    count it reports the frames done every 1000 frames."""
-    last = [-1]
+    count it reports the frames done every 1000 frames. The time left is added
+    after :data:`_TIME_LEFT_AFTER_S`."""
+    last, started = [-1], time.monotonic()
 
     def progress(done, expected):
         if expected > 0:
             mark = min(100, 100 * done // expected) // step * step
             text = f"checking video: {mark} % ({done} of {expected} frames)"
+            elapsed = time.monotonic() - started
+            if elapsed >= _TIME_LEFT_AFTER_S and done:
+                left = round(elapsed * max(0, expected - done) / done)
+                text += f", about {left // 60}:{left % 60:02d} left"
         else:
             mark, text = done // 1000, f"checking video: {done} frames"
         if mark != last[0]:
@@ -149,6 +157,46 @@ def ledger_of(source_sha256, identities, transform_id="native-v1"):
     return replace(ledger, id=frame_ledger_id(ledger.to_dict()))
 
 
+def packet_index(path, video_id, ledger, *, cancelled=lambda: False):
+    """The index of a file from its packets, without decoding, if it is *ledger*'s frame list.
+
+    A packet does not prove that a frame comes out of the decoder. So the list is accepted only where the timing
+    configuration already numbers the same file's frames in exactly this way; a run on that timing can use no other
+    list.
+
+    Args:
+        path: The video file.
+        video_id: ``capture_videos.id``.
+        ledger: The ``FrameLedger`` of the timing configuration.
+        cancelled: Whether to stop.
+
+    Returns:
+        ``(index, key frame ordinals)``.
+
+    Raises:
+        ValueError: If the packets do not list every frame, or the file or its list is not the ledger's.
+        InterruptedError: If *cancelled* returns True.
+    """
+    from .quick_wand import list_frames
+
+    sha256 = source_hash(path, cancelled, ledger.source_sha256)
+    if sha256 != ledger.source_sha256:
+        raise NativeSourceError("the file is not the one that was timed", "source_mismatch")
+    try:
+        identities, keys = list_frames(path, video_id)
+    except av.FFmpegError as error:
+        raise NativeSourceError(f"its packets cannot be read: {error}", "unreadable") from error
+    view = file_view(path)
+    transform_id = NATIVE_VIEWS[view.rotation]
+    listed = ledger_of(sha256, identities, transform_id)
+    if (listed.frames, listed.stream_index, transform_id) != (
+            ledger.frames, ledger.stream_index, ledger.transform_id):
+        raise NativeSourceError("its packets give another frame list than its timing", "frame_mismatch")
+    if source_hash(path, cancelled, sha256) != sha256:
+        raise NativeSourceError("Source changed while its frames were listed", "source_mismatch")
+    return NativeIndex(video_id, listed, NativeView(view.width, view.height, transform_id), identities), keys
+
+
 class NativeSource:
     """Borrow frame images only until iterator advance; never guess post-seek indices.
 
@@ -162,8 +210,12 @@ class NativeSource:
 
     def __init__(self, path, video_id, *, cancelled=lambda: False,
                  decoder_config: DecoderConfiguration | None = None,
-                 index_provider: IndexProvider | None = None):
-        self.index_provider = index_provider
+                 index_provider: IndexProvider | None = None,
+                 timing_ledger: FrameLedger | None = None):
+        """*timing_ledger* is the frame list a timing configuration has of the file; with it, a scan that finds no
+        stored index tries :func:`packet_index` before it decodes the file."""
+        self.index_provider, self.timing_ledger = index_provider, timing_ledger
+        self.key_frames = None  # ordinals, once a scan has listed the frames from the packets
         self.decoder_config = require_decoder_configuration(
             DecoderConfiguration.for_machine() if decoder_config is None else decoder_config)
         self.path, self.video_id, self.cancelled = Path(path), video_id, cancelled
@@ -171,7 +223,8 @@ class NativeSource:
     def scan(self, *, report=lambda text: None):
         """The complete frame index of the file.
 
-        An index provider's verified index is returned without decoding. Otherwise
+        An index provider's verified index is returned without decoding, and so is
+        the list of :func:`packet_index`, which is not stored. Otherwise
         the file is decoded completely between two checks of its hash
         (:func:`source_hash`), and the provider is offered the result. With a
         provider, *report* receives short texts saying which of these happens,
@@ -189,7 +242,7 @@ class NativeSource:
         report(text)
 
     def _stored_index(self, report):
-        """The provider's verified index, or None and the recording a decode feeds."""
+        """An index that needs no decode, or None and the recording a decode feeds."""
         if self.index_provider is None:
             return None, None
         self._say(report, "checking for a stored frame list")
@@ -197,6 +250,17 @@ class NativeSource:
         if index is not None:
             self._say(report, "using stored frame list")
             return index, None
+        if self.timing_ledger is not None:
+            self._say(report, "reading the frame list")
+            try:
+                index, self.key_frames = packet_index(self.path, self.video_id, self.timing_ledger,
+                                                      cancelled=self.cancelled)
+                self._say(report, "frame list read")
+                return index, None
+            except InterruptedError:
+                raise
+            except (ValueError, OSError) as error:
+                _log.info("%s: decoding the whole file: %s", self.path.name, error)
         self._say(report, f"stored frame list not used: {why}; checking video" if why
                   else "checking video")
         return None, self.index_provider.record(self.video_id, self.path)
@@ -317,11 +381,14 @@ def scan_all(sources, *, report=lambda source, text: None):
     side by side and sharing the decoder threads of the first one's configuration.
 
     Providers and *report* are used on the calling thread only; the percent of
-    frames done is passed to *report* from there too.
+    frames done is passed to *report* from there too. With several files each text
+    begins with which of them it is about. If one file fails or the calling thread
+    is interrupted, the other decodes stop.
     """
     results, missing = [None] * len(sources), []
     for i, source in enumerate(sources):
-        say = lambda text, s=source: report(s, text)
+        place = f"video {i + 1} of {len(sources)}: " if len(sources) > 1 else ""
+        say = lambda text, s=source, place=place: report(s, place + text)
         results[i], recording = source._stored_index(say)
         if results[i] is None:
             missing.append((i, source, recording, say))
@@ -332,6 +399,9 @@ def scan_all(sources, *, report=lambda source, text: None):
     threads = max(1, min(12, budget // side_by_side))
     config = DecoderConfiguration("AUTO", threads, 1, budget) if side_by_side > 1 else None
     percents = SimpleQueue()  # (index, text) from the decoding threads
+    stop = threading.Event()
+    for _, source, _, _ in missing:
+        source.cancelled = lambda asked=source.cancelled: stop.is_set() or asked()
     with ThreadPoolExecutor(max_workers=side_by_side) as pool:
         jobs = {
             pool.submit(source._decode_index, recording, config,
@@ -339,12 +409,20 @@ def scan_all(sources, *, report=lambda source, text: None):
             (i, source, recording, say)
             for i, source, recording, say in missing}
         pending = set(jobs)
-        while pending:
-            done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
-            _drain(percents, missing)
-            for job in done:
-                i, source, recording, say = jobs[job]
-                results[i] = source._publish(job.result(), recording, say)
+        try:
+            while pending:
+                done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                _drain(percents, missing)
+                for job in done:
+                    i, source, recording, say = jobs[job]
+                    try:
+                        decoded = job.result()
+                    except NativeSourceError as error:
+                        raise NativeSourceError(f"{source.path.name}: {error}", error.code) from error
+                    results[i] = source._publish(decoded, recording, say)
+        except BaseException:
+            stop.set()
+            raise
     return results
 
 

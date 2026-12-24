@@ -4,6 +4,7 @@
 import sqlite3
 import pytest
 
+from posetrak.analysis.native_source import NativeSourceError
 from posetrak.analysis.decoder_configuration import DecoderConfiguration
 from posetrak.calibration.fiducial_markers import ArucoDetector
 from posetrak.db.detection_producers import prepare_recording_marker_job
@@ -180,24 +181,32 @@ def test_public_marker_pipeline_refuses_unsupported_bridge_before_native_scan(tm
         assert conn.execute('SELECT count(*) FROM detection_runs').fetchone()[0]==0
 
 
-def test_second_marker_run_uses_the_stored_frame_lists_and_detects_the_same(tmp_path):
+def test_marker_runs_with_a_listed_decoded_or_stored_frame_list_detect_the_same(tmp_path, monkeypatch):
+    def refused(*args, **kwargs):
+        raise NativeSourceError('no list', 'frame_mismatch')
+
     f=seed_recording_session(tmp_path)
     with sqlite3.connect(f.path) as conn:
         conn.row_factory=sqlite3.Row
-        said=[]
+        said=set()
         def detect():
-            said.clear()
+            texts=[]
             public=MarkerDetectionPipeline(conn,'capture',f.config_id,0,2.39,marker_ids=['10','11','12'],
                 dictionary='DICT_4X4_1000',capture_object_id=f.object_id,marker_body_definition_id='body')
-            run_id=public.run(on_prepare=lambda camera,text:said.append(text)).detection_run_id
+            run_id=public.run(on_prepare=lambda camera,text:texts.append(text)).detection_run_id
+            said.clear()
+            said.update(text.rpartition(': ')[2] for text in texts)
             return [tuple(r) for r in conn.execute('SELECT shot_video_id,video_frame,keypoints '
                 'FROM detection_keypoints WHERE detection_run_id=? ORDER BY 1,2',(run_id,))]
         first=detect()
-        assert 'checking video' in said
-        assert 'using stored frame list' not in said
-        assert detect()==first!=[]
+        assert 'frame list read' in said and 'checking video' not in said
+        with monkeypatch.context() as patch:
+            patch.setattr('posetrak.analysis.native_source.packet_index',refused)
+            assert detect()==first!=[]
+            assert 'checking video' in said and 'using stored frame list' not in said
+        assert detect()==first
         assert 'using stored frame list' in said
-        assert 'checking video' not in said
+        assert not {'checking video','frame list read'} & said
 
 
 def test_dots_are_refused_for_a_camera_with_several_files(tmp_path):

@@ -180,6 +180,11 @@ when neither the trial nor the capture has a default of its own.
 
 ## Video files and detection
 
+- The first detection run on a wand-timed capture no longer decodes every video from beginning to end before its first
+  frame: it takes the frame list from the file without decoding when that is the list the timing was made with. A
+  video for which it is not is decoded as before, now several at a time for pose detection too. The window and
+  `detect run` say which video is checked, how far it is and about how long is left.
+- The Run Detection window has a **Stop** button while a run works.
 - SOMA-77 runs at half precision (FP16) on the GPU: pose detection is about a third faster, and its keypoints
   differ from full precision by a median of 0.05 px. The first run makes the FP16 model from the downloaded weights
   (about half a minute, 7 GB of memory, 1.7 GB on disk in the model folder). `detect run --pose-precision fp32`

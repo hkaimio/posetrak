@@ -98,7 +98,15 @@ class CheckVideo:
                                         shared[cam.shot_video_id])
             self._ordinal_source = ordinals
             self._timing = native.timing
-            self._keyframes = stored_keyframes(session, cam.shot_video_id, len(native.ledgers[cam.shot_video_id].frames))
+            self._keyframes = stored_keyframes(session, cam.shot_video_id, len(ledger.frames))
+            if self._keyframes is None:
+                from posetrak.analysis.native_source import packet_index
+
+                # A run without a stored frame list takes the key frames from the packets.
+                try:
+                    self._keyframes = packet_index(cam.file_path, cam.shot_video_id, ledger)[1]
+                except (ValueError, OSError):
+                    pass  # the run decodes the file for its list; until then the samples are evenly spaced
 
     @property
     def _ordinals(self) -> range:

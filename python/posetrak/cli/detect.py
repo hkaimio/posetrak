@@ -362,8 +362,11 @@ def cmd_run(
     def on_camera_done(n_done: int, n_total: int) -> None:
         click.echo(f"\nCamera {n_done}/{n_total} done", err=True)
 
-    def on_prepare(cam_label: str, text: str) -> None:
-        click.echo(f"  {cam_label}  {text}", err=True)
+    # A run on a time map names a camera by its id, another by its label.
+    labels = dict(session.execute("SELECT id, label FROM camera_instances").fetchall())
+
+    def on_prepare(camera: str, text: str) -> None:
+        click.echo(f"  {labels.get(camera) or camera}  {text}", err=True)
 
     fine = None
     if dot_cameras:

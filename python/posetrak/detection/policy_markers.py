@@ -184,9 +184,11 @@ def run_native_markers(
     # A completed scan and exact policy comparison precede any canonical row.
     # Every camera gets a producer record, also one this run does not decode: a sequence
     # needs the record of each camera of its timing configuration.
+    ledgers = {video.video_id: video.ledger for video in job.policy.configuration.videos}
     readers = [NativeSource(video.path, video.video_id, cancelled=cancelled,
                             decoder_config=decoder_config,
-                            index_provider=SessionIndexProvider(connection))
+                            index_provider=SessionIndexProvider(connection),
+                            timing_ledger=ledgers[video.video_id])
                for video in job.sources]
     cameras = {video.video_id: video.camera_id for video in job.sources}
     indexes = scan_all(readers, report=lambda source, text:
@@ -221,6 +223,10 @@ def run_native_markers(
         seg_quality_run_id=settings.dot_config.mask_seg_run if settings.dot_cameras else None,
         seg_revision=settings.dot_config.mask_revision if settings.dot_cameras else None,
     )
+    if prepare and settings.dot_cameras and settings.dot_config.uses_background():
+        for video, _, _ in sources:
+            if video.camera_id in settings.dot_cameras:
+                prepare(video.camera_id, "preparing backgrounds")
     processed = []
     count = 0
     status = "complete"
@@ -265,7 +271,7 @@ def run_native_markers(
 
             samples = None
             if not recording and video.camera_id in settings.dot_cameras and settings.dot_config.uses_background():
-                keyframes = stored_keyframes(connection, video.video_id, len(index.identities))
+                keyframes = source.key_frames or stored_keyframes(connection, video.video_id, len(index.identities))
                 samples = native_samples(source, index, background_sample_frames(
                     ordinals, keyframes, settings.dot_config.bg_sample_count), own_opencv_pool=own_opencv_pool)
 

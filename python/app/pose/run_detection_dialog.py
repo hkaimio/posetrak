@@ -385,7 +385,7 @@ class RunDetectionDialog(QDialog):
         self._run_btn.clicked.connect(self._on_run)
         btn_row.addWidget(self._run_btn)
         self._close_btn = QPushButton("Cancel")
-        self._close_btn.clicked.connect(self.reject)
+        self._close_btn.clicked.connect(self._on_close_button)
         btn_row.addWidget(self._close_btn)
         layout.addLayout(btn_row)
 
@@ -448,10 +448,22 @@ class RunDetectionDialog(QDialog):
             self._run_btn.setEnabled(False)
 
     def reject(self) -> None:
-        # Leaving the dialog can destroy the job's thread, and a policy run is long enough for Esc to hit one.
-        if self._policy_config is not None and self._job is not None and self._job.isRunning():
+        # Leaving the dialog can destroy the job's thread; the Stop button ends the run first.
+        if self._job is not None and self._job.isRunning():
             return
         super().reject()
+
+    def _on_close_button(self) -> None:
+        if self._close_btn.text() != "Stop":
+            self.reject()
+            return
+        self._job.cancel()
+        self._close_btn.setEnabled(False)
+        self._cam_label.setText("Stopping…")
+
+    def _on_stopped(self) -> None:
+        self._controls_enabled(True)
+        self._cam_label.setText("Stopped")
 
     @staticmethod
     def _make_row_widget(layout: QHBoxLayout):
@@ -493,6 +505,7 @@ class RunDetectionDialog(QDialog):
             self._conf_spin.setEnabled(False)
 
     def _controls_enabled(self, enabled: bool) -> None:
+        self._close_btn.setText("Cancel")
         for w in [
             self._sync_combo,
             self._start_spin, self._end_spin,
@@ -551,6 +564,7 @@ class RunDetectionDialog(QDialog):
         seg_run_id = self._bbox_source_combo.currentData() if self._bbox_source_combo else None
 
         from app.pose.main import DetectionJob
+        self._cam_label.setText("Loading the models…")
         self._job = DetectionJob(
             session_path=str(self._session_path),
             shot_id=self._capture_id,
@@ -570,9 +584,7 @@ class RunDetectionDialog(QDialog):
         self._job.camera_progress.connect(self._on_camera_progress)
         self._job.device_notice.connect(self._on_device_notice)
         self._job.summary.connect(self._on_summary)
-        self._job.finished.connect(self._on_finished)
-        self._job.error.connect(self._on_error)
-        self._job.start()
+        self._start_job()
 
     # ------------------------------------------------------------------
     # Marker detection for a tracked object (design §7.1)
@@ -594,8 +606,14 @@ class RunDetectionDialog(QDialog):
         )
         self._job.progress.connect(self._on_progress)
         self._job.camera_progress.connect(self._on_camera_progress)
+        self._start_job()
+
+    def _start_job(self) -> None:
+        self._job.stopped.connect(self._on_stopped)
         self._job.finished.connect(self._on_finished)
         self._job.error.connect(self._on_error)
+        self._close_btn.setText("Stop")
+        self._close_btn.setEnabled(True)
         self._job.start()
 
     def _on_progress(self, pct: int, msg: str) -> None:
@@ -603,6 +621,8 @@ class RunDetectionDialog(QDialog):
         self._frame_label.setText(msg)
 
     def _on_preparing(self, label: str, text: str) -> None:
+        if self._close_btn.isEnabled():  # not while stopping
+            self._cam_label.setText(text)
         if label in self._camera_rows:
             self._camera_rows[label][1].setText(text)
 

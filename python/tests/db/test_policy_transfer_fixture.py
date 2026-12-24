@@ -275,7 +275,7 @@ def test_required_skips_refuse_both_public_apis_without_mutation(
 
 
 @pytest.mark.parametrize("table", ["intrinsics_calibrations", "sync_frame_ledgers"])
-def test_conflicting_immutable_ids_refuse_public_import_without_mutation(
+def test_conflicting_immutable_ids_are_listed_by_public_import_without_mutation(
     source, tmp_path, table
 ):
     path = tmp_path / "conflict.db"
@@ -291,9 +291,8 @@ def test_conflicting_immutable_ids_refuse_public_import_without_mutation(
         dst.commit()
         before = tuple(dst.iterdump())
         changes = dst.total_changes
-        with pytest.raises(TransferError) as caught:
-            import_trials(src, dst, anchor=AnchorSpec(trial_ids=["trial"]))
-        assert caught.value.code == "identity_conflict" and caught.value.table == table
+        result = import_trials(src, dst, anchor=AnchorSpec(trial_ids=["trial"]))
+        assert {(d.table, d.can_use_folder) for d in result.differences} == {(table, False)}
         assert tuple(dst.iterdump()) == before and dst.total_changes == changes
 
 

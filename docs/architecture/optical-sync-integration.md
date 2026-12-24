@@ -481,8 +481,37 @@ that every direct SQL path supports an explicitly supplied policy configuration.
 | Operation | Formats/behavior today | Policy consequence/error | Dependency for policy-safe operation |
 |---|---|---|---|
 | `posetrak/db/trial_export.py :: export_trials` | Preserves complete policy, ledger, translation, producer, calibration and tracker-input closure with IDs unchanged. | TransferError refuses invalid closure, skips or conflicts without destination mutation. | Implemented; CLI validates a staged standalone DB and atomically publishes without replacing an existing output. |
-| `posetrak/db/trial_export.py :: import_trials` | Validates the same policy closure before an owner-controlled transaction/savepoint and validates the copied graph before commit. | Typed dependency/identity/SQL failures roll back the session write. A committed optional registry mirror is explicitly reported if the session later fails. | Implemented; database-only source/export/re-import native and actual tracker gates pass. |
+| `posetrak/db/trial_export.py :: import_trials` | Validates the same policy closure before an owner-controlled transaction/savepoint and validates the copied graph before commit. Only what the session does not have is written; see "Importing into a session that has some of the source". | Typed dependency/SQL failures roll back the session write. Another version of an item that is there is listed or refused alone. A committed optional registry mirror is explicitly reported if the session later fails. | Implemented; database-only source/export/re-import native and actual tracker gates pass. |
 | `posetrak/db/reassign_camera.py :: reassign_cameras` | Refuses a capture named by a policy header or one of its stored video bindings before assignment validation or writes. Legacy reassignment and recomputation confirmation retain their meaning. | Raises typed `PolicyCameraReassignError` with capture/configuration IDs, including for unselected policies and no-op requests. No database or transaction change occurs. | Implemented refusal. A separate future rebind operation would create and validate new policy bindings and registrations while preserving existing configurations. |
+
+#### Importing into a session that has some of the source
+
+`transfer_writer.import_new` compares the complete plan with the session, reduces it to the rows
+that are new, and gives that to the same writers, all in one transaction. The rules are the tables
+of `capture_db` (`ITEMS`, `RESULTS`, `SHARED`), so `capture import` and `posetrak import` agree on what
+an item is and which columns make another version of it.
+
+- **An item that is there with the same content** is skipped; new items under it are added.
+- **An item that a person changes** (a trial, person, video, note) and that differs keeps the version
+  of the session and is listed. `--use-source` takes the source's. There is no record of earlier
+  imports, so which side changed is not known and is not guessed.
+- **A result** (a detection run, sequence, tracking run, timing, mask revision) is one group of rows.
+  If one of them differs, or one side has more of them, it is another version: nothing of it is
+  written, nor is anything that depends on it. Rows of two versions are never mixed.
+- **A new item with a unique value that another one has** (a person's mask number, a camera mode's
+  name) is refused with its dependents.
+- **Masks hold the bare number of a subject.** A segmentation is refused if its pixels have the number
+  of a subject that is refused, or that has another number in the session, as they would show
+  someone else there. A row of `seg_quality_run_subjects` for the number or the subject makes the
+  segmentation independent of the registered numbers.
+- **Paths make no difference** (of a video, or of a timing's evidence folder, also in the record of the
+  analysis), as a copied session has other ones. A new video of a source that was moved comes with the
+  path at which `moved_session.find_moved` finds it.
+- **A new timing or sequence that does not fit the videos of the session** (one was changed there) is
+  refused, and the import repeated without it before anything is committed.
+- **An item that was deleted in the session** comes back, as no record of the deletion exists.
+
+A dry run makes the import and rolls it back, so it reports the same and needs write access.
 
 Historical migration `_migrate_session_v1_to_v2` copies `sync_points` while changing
 storage; it is not a frame-time consumer. Deletion/maintenance statements in the
@@ -1021,8 +1050,8 @@ Optional registry mirroring is preflighted along with the session, then committe
 on its own idle connection before the session write. There is no cross-connection
 atomicity claim: a later session failure leaves the registry mirror committed,
 rolls back the session and raises registry_committed_session_failed. Dry runs
-write neither connection. The CLI opens existing import targets without implicit
-migrations, read-only for dry runs. Export stages in an owned directory beside the
+leave both unchanged. The CLI opens existing import targets without implicit
+migrations; a dry run writes the session inside a transaction that it rolls back. Export stages in an owned directory beside the
 requested output, checkpoints/closes a standalone SQLite database, then publishes
 with an atomic no-replace hard link. Publication failure removes only staging;
 preexisting or concurrently created output files are preserved. The filesystem

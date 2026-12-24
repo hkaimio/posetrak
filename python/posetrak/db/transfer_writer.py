@@ -5,15 +5,23 @@
 ``execute_plan`` writes a prevalidated policy plan and refuses any difference.
 ``copy_tables`` writes a table copy: rows the destination already has are kept,
 and everything that is not carried is listed in the report.
+``import_new`` first reduces either plan to what is new in the destination, and lists the rest.
 """
 
 from collections import Counter
 from dataclasses import dataclass, replace
+import re
 import sqlite3
 
+from .sync_repository import SyncConfigRepository
 from .transfer_plan import (
+    JSON_PARENTS,
     REGISTRY_TABLES,
+    SOFT_PARENTS,
     TransferError,
+    _current_foreign_keys,
+    _json_ids,
+    _load_config,
     _select,
     validate_destination,
     validate_inputs,
@@ -192,7 +200,7 @@ def execute_plan(conn, plan, *, dry_run=False, registry=False, on_progress=None)
     except BaseException as error:
         if owned:
             conn.rollback()
-        else:
+        elif conn.in_transaction:
             conn.execute("ROLLBACK TO posetrak_transfer_write")
             conn.execute("RELEASE posetrak_transfer_write")
         if not isinstance(error, Exception) or isinstance(error, TransferError):
@@ -342,3 +350,307 @@ def copy_tables(conn, source, plan, *, registry=False, dry_run=False, on_progres
         for count in counts:
             on_progress(f"  {count.table}: {count.rows} rows")
     return CopyReport(tuple(counts), tuple(errors), tuple(notes))
+
+
+# --- importing only what is new ----------------------------------------------------------------------------
+
+# Columns of results that are filled in or bound to other rows later; they make no other version of a result.
+_LATER = frozenset({"bundle", "fit_px", "applied_at", "provisional_confirmation", "source_capture_id",
+                    "source_capture_label", "manifest_json", "manifest_sha256"})
+_OWNERS = {"recording_chapters": "camera_recordings",
+           "recording_boundary_evidence": "recording_boundary_verifications"}
+_SUBJECTS = {"person": "capture_persons", "object": "capture_objects"}
+
+
+def _collision(conn, table, row, keys):
+    """The columns of a unique value that a new row shares with another item of the session; None without one."""
+    if table in _SUBJECTS.values():  # their names are unique among the subjects
+        table, row = "capture_subjects", {**{c: row[c] for c in ("id", "capture_id", "name")}, "deleted": 0}
+    for _, name, unique, origin, partial in conn.execute(f'PRAGMA index_list("{table}")').fetchall():
+        columns = [r[2] for r in conn.execute(f'PRAGMA index_info("{name}")')]
+        if not unique or origin == "pk" or any(row.get(c) is None for c in columns):
+            continue
+        sql, = conn.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()
+        condition = re.split(r"\bWHERE\b", sql, flags=re.I)[1] if partial else "1"
+        same, own = (" AND ".join(f'"{c}" IS ?' for c in some) for some in (columns, keys))
+        if conn.execute(f'SELECT 1 FROM "{table}" WHERE {same} AND NOT ({own}) AND ({condition}) AND EXISTS (SELECT 1 '
+                        f"FROM (SELECT {','.join(f'? AS {c}' for c in row)}) WHERE {condition})",
+                        [row[c] for c in (*columns, *keys)] + list(row.values())).fetchone():
+            return ", ".join(columns).replace("_", " ")
+    return None
+
+
+def _shown_subject(source, run, subjects):
+    """One of *subjects* (ids) that the masks of a segmentation show by its number in the source; None without one.
+
+    A pixel holds the bare number of a subject, unless the segmentation has a row that gives the number to another.
+    """
+    import cv2
+    import numpy as np
+
+    numbers = {label: subject for subject, label in source.execute(
+        "SELECT id, label FROM capture_subjects WHERE capture_id=(SELECT shot_id FROM seg_quality_runs WHERE id=?1) "
+        "AND NOT EXISTS (SELECT 1 FROM seg_quality_run_subjects r WHERE r.seg_quality_run_id=?1 "
+        "AND (r.subject_id=capture_subjects.id OR r.label=capture_subjects.label))", (run,)) if subject in subjects}
+    for blob, in source.execute("SELECT mask_blob FROM seg_masks WHERE seg_quality_run_id=? AND mask_blob IS NOT NULL",
+                                (run,)) if numbers else ():
+        mask = cv2.imdecode(np.frombuffer(blob, np.uint8), cv2.IMREAD_UNCHANGED)
+        for label, subject in numbers.items():
+            if mask is None or (mask == label).any():  # a mask that cannot be read may show anyone
+                return subject
+    return None
+
+
+def _reduce(conn, source, plan, use_source, unfit):
+    """Compare a plan with the session by the rules of ``capture_db``, without a record of earlier imports.
+
+    Args:
+        conn: The session.
+        source: The connection the plan was made from.
+        plan: The plan.
+        use_source: Keys of the differences for which the source's version is taken.
+        unfit: Items to refuse for a reason found elsewhere: (table, primary key) -> reason.
+
+    Returns:
+        The plan of the rows to add, the rows to update as (table, row, columns), and the differences.
+    """
+    from .capture_db import ITEMS, RESULTS, SHARED, Difference, _LOCAL, _key, _name, _primary_keys, _word, table_order
+
+    # Rows that belong together: table -> (columns naming the group, table of the item it is part of).
+    groups = RESULTS | dict.fromkeys(("seg_mask_revisions", "seg_masks"),
+                                     (("seg_quality_run_id", "revision"), "seg_quality_runs"))
+    refused = dict(unfit)  # (table, key) -> reason, or the (table, key) it depends on
+    names, new, added = {}, set(), {}  # added: table -> positions of the rows to add
+    updates, differences, used = [], [], set()
+    renumbered, checked = {}, set()  # subject -> why its number means another one here; subjects sought in masks
+
+    def item(table, row):
+        """The item that a row is, or is part of."""
+        fields, parent = groups.get(table, (("id",), None))
+        if "id" in fields:
+            return table, tuple(row.get(c) for c in _primary_keys()[table])
+        return parent or _OWNERS[table], (row[fields[0]],)
+
+    def edited(table, row, here, columns):
+        """List or take a version that a person made."""
+        key = _key(table, row)
+        named = {k for k in use_source if k == key or (len(k) >= 8 and key.startswith(k))}
+        used.update(named)
+        possible = table not in SHARED and not _collision(conn, table, {**here, **{c: row[c] for c in columns}},
+                                                          _primary_keys()[table])
+        if possible and (named or "all" in use_source):
+            updates.append((table, row, columns + [c for c in ("updated_at",) if c in row]))
+            return
+        texts = [f"{c.replace('_', ' ')} differs" + (
+            "" if bytes in (type(row[c]), type(here[c])) else
+            " ('{}' here, '{}' in the source)".format(*("" if r[c] is None else r[c] for r in (here, row))))
+            for c in sorted(columns)]
+        differences.append(Difference(table, key, f"{_name(table, here)}: {', '.join(texts)}; the version here stays",
+                                      possible))
+
+    batches = {b.table: b for b in plan.tables if conn.execute(f'PRAGMA table_info("{b.table}")').fetchone()}
+    for table in (t for t in table_order() if t in batches):
+        batch, positions, counts = batches[table], added.setdefault(table, []), {}
+        present = {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')}
+        columns = tuple(c for c in batch.stored or batch.columns if c in present)
+        # A source of an older version may lack a column.
+        keys = tuple(c for c in _primary_keys()[table] if c in columns) or columns
+        fields = tuple(c for c in groups[table][0] if c in columns) if table in groups else ()
+        for position, values in enumerate(_stored_rows(source, batch, columns) if plan.table_copy else batch.rows):
+            row = dict(zip(columns if plan.table_copy else batch.columns, values))
+            whole, key, group = item(table, row), tuple(row[c] for c in keys), tuple(row[c] for c in fields)
+            if fields:
+                if group not in counts:  # rows here, rows in the source, the item
+                    counts[group] = [len(_select(conn, table, " AND ".join(f'"{c}" IS ?' for c in fields), group,
+                                                 fields[:1])), 0, whole]
+                counts[group][1] += 1
+            else:
+                names[whole] = _name(table, row)
+            found = [] if fields and not counts[group][0] else _select(
+                conn, table, " AND ".join(f'"{c}" IS ?' for c in keys), key, columns)
+            if table == "capture_subjects":  # follows its person or prop, which may come back after a deletion
+                whole = _SUBJECTS[row["kind"]], key
+                if found and (number := found[0][columns.index("label")]) != row["label"]:
+                    renumbered[key[0]] = f"{row['kind']} '{row['name']}' has mask number {number} here and " \
+                                         f"{row['label']} in the source"
+                    if whole in new:
+                        refused[whole] = renumbered[key[0]]
+                if whole in new:
+                    found = []
+                elif found:
+                    continue
+            if not found:
+                if fields and counts[group][0]:
+                    refused[whole] = ""
+                elif taken := _collision(conn, table, row, keys):
+                    refused[whole] = f"another one here has the same {taken}"
+                positions.append(position)
+                new.add((table, key))
+                continue
+            here, own = dict(zip(columns, found[0])), ITEMS.get(table)
+            differ = [c for c in columns if row[c] != here[c] and c not in _LOCAL]
+            # A column that is empty on one side was filled in, or lost its reference to a deleted item.
+            other = [c for c in differ if None not in (row[c], here[c]) and c not in (*_LATER, *(own or ()))]
+            if fields or own:
+                if other:
+                    refused[whole] = ""
+                    continue
+                differ = [c for c in differ if c in (own or ())]
+            elif table in SHARED:
+                differ = other
+            if differ and table in SHARED | ITEMS.keys() | {"mocap_sessions"}:
+                edited(table, row, here, differ)
+        if _primary_keys()[table]:
+            refused |= {whole: "" for here, there, whole in counts.values() if here not in (0, there)}
+    if unknown := set(use_source) - used - {"all"}:
+        raise TransferError(f"Nothing in the source differs under {', '.join(sorted(unknown))}.")
+
+    size = -1
+    while (refused or renumbered) and size != len(refused):  # until nothing more depends on what is refused
+        size = len(refused)
+        # Masks of a subject that is not here under the same number would show another one.
+        absent = {k[0] for t, k in refused if t == "capture_subjects"} | renumbered.keys()
+        revisions = {tuple(row[c] for c in groups["seg_masks"][0]) for p in added.get("seg_masks", ())
+                     for row in [dict(zip(batches["seg_masks"].columns, batches["seg_masks"].rows[p]))]} \
+            if absent - checked else set()
+        for run in {run for run, _ in revisions}:
+            if subject := _shown_subject(source, run, absent - checked):
+                cause = renumbered.get(subject) or ("capture_subjects", (subject,))
+                if ("seg_quality_runs", (run,)) in new:
+                    refused.setdefault(("seg_quality_runs", (run,)), cause)
+                    continue
+                for group in (g for g in revisions if g[0] == run):
+                    refused.setdefault(("seg_mask_revisions", group), cause)
+                    refused.setdefault(("seg_masks", group), ("seg_mask_revisions", group))
+        checked |= absent
+        for table, positions in added.items():
+            parents = [(f[0], p) for f, p, _ in _current_foreign_keys()[table] if len(f) == 1]
+            parents += [(f, p) for child, f, p in SOFT_PARENTS if child == table]
+            parents += [("id", p) for p in _SUBJECTS.values() if table == "capture_subjects"]
+            left = []
+            for position in positions:
+                row = dict(zip(batches[table].columns, batches[table].rows[position]))
+                whole = item(table, row)
+                part = whole if whole in new or table not in groups else (
+                    table, tuple(row.get(c) for c in groups[table][0]))
+                needs = [whole, part] + [(p, (row.get(f),)) for f, p in parents]
+                needs += [(p, (i,)) for child, f, path, p in JSON_PARENTS if child == table
+                          for i in _json_ids(row.get(f), path)]
+                cause = next((n for n in needs if n in refused), None)
+                if cause is None:
+                    left.append(position)
+                elif cause != whole:
+                    refused.setdefault(part, cause)
+            positions[:] = left
+
+    def called(key):
+        return names.get(key) or f"{_word(key[0])} {':'.join(map(str, key[1]))}"
+
+    dependents = {}
+    for (table, key), reason in refused.items():
+        if isinstance(reason, tuple):
+            dependents.setdefault((table, reason), []).append(called((table, key)))
+        else:
+            differences.append(Difference(table, ":".join(map(str, key)), called((table, key)) + (
+                f" of the source not taken: {reason}" if reason else
+                " is another version of the one here with the same id; the version here stays")))
+    for (table, cause), found in dependents.items():
+        more = f" and {len(found) - 10} more" if len(found) > 10 else ""
+        if table != "capture_subjects":
+            differences.append(Difference(table, "", f"{', '.join(found[:10])}{more} of the source not taken: "
+                                          f"depends on {called(cause)}"))
+    tables = [replace(b, rows=tuple(b.rows[i] for i in added[b.table])) if b.table in added else b for b in plan.tables]
+    bound = {tuple(r) for r in conn.execute("SELECT capture_video_id, index_id FROM capture_video_indexes")} \
+        if has_index_tables(conn) else ()
+    return (replace(plan, tables=tuple(b for b in tables if b.rows), config_ids=(), sequence_ids=(), capture_ids=(),
+                    video_indexes=tuple(b for b in plan.video_indexes if (b.video_id, b.index_id) not in bound)),
+            updates, [replace(d, text=d.text[0].upper() + d.text[1:]) for d in differences])
+
+
+def _unusable(conn, table, key):
+    """Why a timing or an observation sequence does not fit the session's videos and cameras; None if it does."""
+    from .wand_analysis import load_wand_analysis
+
+    try:
+        if table == "pose_observation_sequences":
+            validate_inputs(conn, (), (key,), ())
+        else:
+            _load_config(SyncConfigRepository(conn), key)
+            if conn.execute("SELECT 1 FROM sync_wand_analyses WHERE sync_config_id=?", (key,)).fetchone():
+                load_wand_analysis(conn, key)
+    except (ValueError, KeyError, TypeError) as error:
+        return str(error)
+    return None
+
+
+def _moved_videos(source):
+    """The present paths (video id -> path) of the videos of a source session that was moved and is opened read only."""
+    from .moved_session import find_moved
+
+    database = source.execute("PRAGMA database_list").fetchone()[2]
+    try:
+        return find_moved(source, database).videos if database else {}
+    except (OSError, sqlite3.Error):  # an older source, or a file that cannot be read: the stored paths are kept
+        return {}
+
+
+def import_new(conn, source, plan, write, *, use_source=(), dry_run=False):
+    """Add what is new of a plan to a session in one transaction; an item that is here already stops nothing.
+
+    Args:
+        conn: The session, without an open transaction.
+        source: The connection the plan was made from.
+        plan: The plan of the whole transfer.
+        write: Writes the plan of the new rows it is given.
+        use_source: Keys (or beginnings of keys, at least 8 characters) of listed differences for which
+            the source's version is taken; ``"all"`` for every one.
+        dry_run: Undo everything at the end.
+
+    Returns:
+        What *write* returned, and the :class:`~posetrak.db.capture_db.Difference` list.
+
+    Raises:
+        TransferError: If the rows cannot be written, nothing differs under a key of *use_source*, or a
+            version taken from the source makes a timing here unusable. Nothing is written then.
+    """
+    from .capture_db import _primary_keys
+
+    if conn.in_transaction:
+        raise TransferError("An import needs a session without an open transaction", code="invalid_transaction")
+    enforced = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    checked = {} if plan.table_copy else {"sync_configs": plan.config_ids, "pose_observation_sequences": plan.sequence_ids}
+    unfit, retry, moved = {}, True, _moved_videos(source)
+    conn.execute("PRAGMA foreign_keys=OFF")  # the writers check the references of the whole result
+    try:
+        while retry:
+            conn.execute("BEGIN IMMEDIATE")
+            new, updates, differences = _reduce(conn, source, plan, use_source, unfit)
+            ids = {b.table: {r[b.columns.index("id")] for r in b.rows} for b in new.tables if "id" in b.columns}
+            usable = [(t, k) for t in checked for k in checked[t] if updates and not _unusable(conn, t, k)]
+            # A person or prop that comes back brings the row that was kept for its mask number.
+            conn.executemany("DELETE FROM capture_subjects WHERE id=?",
+                             [(key,) for table in _SUBJECTS.values() for key in ids.get(table, ())])
+            result = write(new)
+            conn.executemany("UPDATE capture_videos SET file_path=? WHERE id=?",
+                             [(moved[key], key) for key in ids.get("capture_videos", set()) & moved.keys()])
+            for table, row, columns in updates:
+                keys = _primary_keys()[table]
+                conn.execute(f"UPDATE {table} SET {','.join(f'{c}=?' for c in columns)} WHERE "
+                             + " AND ".join(f"{c}=?" for c in keys), [row[c] for c in (*columns, *keys)])
+            if updates and checked and conn.execute("PRAGMA foreign_key_check").fetchone():
+                raise TransferError("The source's version refers to something that is not here")
+            for table, key in usable:
+                if why := _unusable(conn, table, key):
+                    raise TransferError(f"With the source's version, {table} {key} cannot be used any more: {why}")
+            retry = {(t, (k,)): why for t in checked for k in ids.get(t, ()) if (why := _unusable(conn, t, k))}
+            unfit |= retry
+            if retry or dry_run:
+                conn.rollback()
+        conn.commit()
+        return result, differences
+    except sqlite3.Error as error:
+        raise TransferError(f"Import rolled back: {error}", code="copy_failed") from error
+    finally:
+        if conn.in_transaction:
+            conn.rollback()
+        conn.execute(f"PRAGMA foreign_keys={int(enforced)}")

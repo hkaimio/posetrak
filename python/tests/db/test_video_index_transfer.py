@@ -295,13 +295,12 @@ def test_policy_transfer_carries_the_index_atomically(tmp_path):
     assert counts["capture_video_indexes"] == 1 and counts["video_index_frames"] == 40
     copied = rows(destination)
     assert import_trials(src, dst, anchor=anchor).success and rows(destination) == copied
-    # A policy import never overwrites a video row, so it refuses a relocated one.
+    # A video that is here already keeps its row, and a relocated one is no difference.
     original = dst.execute("SELECT id,file_path FROM capture_videos ORDER BY id").fetchone()
     run(destination, "UPDATE capture_videos SET file_path='moved' WHERE id=?", (original[0],))
     before = tuple(dst.iterdump())
-    with pytest.raises(TransferError, match="capture_videos"):
-        import_trials(src, dst, anchor=anchor)
-    assert tuple(dst.iterdump()) == before
+    again = import_trials(src, dst, anchor=anchor)
+    assert again.success and not again.differences and tuple(dst.iterdump()) == before
 
     for scope in ExportScope:
         out = create_session(tmp_path / f"{scope.value}.db")

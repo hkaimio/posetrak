@@ -833,12 +833,16 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                 existing = row is not None
                 known = {r[0] for r in conn.execute("SELECT id FROM capture_videos")}
                 known |= merge.known_videos if merge else set()
+                # A video that the document does not list is known by its file.
+                files = {Path(r[0]).resolve() for r in conn.execute(
+                    "SELECT file_path FROM capture_videos WHERE shot_id = ?", (capture_id,))}
+                files |= merge.known_files if merge else set()
                 entries = capture_json.video_ids(doc)
                 new = []
                 for v in videos:
                     entry = entries.get((v.camera, v.path.relative_to(folder / v.camera).as_posix())) \
                         if v.path.is_relative_to(folder / v.camera) else None
-                    if entry is not None and entry["id"] in known:
+                    if v.path.resolve() in files or (entry is not None and entry["id"] in known):
                         continue  # imported before
                     if entry is not None:
                         ids[v.path], expected[v.path] = entry["id"], entry.get("sha256")
@@ -846,7 +850,8 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                     new.append(v)
                 videos = new
                 missing = [m for m in missing
-                           if entries.get((m.camera, m.file), {}).get("id") not in known]
+                           if entries.get((m.camera, m.file), {}).get("id") not in known
+                           and m.path.resolve() not in files]
                 if registry is not None:
                     for line in snapshot_warnings(registry, doc.get("cameras") or {}):
                         click.echo(f"WARNING: {line}", err=True)

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Export and re-import of sessions that have a row in every table, and of damaged sessions."""
 
+import re
 import sqlite3
 
 from click.testing import CliRunner
@@ -353,8 +354,8 @@ def test_import_keeps_destination_rows_and_names_them(full_session, tmp_path):
            "UPDATE pose_observation_edits SET id='own'")
     code, output = cli(destination, "import", full_session)
     assert code == 0, output
-    for table in ("captures", "pose_observation_edits"):
-        assert f"{table}: 1 rows differ from rows the destination already has" in output
+    assert re.search(r"Capture .*label differs \('mine' here, .*the version here stays \[--use-source ", output)
+    assert "ose_observation_edits of the source not taken: another one here has the same sequence id" in output and "rows differ" not in output
     conn = sqlite3.connect(destination)
     assert conn.execute("SELECT label FROM captures").fetchone()[0] == "mine"
     assert conn.execute("SELECT id FROM pose_observation_edits").fetchall() == [("own",)]

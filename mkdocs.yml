@@ -51,6 +51,7 @@ nav:
   - User Guide:
       - "Tutorial: tracking a capture": user-guide/tutorial1.md
       - Your first capture: user-guide/first-capture.md
+      - Recording a session with the capture daemon: user-guide/recording-a-session.md
       - Camera intrinsics: user-guide/camera-intrinsics.md
       - Moving cameras between computers: user-guide/moving-cameras.md
       - Extrinsics calibration: user-guide/extrinsics-calibration.md

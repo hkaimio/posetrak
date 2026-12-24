@@ -408,6 +408,11 @@ kept beside the new ones: change scripts that use them.
   `camera-mode set`).
 - `posetrak video index` stores a verified frame list of video files.
 - `posetrak-capture` controls cameras during capture (install with `uv sync --group capture`).
+  - **`posetrak-capture serve DIRECTORY` keeps a session in one directory**: `session.db`, and the videos in
+    `videos/capture-NNN/`. The directory is made if needed, and a session that is in it is continued. It is used
+    instead of `session_db`, `offload_dir` and `wand_output_dir` of the configuration; without it those hold as
+    before. The first line printed says which session is used. See
+    [Recording a session](user-guide/recording-a-session.md).
   - A Hero11 is started and stopped over Bluetooth (`posetrak-capture pair LABEL` links it); its
     videos are copied by hand. An Insta360 Ace Pro 2 is started and stopped through an ESP32 board
     on USB that acts as its remote (`method = "insta360_ble"` and `serial_port` in the camera's

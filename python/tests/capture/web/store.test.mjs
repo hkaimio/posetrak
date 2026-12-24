@@ -326,6 +326,12 @@ test("changes to an earlier capture make the page read it again", () => {
   assert.equal(reduce(s, event(13, "bookmark", { ...mark("y", 3), capture_id: "d" })).changed, 2);
 });
 
+test("a camera that is switched off after a take is off, not stopped", () => {
+  const s = reduce(initialState(), snapshot({ phase: "stopped" }));
+  assert.equal(tileView(s, cam("a", { state: "stopped", link: "up" })).word, "stopped");
+  assert.deepEqual([tileView(s, cam("a", { state: "stopped", link: "down" }))].map((t) => [t.cls, t.word]), [["offline", "off"]]);
+});
+
 test("a camera's tile names its problems, and one that does not record is a fault", () => {
   const s = (extra) => reduce(initialState(), snapshot(extra));
   const rec = s({ phase: "recording", capture_id: "c", alerts: [

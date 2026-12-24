@@ -147,7 +147,7 @@ def test_two_cameras_that_disagree_need_a_look(rig):
 
 @pytest.mark.parametrize("bad,why", [
     (dict(contradicted=["v3"]), "does not agree with its clock"),
-    (dict(shift={"v3": 252.0}), "its video starts 4 min 12 s after the others, so it is of another take"),
+    (dict(shift={"v3": 252.0}), "its video starts 4 min 12 s after the others, so it is of another capture"),
     (dict(shift={"v3": 5.0}), "too little check footage"),
 ])
 def test_a_camera_that_does_not_fit_is_left_out_and_named(rig, bad, why):

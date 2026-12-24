@@ -36,6 +36,10 @@ or registry.
   `--sync-registry`) in the same way. A dry run upgrades nothing, and does not compare the
   rows against an older destination.
 
+**A session directory can be moved or copied as a whole.** Opening the session finds the videos in its new
+place; see [Copying a session](user-guide/copying-a-session.md). `video relocate` is needed only for videos outside
+the directory, and `video relocate --by-hash` for those that opening could not confirm.
+
 ## Importing a session
 
 - **`posetrak import` adds only what is new.** An item that is in the session already no longer stops
@@ -246,13 +250,22 @@ when neither the trial nor the capture has a default of its own.
   work on both computers. What changed on both stays as it is here and is listed; `--use-folder ID`
   takes the folder's version. A missing or damaged video no longer stops the import of such a
   folder. See [Capture folder format](capture-folder-format.md#capturedb).
-- **A new take never goes into a folder that is already there.** The capture program numbers it after the
+- **A new capture never goes into a folder that is already there.** The capture program numbers it after the
   highest `capture-NNN` folder in the destination, also when another session made that one, so numbers
   can skip.
+- **New screens on the phone:** the list of captures, one capture, and the settings. **Arm for next capture** opens the
+  page of the next capture, where you give its name and press START. After STOP you are on that capture's page, with its
+  state, what to do, and the path of its folder on the computer. The list marks captures that need you with *To do*. While
+  recording nothing about other captures is shown, and BOOKMARK and STOP stay on the screen, also with a long plan.
+  A camera that is off is left out with one tap on **Record without …** and used again as easily. When a video is lost
+  for good, **No video will come** ends the waiting for it. The list covers the session the capture program records into.
+- **Choose the beacon or wand on the phone**, in Settings, from those surveyed for the session. The page of the next
+  capture shows it, and warns when there is none. Every capture keeps the one it was recorded with, also when its timing
+  is retried later.
 - **The capture folder is kept up to date by itself**, so it can be copied to another computer at any
-  time: the capture program writes it after a take, the application a minute after the last change and
+  time: the capture program writes it after a capture, the application a minute after the last change and
   before closing. A capture that takes more than about 10 seconds to write is written only on closing
-  and with **Write now**. The capture page and the phone show whether the folder is up to date.
+  and with **Write now**. The capture page and the capture's page on the phone show whether the folder is up to date.
   A folder with work from another computer is not overwritten; import it first. For captures from
   before this update, and in a copied or moved session file, use **Write now** once.
 

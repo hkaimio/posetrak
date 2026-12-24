@@ -495,6 +495,15 @@ is part of the hash through the transfer plan. `kept_by` and `kept_on` name the 
 database in charge of the folder, so that a copy of it, which holds the same paths, does not
 write to the folder by itself.
 
+### Paths follow a session directory that was moved
+`capture_videos.file_path`, `camera_timings.bundle`, the bundle named in `sync_wand_analyses.manifest_json` and
+`capture_folder_writes.folder` are full paths. One that exists is used as it is. `open_session` looks for a missing
+one in the directory of the session file, at the end of the stored path, and stores the new place when something
+quick to read confirms the file (`posetrak/db/moved_session.py`). Nothing else depends on the paths: a timing is
+known by the hashes of its videos, detections and tracking results name only ids, and the index of a moved video is
+confirmed by the file's hash at the first use. A connection that does not go through `open_session` sees the
+stored paths; `find_moved` maps them for a session that is opened read only.
+
 ### `PoseObservationSequence` is the atomic tracking input
 A single run of `posetrak track` consumes exactly one sequence.  All relationships required
 to reproduce a tracking run are reachable from `TrackingRun`:

@@ -17,11 +17,15 @@ when no stored target's tags are seen, so that an analysis made by hand uses the
 """
 
 from dataclasses import dataclass
+import datetime
 import json
 import os
 from pathlib import Path
+import re
 
 import cv2
+
+from posetrak.sync.qualification_text import survey_note
 
 TARGET_SCHEMA = "sync-device.wand-target.v1"
 SAMPLES_PER_VIDEO = 5
@@ -74,6 +78,37 @@ def store_target(session_path, target):
         raise ValueError(f"A target {target['id']} is already stored: {path}")
     path.write_text(json.dumps(target, indent=1) + "\n", encoding="utf-8")
     return path
+
+
+def describe_target(session_path, target):
+    """What a person is told about a target.
+
+    Args:
+        session_path: The session database, beside which the report of its survey may be.
+        target: The target document.
+
+    Returns:
+        ``id``; ``beacon`` (it stands still; else a wand); ``markers`` (ids of its tags); ``surveyed`` (local
+        time, or only the date, ISO 8601, as its id states it; None when it does not); ``led_error`` (the
+        largest LED error of its survey, as a share of the LED spacing; None without a report) and ``note``
+        (:func:`~posetrak.sync.qualification_text.survey_note`).
+    """
+    surveyed = error = None
+    if stamp := re.search(r"-(\d{8})(?:-(\d{6}))?(?=-|$)", str(target.get("id"))):
+        day, time = stamp.groups()
+        try:
+            at = datetime.datetime.strptime(day + (time or ""), "%Y%m%d%H%M%S" if time else "%Y%m%d")
+            surveyed = at.isoformat() if time else at.date().isoformat()
+        except ValueError:
+            pass  # digits that are no date
+    try:
+        report = targets_dir(session_path) / f"{target.get('id')}.survey-report.json"
+        error = max(b["max_residual_pitch"] for b in json.loads(report.read_text(encoding="utf-8"))["banks"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return dict(id=target.get("id"), beacon=target.get("static") is True,
+                markers=[m.get("id") for m in target.get("markers", [])], surveyed=surveyed, led_error=error,
+                note=survey_note(target))
 
 
 def keep_daemon_target(session_path, request_path):

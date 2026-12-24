@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import sqlite3
 import tempfile
+import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -138,12 +139,18 @@ def _check_setups(cfg: CaptureConfig, cameras: list[PlannedCamera]) -> None:
                 raise ConfigError(f"setup {setup.name!r} names camera {label!r}, which has no [[camera]] block")
 
 
-def demo_registrar(session, registry, session_id, capture_id, camera_instance_id, path, *, expected_mode_id=None, **_):  # type: ignore[no-untyped-def]
+def demo_registrar(session, registry, session_id, capture_id, camera_instance_id, path, *, expected_mode_id=None, source_path=None, **_):  # type: ignore[no-untyped-def]
     """Stands in for registering a copied video when the cameras are simulated."""
     from pipeline.capture.register import RegisteredVideo, VideoStatus
 
     names = {"demo-4k": "4K 120 linear", "demo-2k": "2.7K 240 linear", "demo-hd": "1080 60"}
-    return RegisteredVideo("demo", path, expected_mode_id, names.get(expected_mode_id), VideoStatus.OK, "")
+    video_id = str(uuid.uuid4())
+    with session:
+        session.execute(
+            "INSERT INTO capture_videos (id, shot_id, camera_instance_id, file_path, first_video_frame, last_video_frame,"
+            " actual_fps, source_path) VALUES (?, ?, ?, ?, 0, 0, 120, ?)",
+            (video_id, capture_id, camera_instance_id, str(path), source_path))
+    return RegisteredVideo(video_id, path, expected_mode_id, names.get(expected_mode_id), VideoStatus.OK, "")
 
 
 def demo_planner(slots: Sequence[CameraSlot]) -> ModePlanner:

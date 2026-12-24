@@ -18,6 +18,7 @@ that thread only.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime
 import enum
 import functools
@@ -56,12 +57,14 @@ from posetrak.db.capture_control import (
 )
 from posetrak.db.db import DEFAULT_REGISTRY_PATH, create_capture
 from posetrak.db.capture_db import take_charge
-from posetrak.db.folder_writer import in_charge
+from posetrak.db.folder_writer import find_folder, in_charge
 
 logger = logging.getLogger(__name__)
 
 BATTERY_LOW_PCT = 15
 STORAGE_LOW_S = 300
+#: states of a camera's copy in which its video is on its way
+COMING = ("waiting", "copying", "registering")
 SCAN_TIMEOUT_S = 3.0  # how long arming waits for a destination that does not answer
 
 
@@ -273,6 +276,8 @@ class CaptureController:
             ),
             None,
         )
+        #: the session's file; None for a session in memory
+        self._database = Path(database).resolve() if database else None
         self._wand = (
             WandIngestion(
                 database,
@@ -436,6 +441,8 @@ class CaptureController:
                     self._set_state(self._cameras[label], DeviceState.FAULT, "; ".join(issues))
                 else:
                     self._set_state(self._cameras[label], DeviceState.ARMED)
+                    for kind in ("start_failed", "stop_failed"):  # of an earlier take
+                        self._clear_alert(label, kind)
             open_items = tuple(i for i in self._checklist if i not in self._ticked)
             ready = bool(cams) and not problems and not open_items and all(
                 c.state == DeviceState.ARMED for c in cams
@@ -516,6 +523,8 @@ class CaptureController:
                     self._set_state(cam, DeviceState.FAULT, out.error)
                     self._raise_alert(cam.label, "start_failed", f"start failed: {out.error}")
             self._open_folder()
+            if self._wand:
+                self._wand.bind_target(self.capture_id)
             started = any(o.ok for o in outcomes.values())
             self._set_phase(CapturePhase.RECORDING if started else CapturePhase.IDLE)
             return CaptureReport(self.capture_id, outcomes)
@@ -592,22 +601,166 @@ class CaptureController:
         return {"number": row[0], "label": row[1] or "", "notes": row[2] or "", "started_utc": started,
                 "plan_id": row[3]}
 
-    def set_capture_info(self, label: str, notes: str) -> None:
-        """Change the name and comments of the current capture.
+    def set_capture_info(self, label: str, notes: str, capture_id: str | None = None) -> None:
+        """Change the name and comments of a capture.
 
-        Raises
-        ------
-        CaptureStateError
-            If no capture has started since the cameras were armed.
+        Args:
+            label: The name; empty for none.
+            notes: The comments; empty for none.
+            capture_id: ``captures.id``; None for the current capture.
+
+        Raises:
+            CaptureStateError: If no capture is named and none has started since the cameras were armed.
+            KeyError: If the session has no such capture.
         """
-        if self.capture_id is None:
+        capture_id = capture_id or self.capture_id
+        if capture_id is None:
             raise CaptureStateError("no capture to name; it is created when recording starts")
         with self._session:
-            self._session.execute(
-                "UPDATE captures SET label = ?, notes = ? WHERE id = ?", (label.strip(), notes.strip(), self.capture_id)
-            )
-        self.bus.publish("capture_info", **(self.capture_info() or {}))
-        self._mirror()
+            changed = self._session.execute(
+                "UPDATE captures SET label = ?, notes = ? WHERE id = ? AND session_id = ?",
+                (label.strip(), notes.strip(), capture_id, self._session_id)).rowcount
+        if not changed:
+            raise KeyError(f"capture {capture_id}")
+        if capture_id == self.capture_id:
+            self.bus.publish("capture_info", **(self.capture_info() or {}))
+        else:
+            self.bus.publish("capture_changed", capture_id=capture_id)
+        self._mirror(capture_id)
+
+    def captures(self) -> list[dict[str, Any]]:
+        """The captures of the daemon's session, newest first, without looking at any file.
+
+        Returns:
+            For each its ``id``, ``number``, ``label``, ``notes``, ``plan_id``, ``started_utc`` (the first START
+            sent to a camera, None for a capture this daemon's session did not record), ``cameras`` (how many it
+            was recorded with) and ``no_video`` (labels of those without a video that no person skipped).
+        """
+        found = {
+            row[0]: {"id": row[0], "number": row[1], "label": row[2] or "", "notes": row[3] or "", "plan_id": row[4],
+                     "started_utc": None, "cameras": 0, "no_video": []}
+            for row in self._session.execute(
+                "SELECT id, capture_number, label, notes, plan_id FROM captures WHERE session_id = ? "
+                "ORDER BY capture_number DESC", (self._session_id,))
+        }
+        labels = {c.slot.camera_instance_id: c.label for c in self._cameras.values()}
+        for capture_id, camera, name, started, lacking in self._session.execute(
+            "SELECT e.capture_id, e.camera_instance_id, i.label, e.start_cmd_ts, e.skipped_at IS NULL AND NOT EXISTS ("
+            " SELECT 1 FROM capture_videos v WHERE v.shot_id = e.capture_id AND v.camera_instance_id = e.camera_instance_id) "
+            "FROM capture_events e LEFT JOIN camera_instances i ON i.id = e.camera_instance_id ORDER BY i.label"):
+            if (row := found.get(capture_id)) is None:
+                continue
+            row["cameras"] += 1
+            if started and (row["started_utc"] is None or started < row["started_utc"]):
+                row["started_utc"] = started
+            if lacking:
+                row["no_video"].append(name or labels.get(camera, camera))
+        return list(found.values())
+
+    async def capture_details(self, capture_id: str) -> dict[str, Any]:
+        """What is known of one capture beyond :meth:`captures`.
+
+        The files are looked for in another thread, as a drive that does not answer must not hold up a recording.
+
+        Returns:
+            ``videos``, how each camera stands as :meth:`posetrak.db.missing_videos.CaptureCamera.view` gives it;
+            ``folder``, the path of the capture's folder; both are empty when videos are not copied. ``target``, the
+            beacon or wand its stored timing was made with, as
+            :func:`posetrak.analysis.wand_targets.describe_target` gives it, or None.
+
+        Raises:
+            KeyError: If the session has no such capture.
+        """
+        self._require_capture(capture_id)
+        labels = {c.slot.camera_instance_id: c.label for c in self._cameras.values()}
+        folder = self.capture_folder(capture_id)
+        config_id = self._wand.records.get(capture_id, {}).get("config_id") if self._wand else None
+        if self._database is None:
+            return {"videos": [], "folder": None, "target": None}
+
+        def look() -> dict[str, Any]:
+            # needs the packages of the application
+            from posetrak.analysis.wand_targets import describe_target
+            from posetrak.db.missing_videos import capture_cameras
+            from posetrak.db.wand_analysis import timing_target
+
+            with contextlib.closing(sqlite3.connect(f"{self._database.as_uri()}?mode=ro", uri=True)) as conn:
+                views = [c.view() for c in capture_cameras(conn, capture_id, folder=folder)] if folder else []
+                target = timing_target(conn, capture_id, config_id)
+                return {
+                    # A camera without a video or a copy list can be known to the daemon only.
+                    "videos": [v | {"camera": labels.get(v["camera_id"], v["camera"])} for v in views],
+                    "folder": str(find_folder(conn, capture_id) or folder) if folder else None,
+                    "target": describe_target(self._database, target) if target else None,
+                }
+
+        return await asyncio.to_thread(look)
+
+    async def skip_camera(self, capture_id: str, camera_id: str, skipped: bool) -> None:
+        """Say that no video of a camera of a capture will come, or take that back.
+
+        Args:
+            capture_id: ``captures.id``.
+            camera_id: ``camera_instances.id``, as :meth:`capture_details` names it.
+            skipped: False to take it back.
+
+        Raises:
+            KeyError: If the session has no such capture.
+            CaptureStateError: If the camera is not one of the capture's, or its video is there or being copied.
+        """
+        self._require_capture(capture_id)
+        if skipped:  # a copy that waits for this camera would report it as failed later
+            await self._offloader.give_up_away()
+        label = next((c.label for c in self._cameras.values() if c.slot.camera_instance_id == camera_id), None)
+        copy = self._offloader.view()
+        copied_last = copy["capture_id"] == capture_id
+        if self._database is None or (
+                skipped and copied_last and copy["busy"] and copy["cameras"].get(label, {}).get("state") in COMING):
+            raise CaptureStateError("its video is being copied")
+
+        def write() -> None:
+            from posetrak.db.missing_videos import skip_camera  # needs the packages of the application
+
+            with contextlib.closing(sqlite3.connect(self._database)) as conn, conn:
+                conn.execute("PRAGMA foreign_keys = ON")
+                skip_camera(conn, capture_id, camera_id, skipped)
+
+        try:
+            await asyncio.to_thread(write)
+        except ValueError as exc:
+            raise CaptureStateError(str(exc)) from exc
+        if skipped and copied_last and label:
+            self._clear_alert(label, "offload_failed")
+        self._offloader.look_again()
+        self.bus.publish("capture_changed", capture_id=capture_id)
+        self._mirror(capture_id)
+
+    def _require_capture(self, capture_id: str) -> None:
+        if not self._session.execute(
+                "SELECT 1 FROM captures WHERE id = ? AND session_id = ?", (capture_id, self._session_id)).fetchone():
+            raise KeyError(f"capture {capture_id}")
+
+    # -- the beacon or wand --------------------------------------------------
+
+    def timing_targets(self) -> list[dict[str, Any]]:
+        """The beacons and wands that captures can be timed with, each with whether it is the ``chosen`` one."""
+        return self._wand.targets.choices() if self._wand else []
+
+    def choose_timing_target(self, target_id: str) -> None:
+        """Time the captures that start from now on with another beacon or wand; earlier ones keep theirs.
+
+        Raises:
+            CaptureStateError: If a capture is being recorded, or the choice cannot be stored.
+            KeyError: If it is not one of :meth:`timing_targets`.
+        """
+        if self.phase in (CapturePhase.STARTING, CapturePhase.RECORDING, CapturePhase.STOPPING):
+            raise CaptureStateError("the beacon or wand cannot be changed while recording")
+        if self._wand is None:
+            raise KeyError(f"beacon or wand {target_id}")
+        try:
+            self._wand.choose_target(target_id)
+        except OSError as exc:
+            raise CaptureStateError(f"the choice could not be stored: {exc}") from exc
 
     # -- plans ---------------------------------------------------------------
 
@@ -904,6 +1057,7 @@ class CaptureController:
             "phase": str(self.phase),
             "capture_id": self.capture_id,
             "capture": self.capture_info(),
+            "recording_s": self._recording_s(),
             "bookmarks": self.bookmarks(),
             "plans": self.plans(),
             "next_plan_id": self.next_plan_id,
@@ -920,6 +1074,12 @@ class CaptureController:
                 "reason": "Explicit file-backed session required",
             },
         }
+
+    def _recording_s(self) -> float | None:
+        """Seconds since START of the take being recorded; None when none is."""
+        if self.phase != CapturePhase.RECORDING or self._recording_window is None:
+            return None
+        return (_parse_ts(self._clock()) - self._recording_window[0]).total_seconds()
 
     def mode_options(self) -> dict[str, Any]:
         """The setups and modes an operator can choose from, JSON-serializable."""
@@ -986,8 +1146,8 @@ class CaptureController:
             cam.mode = plan[cam.label]
             choice = cam.mode
             if cam.driver.settings_control == "manual" and choice.mode_id and not choice.problem:
-                steps = "; ".join(cam.driver.describe_settings(choice.settings)) or "no settings"
-                text = f"{cam.label}: set the camera to {choice.name} ({steps})"
+                steps = "; ".join(cam.driver.describe_settings(choice.settings))
+                text = f"{cam.label}: {choice.name}" + (f" ({steps})" if steps else "")
                 item_id = _MODE_ITEM + cam.label
                 self._checklist[item_id] = ChecklistItem(item_id, text, cam.label)
                 if self._mode_ticks.get(item_id) != text:

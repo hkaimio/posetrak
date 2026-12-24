@@ -930,14 +930,15 @@ def covers(request, sources, values):
     Returns:
         True if the target and options are the same, except for the number of check windows and whether the
         videos were read quickly, and every video of the analysis is one of the request with the same inputs.
+        Where the file is does not count: the sources name its hash.
     """
     def inputs(request, source, video_id):
         options = camera_timings.own_options(request.get("options", {}), False)
         return camera_timings.camera_input(dict(request, options=options), source, video_id)
 
-    timed = {v["video_id"]: v for v in request["videos"]}
+    timed = {v["video_id"] for v in request["videos"]}
     return all(
-        v["video_id"] in sources and timed.get(v["video_id"], {}).get("path") == v["path"]
+        v["video_id"] in sources and v["video_id"] in timed
         and inputs(values["request"], values["sources"][v["video_id"]], v["video_id"])
         == inputs(request, sources[v["video_id"]], v["video_id"])
         for v in values["request"]["videos"])

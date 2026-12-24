@@ -1,6 +1,6 @@
 # Automatic wand analysis after capture ingestion
 
-The capture daemon can analyze finalized captures when an explicit measured wand target request is configured. Analysis is off by default when no request is configured. It stores analysis/candidate evidence, and selects a `ready` result when the capture has no selected timing (see [Automatic selection](#automatic-selection)). This runs independently
+The capture daemon can analyze finalized captures when an explicit measured wand target request is configured or [chosen on the phone](#choosing-the-beacon-or-wand). Analysis is off without one. It stores analysis/candidate evidence, and selects a `ready` result when the capture has no selected timing (see [Automatic selection](#automatic-selection)). This runs independently
 of person detection, segmentation and Cutie. No new GUI screen or timing consumer behavior is added.
 
 ## Configuration
@@ -27,6 +27,20 @@ and scale provenance must be reviewed. Re-characterize after any mechanical chan
 existing does not prove that it matches the current assembly. The daemon keeps a copy of the target beside the
 session, as `<session>.wand-targets/capture-daemon.json`, where `posetrak sync analyze` finds it. Geometry and provenance must be supplied
 by the operator; presence of a file is not independent physical certification of its measurements.
+
+### Choosing the beacon or wand
+
+The Settings of the capture page list the configured target and those surveyed for the session
+(`<session>.wand-targets/`), with the time and the largest LED error of the survey where the files tell. The client in
+control chooses one by its id (`GET /api/timing-targets`, `PUT /api/timing-target`); a path is never sent. The choice
+holds for captures started afterwards and over a restart, also when `wand_request` changes; choosing the configured
+target again follows the configuration. It is refused while recording. A chosen survey runs with the `options` of `wand_request`.
+
+**A capture keeps the target it was recorded with.** At START the daemon copies the request to `targets/` of the state
+root, named by its content, and notes it for the capture in `targets/index.json`
+(`pipeline/capture/timing_targets.py`). The analysis and every retry read that copy. A capture recorded without any
+target takes the present one when it is retried. To time a capture with a newer survey use `posetrak sync analyze`
+on the computer. One capture has one target.
 
 The optional compatible `sync-device` decoder must be installed as described in
 [Offline wand demonstrator](offline-wand-demonstrator.md). A missing decoder or missing target records
@@ -65,7 +79,7 @@ it one) and is left out. The list is not part of the input identity.
 
 Each camera has its own model, mode, readout and lens; they need not be the same. Measured results exist
 for HERO13 cameras in Linear 4K/120 mode only, so this does not establish the accuracy of other camera
-families or of mixed frame rates. A take in several files per camera is not supported.
+families or of mixed frame rates. A recording in several files per camera is not supported.
 
 A camera whose video arrives while its capture is analysed starts another analysis afterwards, which
 reads only that camera's video. A camera noted for such an analysis (`rerun`) is also taken along when the daemon
@@ -93,7 +107,7 @@ the earlier ones stay. The same cameras always give the same bundle.
 with the reason, when
 
 - its recording starts more than 10 s away from the time logged for it, or shares no moment with the group
-  that the cameras timed before belong to: its video is of another take;
+  that the cameras timed before belong to: its video is of another capture;
 - its analysis failed twice;
 - it is what makes the timing need a look, and the timing of the others is usable without it.
 
@@ -233,11 +247,9 @@ in the record and in the log.
 | 1 of 5 cameras timed | stored, but a timing needs two |
 | Not timed: *reason* | not analysed or failed, with the command or action that fixes it |
 
-The phone page shows the last capture's timing between takes; tapping it lists every camera with its state.
-Beside it are the other captures that are being timed or wait for it. When such a capture gets its result while
-a later one is the newest (`newest_then`), the result stays on the page until the take after the next one starts.
-Earlier captures that someone should look at are one line. While a take is recording only the captures being
-timed are shown, as "Paused while recording". No timing state blocks arming.
+The page of a capture on the phone shows its timing with every camera, and the beacon or wand it was made with. The list
+of captures marks those that someone should look at. While a capture is recorded nothing about other captures is shown.
+No timing state blocks arming.
 
 Read it without a GUI:
 

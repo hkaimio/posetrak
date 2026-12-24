@@ -13,7 +13,7 @@ main(async () => {
   await a.tap("Take control");
   for (const label of ["cam0", "cam1"]) await camera(label, { delay: 2 });
   await a.tap("Arm for next capture");
-  await a.see("No beacon or wand is chosen"); // a warning that stops nobody
+  await a.see("No beacon"); // a warning that stops nobody
   await a.wait(`[...document.querySelectorAll(".path code")].some((c) => c.textContent.endsWith("videos"))`);
   await a.tap("START 3 cameras");
   await a.tap("BOOKMARK");
@@ -150,8 +150,8 @@ main(async () => {
 
   // A camera whose mode is set by hand is asked for on the next capture's page.
   await a.go("#/next");
-  await a.inject(`state.checklist = [{ id: "mode:cam1", label: "cam1: set the camera to 4K 120", camera: "cam1", done: false }];`);
-  await a.see("cam1: set the camera to 4K 120");
+  await a.inject(`state.checklist = [{ id: "mode:cam1", label: "cam1: 4K 120 (fps 120)", camera: "cam1", done: false }];`);
+  await a.see("cam1: 4K 120 (fps 120)");
   assert.equal(await a.count(".checklist input:not(:disabled)"), 1);
   await a.js("history.back()");
   await a.see("By hand");

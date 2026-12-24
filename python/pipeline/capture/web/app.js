@@ -369,8 +369,8 @@ function TimingSource({ target }) {
   return target
     ? html`<p>Timing from ${target.beacon ? "beacon" : "wand"} <b>${target.id}</b></p>`
     : html`
-        <div class="banner warn"><strong>⚠ No beacon or wand is chosen</strong>
-          The cameras will not be timed. You can record all the same. <a href="#/settings/timing">Choose one</a></div>`;
+        <div class="banner warn"><strong>⚠ No beacon</strong>
+          This capture will not be timed. <a href="#/settings/timing">Choose a beacon</a></div>`;
 }
 
 // The choice of the beacon or wand, from those the computer knows.
@@ -421,7 +421,7 @@ function FolderPath({ path }) {
 // Where the videos of the coming captures go.
 const Destination = ({ offload }) =>
   !offload.available ? html`<p class="muted">Copying is not set up on the computer: the videos stay on the cameras.</p>`
-    : offload.destination && html`<p class="muted">Captures go to this folder on the computer${offload.auto ? "" : ", when you copy them"}:</p><${FolderPath} path=${offload.destination} />`;
+    : offload.destination && html`<p class="muted">Capture directory on the computer:</p><${FolderPath} path=${offload.destination} />`;
 
 // Whether the capture's folder can be copied to another computer as it is.
 function FolderLine({ view, onWrite }) {
@@ -553,7 +553,8 @@ function NoteSheet({ bookmark, onSave, onClose }) {
 function Checklist({ items, canControl, onTick }) {
   if (!items.length) return null;
   return html`
-    <h2>${items.some((i) => !i.done) && "⚠ "}Set by hand, then tick</h2>
+    <h2>${items.some((i) => !i.done) && "⚠ "}Check mode on the camera</h2>
+    <p class="muted">Posetrak cannot set it.</p>
     <div class="checklist">
       ${items.map(
         (i) => html`
@@ -595,7 +596,7 @@ function PageTop({ state, page }) {
 // At the bottom of the pages other than the next capture's: the way to that page. It arms the cameras, and once
 // they are being armed it only leads there, also for those who are not in control.
 function NextBar({ state, perms, busy, act, arm }) {
-  if (nextIsOpen(state)) return html`<div class="bottom"><a class="nav open" href="#/next">Go to the next capture · ${PHASE[state.phase]}</a></div>`;
+  if (nextIsOpen(state)) return html`<div class="bottom"><a class="nav open" href="#/next">${state.phase === "armed" ? "Cameras armed" : "Arming cameras…"} · back to capture</a></div>`;
   if (!arm) return null;
   return html`
     <div class="bottom">
@@ -727,7 +728,7 @@ function NextPage({ state, perms, busy, setup, next, setNext, act }) {
     ${leftOut(state).map(
       (c) => html`
         <div key=${c.label} class="left-out"><span>– ${c.label} is left out</span>
-          <button class="small" disabled=${!can} onClick=${() => act.takeIn(c.label)}>Use ${c.label} again</button></div>`,
+          <button class="small" disabled=${!can} onClick=${() => act.takeIn(c.label)}>Use ${c.label}</button></div>`,
     )}
     <${Checklist} items=${state.checklist} canControl=${perms.mine} onTick=${act.tick} />
     <${TimingSource} target=${state.target} />

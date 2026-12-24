@@ -35,7 +35,7 @@ main(async () => {
   for (const p of [a, b]) await p.see("cam2 is left out");
   await b.reload();
   await b.see("cam2 is left out");
-  await a.tap("Use cam2 again");
+  await a.tap("Use cam2");
   await a.see("cam2: link down"); // still off
   await camera("cam2", { on: true });
   await a.tap("Arm cameras");
@@ -53,11 +53,11 @@ main(async () => {
   await a.type("[aria-label=Name]", "Walk");
   for (const page of ["Captures", "Settings"]) {
     await a.js(`[...document.querySelectorAll("nav.top a")].find((l) => l.textContent.startsWith("${page}")).click()`);
-    await a.see("Go to the next capture · armed");
+    await a.see("Cameras armed · back to capture");
     assert.equal(await a.js(`document.querySelector("nav.top [aria-current]").textContent`), page);
     assert.equal(await a.count(".bottom > *"), 1);
     await a.reload();
-    await a.see("Go to the next capture · armed");
+    await a.see("Cameras armed · back to capture");
   }
   await a.js("history.back()");
   await a.at("#/captures$");
@@ -167,7 +167,7 @@ main(async () => {
   // where it is and is shown the way.
   await b.tap("Arm for next capture");
   await b.at("#/next$");
-  await a.see("Go to the next capture");
+  await a.see("back to capture");
   assert.equal(await a.js("location.hash"), first);
   await b.type("[aria-label=Name]", "Turn");
   await b.tap("START 2 cameras");

@@ -1146,8 +1146,8 @@ class CaptureController:
             cam.mode = plan[cam.label]
             choice = cam.mode
             if cam.driver.settings_control == "manual" and choice.mode_id and not choice.problem:
-                steps = "; ".join(cam.driver.describe_settings(choice.settings)) or "no settings"
-                text = f"{cam.label}: set the camera to {choice.name} ({steps})"
+                steps = "; ".join(cam.driver.describe_settings(choice.settings))
+                text = f"{cam.label}: {choice.name}" + (f" ({steps})" if steps else "")
                 item_id = _MODE_ITEM + cam.label
                 self._checklist[item_id] = ChecklistItem(item_id, text, cam.label)
                 if self._mode_ticks.get(item_id) != text:

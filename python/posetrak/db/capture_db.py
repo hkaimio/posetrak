@@ -174,6 +174,7 @@ class Merge:
     #: What the folder's capture.db knows, so that an older entry of its capture.json is not taken again:
     #: capture_videos.id, capture_bookmarks.id -> updated_at, candidate ids of the timings.
     known_videos: set[str] = field(default_factory=set)
+    known_files: set[Path] = field(default_factory=set)  # where the folder has those videos
     known_bookmarks: dict[str, str] = field(default_factory=dict)
     known_timings: set[str] = field(default_factory=set)
 
@@ -863,6 +864,7 @@ class _Import:
         """Point the videos to files that exist, and check the content of those that just arrived."""
         for row in self._rows(self.source, "capture_videos"):
             self.merge.known_videos.add(row["id"])
+            self.merge.known_files.add(Path(self._path(row["file_path"])).resolve())
             here = self._here("capture_videos", row)
             if here is None:
                 continue

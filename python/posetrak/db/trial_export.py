@@ -16,7 +16,7 @@ validation.  Either way each destination is written in one transaction.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -65,6 +65,7 @@ class ExportResult:
     tables: list[TableResult] = field(default_factory=list)
     # What the destination lacks or keeps its own version of, as sentences.
     notes: list[str] = field(default_factory=list)
+    differences: list = field(default_factory=list)  # an import's capture_db.Difference list
 
     @property
     def success(self) -> bool:
@@ -319,30 +320,45 @@ def import_trials(
     anchor: AnchorSpec | None = None,
     *,
     skip_tables: set[str] = frozenset(),
+    use_source: Collection[str] = (),
     dry_run: bool = False,
     on_progress: Callable[[str], None] | None = None,
 ) -> ExportResult:
-    """Import rows from *src* (a previously exported session DB) into *dst_session*.
+    """Import what is new in *src* (a previously exported session DB) into *dst_session*.
+
+    An item that is here already stays as it is; see :func:`~posetrak.db.transfer_writer.import_new`.
 
     If *dst_registry* is also provided, the camera/skeleton/config registry
     tables are mirrored there as well.
 
-    When *dry_run* is ``True``, rows are counted but not written; the result
-    reports how many rows would be copied.
+    *use_source* names listed differences for which the source's version is taken.
+    When *dry_run* is ``True``, the import is made and undone, so that the result is
+    that of the real one; without a *dst_session* the rows are only counted.
     """
     if anchor is None:
         anchor = AnchorSpec()
 
     plan = prepare_transfer(src, anchor, ExportScope.FULL, skip_tables=skip_tables)
-    if plan.table_copy:
-        return _copy_table_plan(src, dst_session, plan, anchor, dry_run=dry_run,
-                                dst_registry=dst_registry, on_progress=on_progress)
-    return _copy_policy_plan(dst_session, plan, anchor, dry_run=dry_run,
-                             dst_registry=dst_registry, on_progress=on_progress)
+    def write(rows, session=dst_session, **options):
+        if plan.table_copy:
+            return _copy_table_plan(src, session, rows, anchor, on_progress=on_progress, **options)
+        return _copy_policy_plan(session, rows, anchor, on_progress=on_progress, **options)
+
+    if dst_session is None:
+        return write(plan, dry_run=dry_run, dst_registry=dst_registry)
+    from .transfer_writer import import_new
+
+    if dry_run and dst_registry is not None:  # refused here if the registry refuses it
+        write(plan, None, dry_run=True, dst_registry=dst_registry)
+    result, differences = import_new(
+        dst_session, src, plan, use_source=use_source, dry_run=dry_run,
+        write=lambda new: write(new, dst_registry=None if dry_run else dst_registry, mirror=plan))
+    result.differences = differences
+    return result
 
 
-def _copy_table_plan(src, dst, plan, anchor, *, dry_run=False, dst_registry=None, on_progress=None):
-    """The session and the registry mirror each commit on their own connection, in that order."""
+def _copy_table_plan(src, dst, plan, anchor, *, dry_run=False, dst_registry=None, mirror=None, on_progress=None):
+    """Write the session, then the registry on its own connection from *mirror*, or else from the plan."""
     from .transfer_plan import TransferError
     from .transfer_writer import copy_tables
 
@@ -351,8 +367,8 @@ def _copy_table_plan(src, dst, plan, anchor, *, dry_run=False, dst_registry=None
     result = ExportResult(anchor, notes=list(plan.notes))
 
     def write(connection, registry):
-        report = copy_tables(connection, src, plan, registry=registry, dry_run=dry_run,
-                             on_progress=on_progress)
+        report = copy_tables(connection, src, mirror if registry and mirror else plan, registry=registry,
+                             dry_run=dry_run, on_progress=on_progress)
         result.tables += [TableResult(c.table, c.rows) for c in report.counts]
         result.tables += [TableResult(table, 0, reason) for table, reason in report.errors]
         result.notes += [f"registry: {note}" if registry else note for note in report.notes]
@@ -365,8 +381,8 @@ def _copy_table_plan(src, dst, plan, anchor, *, dry_run=False, dst_registry=None
             write(dst_registry, True)
         except TransferError as error:
             raise TransferError(
-                f"The session was written; the registry mirror was rolled back: {error}",
-                code="session_committed_registry_failed", table=error.table,
+                f"Nothing was written, as the registry mirror failed: {error}",
+                code="registry_failed", table=error.table,
             ) from error
     return result
 
@@ -437,8 +453,8 @@ def prepare_policy_transfer(src, anchor, scope, *, skip_tables=frozenset(), incl
     return build_plan(src, roots, scope.value, skip_tables=skip_tables, include_cache=include_cache)
 
 
-def _copy_policy_plan(dst, plan, anchor, *, dry_run=False, dst_registry=None, on_progress=None):
-    """Session atomicity; an optional registry mirror commits on its own connection."""
+def _copy_policy_plan(dst, plan, anchor, *, dry_run=False, dst_registry=None, mirror=None, on_progress=None):
+    """Session atomicity; an optional registry mirror (of *mirror*, or else the plan) commits on its own connection."""
     from .transfer_plan import REGISTRY_TABLES, TransferError, validate_destination
     from .registry_items import follow_plan
     from .transfer_writer import execute_plan
@@ -461,7 +477,7 @@ def _copy_policy_plan(dst, plan, anchor, *, dry_run=False, dst_registry=None, on
         registry_path = dst_registry.execute("PRAGMA database_list").fetchone()[2]
         if session_path and session_path == registry_path:
             raise TransferError("Registry mirror must use a different database", code="invalid_destination")
-        registry_plan = follow_plan(dst_registry, plan)
+        registry_plan = follow_plan(dst_registry, mirror or plan)
         validate_destination(dst_registry, registry_plan, registry=True)
         if dst_registry.execute("PRAGMA foreign_key_check").fetchone():
             raise TransferError("Registry has foreign-key violations", code="foreign_key_violation")

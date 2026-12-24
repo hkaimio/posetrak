@@ -258,6 +258,13 @@ uv sync --group tools         # standalone utility scripts in python/tools/
 uv sync --group docs          # MkDocs + Material — to build this site locally
 ```
 
+The capture daemon also needs `exiftool`, which `uv` does not install. Check with `exiftool -ver`:
+
+```bash
+winget install OliverBetz.ExifTool          # Windows; then open a new terminal
+sudo apt install libimage-exiftool-perl     # Ubuntu
+```
+
 **`uv sync` removes what you do not name.** It makes the environment hold the base install and exactly the
 groups of this command, so name every group you use each time:
 

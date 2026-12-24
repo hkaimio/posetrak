@@ -293,6 +293,14 @@ test("alerts about copying belong to the capture copied last, and to no camera t
   assert.equal(generalAlerts({ alerts: [{ kind: "other", camera: null, message: "m" }] }).length, 1);
 });
 
+test("a missing exiftool is told on the first page and in the settings only", () => {
+  const s = { ...initialState(), alerts: [{ kind: "exiftool_missing", camera: null, message: "m" }] };
+  assert.equal(generalAlerts(s, "captures").length, 1);
+  assert.equal(generalAlerts(s, "settings").length, 1);
+  assert.deepEqual(generalAlerts(s, "next"), []);
+  assert.deepEqual(generalAlerts({ ...s, phase: "recording" }, "captures"), []);
+});
+
 test("the list has the capture on the page before it is read again, with its newest name", () => {
   let s = reduce(initialState(), snapshot({ phase: "stopped", capture_id: "d", capture: { number: 4, label: "new", notes: "", started_utc: null, plan_id: null } }));
   assert.deepEqual(captureList(s).map((c) => [c.number, c.label]), [[4, "new"]]);

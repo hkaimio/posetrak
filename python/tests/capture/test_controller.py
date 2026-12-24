@@ -477,3 +477,19 @@ def test_manual_driver_cameras_work_in_the_controller(tmp_path: Path) -> None:
     (ev,) = get_capture_events(session, ctl.capture_id)
     assert ev.confidence == "manual" and ev.status == "ok"
     session.close()
+
+
+@pytest.mark.parametrize("found", [None, "/usr/bin/exiftool"])
+def test_a_missing_exiftool_is_told_when_the_daemon_starts(make_rig, tmp_path, monkeypatch, caplog, found) -> None:
+    monkeypatch.setattr("pipeline.capture.service.shutil.which", lambda name: found)
+    rig = make_rig(offload_dir=tmp_path / "videos")
+
+    async def go():
+        await rig.ctl.connect()
+        alerts = rig.ctl.snapshot()["alerts"]
+        await rig.ctl.close()
+        return alerts
+
+    alerts = run(go())
+    assert [a["kind"] for a in alerts] == ([] if found else ["exiftool_missing"])
+    assert ("install exiftool" in caplog.text) == (not found)

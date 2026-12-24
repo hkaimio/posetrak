@@ -323,7 +323,10 @@ export function tileView(state, cam) {
 }
 
 // Alerts that belong to no camera and no capture.
-export const generalAlerts = (state) => state.alerts.filter((a) => !a.camera && !COPY_ALERTS.includes(a.kind));
+// What is missing on the computer is shown where there is time to read it: with the list and the settings.
+export const generalAlerts = (state, page) =>
+  state.alerts.filter((a) => !a.camera && !COPY_ALERTS.includes(a.kind)
+    && (a.kind !== "exiftool_missing" || (!isTaking(state) && ["captures", "settings"].includes(page))));
 
 const byLabel = (a, b) => a.label.localeCompare(b.label);
 export const allCameras = (state) => Object.values(state.cameras).sort(byLabel);

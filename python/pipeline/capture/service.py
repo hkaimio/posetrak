@@ -23,6 +23,7 @@ import datetime
 import enum
 import json
 import logging
+import shutil
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
@@ -303,11 +304,16 @@ class CaptureController:
             on_copied=self._mirror,
             on_alert=lambda camera, kind, message, active: self._toggle_alert(camera, kind, active, message),
         )
+        #: whether copied videos are read with exiftool, which tells their capture mode
+        self._reads_modes = offload_dir is not None and offload_registrar is None
 
     # -- lifecycle ---------------------------------------------------------
 
     async def connect(self) -> None:
         """Bring all drivers up. A driver that fails to connect leaves its camera faulted."""
+        self._toggle_alert(None, "exiftool_missing", self._reads_modes and shutil.which("exiftool") is None,
+                           "Captures will not be timed: install exiftool (exiftool.org) on the computer and restart "
+                           "posetrak-capture.")
         if self._wand:
             self._wand.start()
         for cam in self._cameras.values():

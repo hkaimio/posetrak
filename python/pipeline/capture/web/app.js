@@ -939,7 +939,7 @@ function App() {
       ${!taking && !state.connected && html`<${Connection} state=${state} />`}
       ${error &&
       html`<div class="banner bad"><div class="row"><span>${error}</span><button class="small" onClick=${() => setError(null)}>OK</button></div></div>`}
-      ${generalAlerts(state).map((a) => html`<div class="banner bad" key=${a.kind}><strong>⚠ ${a.kind.replaceAll("_", " ")}</strong>${a.message}</div>`)}
+      ${generalAlerts(state, route.page).map((a) => html`<div class="banner bad" key=${a.kind}><strong>⚠ ${a.kind.replaceAll("_", " ")}</strong>${a.message}</div>`)}
       ${!taking && html`<${PageTop} state=${state} page=${route.page} />`}
       ${!taking && html`<${CameraWall} state=${state} link=${true} />`}
       ${taking ? page : html`<div class="content" key=${route.page}>${page}</div>`}

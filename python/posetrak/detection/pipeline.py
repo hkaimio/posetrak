@@ -559,7 +559,7 @@ class DetectionPipeline:
         """Create the run and process every camera.
 
         On policy timing the frame list of each source video is established before the run is created, from a
-        stored verified index or by decoding the file in full. *on_prepare* is called with (camera label,
+        stored verified index, from its packets or by decoding the file in full. *on_prepare* is called with (camera label,
         text saying what is happening) during that.
         """
         box_source, estimator = self._box_source, self._estimator
@@ -640,7 +640,7 @@ class DetectionPipeline:
         return cameras
 
     def _prepare_native_sources(self, on_prepare=None):
-        from posetrak.analysis.native_source import NativeSource, NativeSourceError
+        from posetrak.analysis.native_source import NativeSource, scan_all
         from posetrak.analysis.video_index import SessionIndexProvider
         from posetrak.db.detection_producers import DetectionProducerRepository
         from posetrak.sync.policy_frames import camera_timing, detection_ordinals
@@ -656,29 +656,25 @@ class DetectionPipeline:
                                           self._time_start_s, self._time_end_s)
             planned[camera.file_path] = (camera, ordinals)
 
-        sources = {}
-        for path, (camera, ordinals) in planned.items():
-            if not ordinals:
-                continue
-            label = camera.label or camera.camera_instance_id
-            said = []
-
-            def say(text):
-                said.append(text)
-                if on_prepare:
-                    on_prepare(camera.label, text)
-
-            source = NativeSource(path, camera.shot_video_id, cancelled=self._stop_event.is_set,
-                                  index_provider=SessionIndexProvider(self._session))
-            try:
-                index = source.scan(report=say)
-                repository.verify_index(self._native_job, index)
-            except NativeSourceError as exc:
-                raise ValueError(f"Camera {label}: {exc}") from exc
-            sources[path] = (source, index, ordinals)
-            say(f"{said[-1]}; waiting for frames")
-        if not sources:
+        planned = {path: plan for path, plan in planned.items() if plan[1]}
+        if not planned:
             raise ValueError("No policy frames in the requested shared-time interval")
+        ledgers = {video.video_id: video.ledger for video in self._native_job.policy.configuration.videos}
+        readers = [NativeSource(path, camera.shot_video_id, cancelled=self._stop_event.is_set,
+                                index_provider=SessionIndexProvider(self._session),
+                                timing_ledger=ledgers[camera.shot_video_id])
+                   for path, (camera, _) in planned.items()]
+        labels = {camera.shot_video_id: camera.label for camera, _ in planned.values()}
+
+        def say(source, text):
+            if on_prepare:
+                on_prepare(labels[source.video_id], text)
+
+        sources = {}
+        for (path, (_, ordinals)), source, index in zip(planned.items(), readers, scan_all(readers, report=say)):
+            repository.verify_index(self._native_job, index)
+            sources[path] = (source, index, ordinals)
+            say(source, "waiting for frames")
         return sources
 
     @staticmethod

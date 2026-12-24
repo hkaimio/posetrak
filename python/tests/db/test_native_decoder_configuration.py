@@ -272,6 +272,10 @@ def test_cancel_during_threaded_index_publishes_no_run_and_releases_decoder(
         finally:
             closed.append(True)
 
+    def no_packet_list(*args, **kwargs):
+        raise NativeSourceError("decode it", "frame_mismatch")
+
+    monkeypatch.setattr("posetrak.analysis.native_source.packet_index", no_packet_list)
     monkeypatch.setattr(VideoFrames, "__iter__", cancel_mid_index)
     with sqlite3.connect(f.path) as conn:
         conn.row_factory = sqlite3.Row

@@ -675,7 +675,7 @@ class DotDetectionWindow(ToolWindow):
         self._job = DotRunJob(self._session_path, self._capture_id, self._sync_id, start, end, cameras,
                               self.options(), trial_id=self._trial_id, attach=self._attach_items, replace=replace)
         self._job.camera_frames.connect(self._on_frames)
-        self._job.preparing.connect(lambda _label, _text: self._on_preparing())
+        self._job.preparing.connect(self._on_preparing)
         self._job.attached.connect(self._on_attached)
         self._job.stopped.connect(self._on_stopped)
         self._job.finished.connect(self._on_finished)
@@ -683,8 +683,8 @@ class DotDetectionWindow(ToolWindow):
         self.progress.start()
         self._job.start()
 
-    def _on_preparing(self) -> None:
-        self.progress.set_done(self._share(), f"preparing backgrounds {len(self._frames)}/{len(self.cameras())}")
+    def _on_preparing(self, _camera: str, text: str) -> None:
+        self.progress.set_done(self._share(), text)
 
     def _share(self) -> float:
         cameras = max(len(self.cameras()), 1)

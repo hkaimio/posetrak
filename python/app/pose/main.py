@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
@@ -67,7 +68,34 @@ class _ComboBox(QComboBox):
 # ---------------------------------------------------------------------------
 
 
-class DetectionJob(BackgroundJob):
+class _StoppableDetection(BackgroundJob):
+    """A detection job that can be cancelled. A subclass's ``_detect`` returns the run's id."""
+
+    # the run was cancelled; neither finished nor error follows
+    stopped = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._stop = threading.Event()
+
+    def cancel(self) -> None:
+        """Make the run stop at the next frame; ``stopped`` is emitted then."""
+        self._stop.set()
+
+    def run(self):
+        """Detect; ends with ``finished``, ``stopped`` or ``error``."""
+        try:
+            run_id = self._detect()
+        except InterruptedError:
+            if not self._stop.is_set():
+                raise
+        if self._stop.is_set():
+            self.stopped.emit()
+        else:
+            self.finished.emit(run_id)
+
+
+class DetectionJob(_StoppableDetection):
     # cameras_done, cameras_total, phase label -- the label distinguishes
     # the pose-detection pass from the (separate, later) hand-refinement
     # pass, since both drive the same "N/M cameras" indicator and it would
@@ -87,7 +115,7 @@ class DetectionJob(BackgroundJob):
 
     # camera label, frames done, frames to do
     camera_frames = Signal(str, int, int)
-    # camera label, verified -- the source verification before a run on policy timing
+    # camera label, what is done with its video before the run's first frame
     preparing = Signal(str, str)
     # what a run with boxes from segmentation masks did not cover
     summary = Signal(str)
@@ -126,7 +154,15 @@ class DetectionJob(BackgroundJob):
         self._candidates = candidates
         self._policy_trial_id = policy_trial_id
 
-    def run(self):
+    def _detect(self) -> str:
+        """Run the detection on a session connection of its own.
+
+        Returns:
+            The detection run's id.
+
+        Raises:
+            InterruptedError: If the job was cancelled before the run was created.
+        """
         from posetrak.db.db import open_session
         from posetrak.detection.pipeline import DetectionPipeline
         from posetrak.detection.pose_model_choice import create_estimator
@@ -179,10 +215,7 @@ class DetectionJob(BackgroundJob):
             def on_camera_done(done: int, total: int) -> None:
                 self.camera_progress.emit(done, total, "Pose detection")
 
-            policy_options, policy_callbacks = {}, {}
-            if self._policy_trial_id is not None:
-                policy_options["trial_id"] = self._policy_trial_id
-                policy_callbacks["on_prepare"] = self.preparing.emit
+            policy_options = {} if self._policy_trial_id is None else {"trial_id": self._policy_trial_id}
 
             pipeline = DetectionPipeline(
                 session=session,
@@ -193,9 +226,11 @@ class DetectionJob(BackgroundJob):
                 box_source=box_source,
                 estimator=est,
                 hand_pass=hand_pass,
+                stop_event=self._stop,
                 **policy_options,
             )
-            result = pipeline.run(on_progress=on_progress, on_camera_done=on_camera_done, **policy_callbacks)
+            result = pipeline.run(on_progress=on_progress, on_camera_done=on_camera_done,
+                                  on_prepare=self.preparing.emit)
 
             summary = [line for line in [result.mask_coverage_summary()] if line]
             if persons_ordered is not None and result.status == "complete":
@@ -219,11 +254,10 @@ class DetectionJob(BackgroundJob):
             # run). Emitting `finished` only after this returns guarantees
             # the main thread never observes this connection mid-teardown.
             session.close()
+        return result.detection_run_id
 
-        self.finished.emit(result.detection_run_id)
 
-
-class MarkerDetectionJob(BackgroundJob):
+class MarkerDetectionJob(_StoppableDetection):
     """Background job wrapping MarkerDetectionPipeline for one capture
     object (marker-based-mocap design doc §7.1) -- the
     marker-run counterpart to DetectionJob above. Same signal shapes
@@ -254,7 +288,8 @@ class MarkerDetectionJob(BackgroundJob):
         self._min_marker_perimeter_rate = min_marker_perimeter_rate
         self._frame_step = frame_step
 
-    def run(self):
+    def _detect(self) -> str:
+        """Run the detection on a session connection of its own; returns the detection run's id."""
         from posetrak.db.db import open_session
         from posetrak.detection.marker_pipeline import load_pipeline_for_capture_object
 
@@ -268,6 +303,7 @@ class MarkerDetectionJob(BackgroundJob):
                 time_end_s=self._time_end_s,
                 min_marker_perimeter_rate=self._min_marker_perimeter_rate,
                 frame_step=self._frame_step,
+                stop_event=self._stop,
             )
 
             def on_progress(done: int, total: int, cam_id: str) -> None:
@@ -276,15 +312,14 @@ class MarkerDetectionJob(BackgroundJob):
 
             result = pipeline.run(
                 on_progress=on_progress,
-                on_prepare=lambda cam_id, text: self.progress.emit(0, f"{cam_id}  {text}"))
+                on_prepare=lambda _camera, text: self.progress.emit(0, text))
             for i, _camera in enumerate(result.cameras_processed, start=1):
                 self.camera_progress.emit(i, len(result.cameras_processed), "Marker detection")
         finally:
             # Same close-before-finished ordering as DetectionJob, and for
             # the same reason -- see its own finally block's comment.
             session.close()
-
-        self.finished.emit(result.detection_run_id)
+        return result.detection_run_id
 
 
 # ---------------------------------------------------------------------------
@@ -825,6 +860,7 @@ class PoseExtractionWindow(QMainWindow):
         )
         self._job.progress.connect(self._on_job_progress)
         self._job.camera_progress.connect(self._on_camera_progress)
+        self._job.preparing.connect(lambda _camera, text: self._total_progress_label.setText(text))
         self._job.finished.connect(self._on_job_finished)
         self._job.error.connect(self._on_job_error)
         self._job.start()

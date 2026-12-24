@@ -470,8 +470,8 @@ def test_run_shows_elapsed_and_left_and_ends_with_one_line(window, monkeypatch):
     assert job.running and window.run_button.text() == "Stop" and not window.side.isEnabled()
     assert job.args[:6] == (str(window._session_path), "cap1", "sync1", 0, 10, ["cam_A", "cam_B"])
     assert job.kwargs["trial_id"] == "trial1" and [i.person for i in job.kwargs["attach"]] == ["Alice"]
-    job.preparing.emit("cam_A", "background")
-    assert "preparing backgrounds" not in window.progress.text() or "elapsed" in window.progress.text()
+    job.preparing.emit("cam_A", "video 1 of 2: reading the frame list")
+    assert "elapsed · video 1 of 2: reading the frame list" in window.progress.text()
     job.camera_frames.emit("cam_A", 600, 1200)
     job.camera_frames.emit("cam_B", 1200, 1200)
     assert window.stage.views["cam_A"].progress == 0.5 and window.stage.views["cam_B"].progress == 1.0

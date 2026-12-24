@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The video index on synthetic videos: proof, refusals, storage and staleness."""
 
+import dataclasses
 from fractions import Fraction
 import json
 import os
@@ -14,7 +15,7 @@ import pytest
 
 from posetrak.analysis import video_index as service
 from posetrak.analysis.decoder_configuration import DecoderConfiguration
-from posetrak.analysis.native_source import NativeSource, scan_all
+from posetrak.analysis.native_source import NativeSource, packet_index, percent_reporter, scan_all
 from posetrak.analysis.native_video import FrameIdentity, VideoFrames
 from posetrak.analysis.video_index import IndexStatus, Refusal, VideoIndexRefused
 from posetrak.cli.main import main
@@ -426,7 +427,7 @@ def test_scan_all_equals_one_scan_per_file_and_stores_each(good_video, tmp_path)
     found = scan_all(sources, report=lambda source, text: said.append((source.video_id, text)))
     assert found == [NativeSource(p, f"video{i}").scan() for i, p in enumerate(paths)]
     for i in range(2):
-        assert (f"video{i}", "frame list stored for next time") in said
+        assert (f"video{i}", f"video {i + 1} of 2: frame list stored for next time") in said
         assert storage.load_index(conn, f"video{i}").index == service.build_index(paths[i]).index
     assert scan_all(sources) == found
 
@@ -512,6 +513,60 @@ def test_a_pass_of_another_file_content_is_refused(good_video, tmp_path):
     assert service.verified_index(conn, "video0").status == IndexStatus.ABSENT
 
 
+@pytest.mark.parametrize("options", [{"use_editlist": "0"}, {}], ids=["b-frames", "edit-list"])
+def test_scan_takes_the_timings_frame_list_from_the_packets(tmp_path, monkeypatch, options):
+    path = write_video(tmp_path / "v.mp4", options=options)
+    conn = session_with(tmp_path, path)
+    full = NativeSource(path, "video0").scan()
+    keys = [f.ordinal for f in service.build_index(path).index.frames if f.is_keyframe]
+    forbid_decoding(monkeypatch)
+    said = []
+    source = NativeSource(path, "video0", index_provider=service.SessionIndexProvider(conn),
+                          timing_ledger=full.ledger)
+    assert source.scan(report=said.append) == full
+    assert list(source.key_frames) == keys
+    assert said[1:] == ["reading the frame list", "frame list read"]
+    assert storage.load_index(conn, "video0") is None  # only a complete decode is stored
+
+
+def test_scan_decodes_a_file_whose_packets_give_another_list_than_its_timing(good_video, tmp_path):
+    full = NativeSource(good_video, "video0").scan()
+    frames = full.ledger.frames
+    ledger = dataclasses.replace(full.ledger, frames=frames[:-1])
+    with pytest.raises(ValueError, match="another frame list"):
+        packet_index(good_video, "video0", ledger)
+    with pytest.raises(ValueError, match="not the one that was timed"):
+        packet_index(good_video, "video0", dataclasses.replace(full.ledger, source_sha256="0" * 64))
+    conn = session_with(tmp_path, good_video)
+    index, said = scan_with_provider(conn, good_video, timing_ledger=ledger)
+    assert index == full and said[-1] == "frame list stored for next time"
+
+
+def test_the_time_left_is_told_once_the_speed_is_known(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr("posetrak.analysis.native_source.time.monotonic", lambda: now[0])
+    said = []
+    report = percent_reporter(said.append)
+    now[0] = 101
+    report(10, 1000)
+    now[0] = 110
+    report(100, 1000)
+    assert said == ["checking video: 1 % (10 of 1000 frames)",
+                    "checking video: 10 % (100 of 1000 frames), about 1:30 left"]
+
+
+def test_an_interrupted_scan_of_several_files_stops_every_decode(tmp_path):
+    paths = [write_video(tmp_path / f"long{i}.mkv", codec="ffv1", pts=range(520)) for i in range(2)]
+    sources = [NativeSource(p, f"video{i}") for i, p in enumerate(paths)]
+
+    def interrupt(source, text):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        scan_all(sources, report=interrupt)
+    assert all(source.cancelled() for source in sources)
+
+
 def test_scan_reports_the_percent_of_the_frames_decoded(tmp_path):
     path = write_video(tmp_path / "long.mkv", codec="ffv1", pts=range(700))
     said = []
@@ -528,9 +583,10 @@ def test_scan_all_reports_each_file_percent_on_the_calling_thread(tmp_path):
     scan_all(sources, report=lambda source, text:
              said.append((source.video_id, text, threading.current_thread())))
     assert {t for _, _, t in said} == {threading.current_thread()}
-    for video in ("video0", "video1"):
-        assert [t for v, t, _ in said if v == video] == [
-            "checking video: 49 % (256 of 520 frames)", "checking video: 98 % (512 of 520 frames)"]
+    for i in range(2):
+        assert [t for v, t, _ in said if v == f"video{i}"] == [
+            f"video {i + 1} of 2: checking video: 49 % (256 of 520 frames)",
+            f"video {i + 1} of 2: checking video: 98 % (512 of 520 frames)"]
 
 
 def test_wand_reader_reports_progress_and_records_only_its_first_complete_pass(

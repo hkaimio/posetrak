@@ -108,8 +108,9 @@ class _Estimator:
         return {}
 
 
-def _run_job(monkeypatch, tmp_path, config, **kwargs):
-    """Run a DetectionJob in this thread with stand-in models; return its signals."""
+def _run_job(monkeypatch, tmp_path, config, cancel_at=None, **kwargs):
+    """Run a DetectionJob in this thread with stand-in models; return its signals. It is cancelled when a text of its
+    preparation ends with *cancel_at*."""
     monkeypatch.setattr("posetrak.detection.backends_rtmdet.YOLOXDetector",
                         lambda **kw: type("D", (), {"device": "cpu"})())
     monkeypatch.setattr("posetrak.detection.box_sources.YoloxBoxSource", lambda detector: _Boxes())
@@ -121,6 +122,10 @@ def _run_job(monkeypatch, tmp_path, config, **kwargs):
     job.finished.connect(seen["finished"].append)
     job.error.connect(seen["error"].append)
     job.preparing.connect(lambda *a: seen["preparing"].append(a))
+    seen["stopped"] = []
+    job.stopped.connect(lambda: seen["stopped"].append(True))
+    if cancel_at:
+        job.preparing.connect(lambda _label, text: text.endswith(cancel_at) and job.cancel())
     job.camera_frames.connect(lambda *a: seen["frames"].append(a))
     job.camera_progress.connect(lambda *a: seen["cameras"].append(a[:2]))
     job.run()
@@ -166,8 +171,13 @@ def test_dialog_fixes_config_and_range_and_marks_2d_only_cameras(qapp, tmp_path,
     assert (job._sync_config_id, job._time_start_s, job._time_end_s) == (config, _START_S, _END_S)
     assert job._policy_trial_id == "trial" and job._seg_run_id is None
 
+    assert dlg._cam_label.text() == "Loading the models…"
     dlg._on_preparing("gopro_a", "using stored frame list")
     assert dlg._camera_rows["gopro_a"][1].text() == "using stored frame list"
+    assert dlg._cam_label.text() == "using stored frame list"
+    assert dlg._close_btn.text() == "Stop" and dlg._close_btn.isEnabled()
+    dlg._close_btn.click()
+    assert job._stop.is_set() and not dlg._close_btn.isEnabled()
     dlg._on_camera_frames("gopro_b", 15, 30)
     assert dlg._camera_rows["gopro_b"][0].value() == 50
     assert dlg._camera_rows["gopro_b"][1].text() == "15/30 frames"
@@ -220,9 +230,9 @@ def test_job_records_the_trial_and_reports_each_camera(policy_run):
     conn, config, run_id, seen = policy_run
     row = conn.execute("SELECT trial_id,sync_config_id,status FROM detection_runs WHERE id=?", (run_id,)).fetchone()
     assert tuple(row) == ("trial", config, "complete")
-    assert seen["preparing"] == [(label, text) for label in _LABELS for text in (
-        "checking for a stored frame list", "checking video",
-        "frame list stored for next time", "frame list stored for next time; waiting for frames")]
+    assert seen["preparing"] == [(label, f"video {n} of 2: {text}") for n, label in enumerate(_LABELS, 1) for text in (
+        "checking for a stored frame list", "reading the frame list", "frame list read")] + [
+        (label, "waiting for frames") for label in _LABELS]
     final = {label: (done, total) for label, done, total in seen["frames"]}
     # Every frame in range is processed, including camera b's ten unqualified ones.
     assert final == {"gopro_a": (39, 39), "gopro_b": (39, 39)}
@@ -233,31 +243,40 @@ def test_job_records_the_trial_and_reports_each_camera(policy_run):
         (_GAP.start, _GAP.stop - 1)).fetchone()[0] == len(_GAP)
 
 
-def test_second_job_uses_the_stored_frame_lists_and_detects_the_same(policy_run, tmp_path, monkeypatch):
-    from posetrak.analysis.native_source import NativeSource
+def test_a_job_that_decodes_or_has_the_frame_lists_stored_detects_the_same(policy_run, tmp_path, monkeypatch):
+    from posetrak.analysis.native_source import NativeSource, NativeSourceError
 
     conn, config, first_run, _ = policy_run
-    real_scan = NativeSource.scan
+
+    def refused(*args, **kwargs):
+        raise NativeSourceError("no list", "frame_mismatch")
 
     def no_decode(*args, **kwargs):
         raise AssertionError("the scan decoded although a frame list is stored")
-
-    def scan_without_decoding(self, **kwargs):
-        with monkeypatch.context() as patch:
-            patch.setattr("posetrak.analysis.native_source.VideoFrames", no_decode)
-            return real_scan(self, **kwargs)
 
     def rows(run_id):
         return [tuple(r) for r in conn.execute(
             "SELECT shot_video_id,video_frame,track_id,keypoints FROM detection_keypoints "
             "WHERE detection_run_id=? ORDER BY 1,2,3", (run_id,))]
 
-    monkeypatch.setattr(NativeSource, "scan", scan_without_decoding)
-    seen = _run_job(monkeypatch, tmp_path, config, policy_trial_id="trial")
-    assert seen["preparing"] == [(label, text) for label in _LABELS for text in (
-        "checking for a stored frame list", "using stored frame list",
-        "using stored frame list; waiting for frames")]
-    assert rows(first_run) and rows(seen["finished"][0]) == rows(first_run)
+    monkeypatch.setattr("posetrak.analysis.native_source.packet_index", refused)
+    decoded = _run_job(monkeypatch, tmp_path, config, policy_trial_id="trial")
+    for n, label in enumerate(_LABELS, 1):
+        assert (label, f"video {n} of 2: frame list stored for next time") in decoded["preparing"]
+    monkeypatch.setattr(NativeSource, "_decode_index", no_decode)
+    stored = _run_job(monkeypatch, tmp_path, config, policy_trial_id="trial")
+    for n, label in enumerate(_LABELS, 1):
+        assert (label, f"video {n} of 2: using stored frame list") in stored["preparing"]
+    assert rows(first_run)
+    assert rows(decoded["finished"][0]) == rows(stored["finished"][0]) == rows(first_run)
+
+
+def test_a_job_cancelled_while_it_lists_the_frames_leaves_no_run(qapp, tmp_path, review_videos, monkeypatch):
+    conn, config = _policy_session(tmp_path, review_videos)
+    seen = _run_job(monkeypatch, tmp_path, config, policy_trial_id="trial", cancel_at="reading the frame list")
+    assert seen["stopped"] == [True] and not seen["finished"]
+    assert conn.execute("SELECT COUNT(*) FROM detection_runs").fetchone()[0] == 0
+    conn.close()
 
 
 # -- view ---------------------------------------------------------------

@@ -87,6 +87,12 @@ The scan reads every frame of the file in order, which is what the index decode 
 
 A stored first pass makes no scan, so an analysis that reuses one stores no index. The index of a first-start decode reports its percent (`checking video: 37 % (16000 of 43711 frames)`), and the wand workers send `decode` events with `frames_done`, `frames_expected` and `percent`.
 
+### Frame list from the packets for a detection run
+
+A detection run uses a frame list only if it equals the list that the run's timing configuration holds for the same file content (`DetectionProducerRepository.verify_index`). That makes a narrow admission rule for a list made without decoding: `packet_index` (`posetrak/analysis/native_source.py`) demuxes the file and accepts the result only if the file's SHA-256 is the ledger's, the packets state every frame with increasing times (`quick_wand.list_frames`), and the ordinals, raw PTS, time bases, stream and image view equal the ledger's in every row. A decode could then only confirm the list or make the run refuse. Everything else is decoded in full.
+
+What the rule does not give: where the ledger itself came from packets (the quick timing), agreement is no proof that every packet yields a frame. The run and its timing number the frames alike, and each decoded frame of the run is still compared with the list by ordinal and PTS, but a packet without a picture before the range would go unnoticed. The list is therefore not stored as a verified index, whose only proof class is the complete decode, and each run reads the packets again until an index is stored. The background of the dot detection takes its key frames from the packet flags in that case, in the run and in the detection window's check.
+
 ### Seeking in the selected pass
 
 Not enabled. Seeking to a stored key frame, or to the one before it, and decoding forward matched sequential decode in ordinal, PTS, time base, size, key-frame flag and plane bytes in all 224 cases on four HEVC files with a fixed 120-frame key-frame interval and an identity edit list (first and last frames, selected window starts, positions at and beside key frames, random positions, including the end flush). Reaching a position and 30 frames beyond it took 0.1–0.3 s against up to 170 s sequentially.

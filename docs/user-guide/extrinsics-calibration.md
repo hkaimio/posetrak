@@ -444,11 +444,11 @@ window or corner that drags a camera's error up).
 
 ## Calibrating from a wand video
 
-Open the dialog from the capture page's Camera positions step and choose
-**Calibrate from wand video…**. The dialog uses the capture's selected synchronization config and
-an immutable wand body revision. A revision with measured join-to-floor
-metadata is labelled; without it, the result stays in the camera-origin
-frame. Add optional tape-measured camera baselines as
+The steps are in [Camera positions from the wand video](wand-extrinsics.md);
+this section holds the details. The dialog uses the capture's selected timing
+and a wand. A wand with a measured height of its join above the floor is marked
+*floor height known*; without it, the result stays in the frame of one camera.
+Add optional tape-measured camera baselines as
 `camera-a/camera-b=distance` in metres, separated by semicolons.
 
 Run analysis to review per-camera reprojection, pair baselines and tape
@@ -462,11 +462,11 @@ judge. A raised floor stop is only noticed if a judged stop lies below it.
 Excluding a stop requires a reason and runs the analysis again. That clears
 the previous floor-stop confirmation, so confirm a proposal again afterward.
 
-Analysis is read-only. **Store detached candidate** writes a reviewable
-candidate without changing the capture's active extrinsics. **Apply stored
-candidate** is a separate action and repeats the provisional-input warning;
-provisional intrinsics require explicit acceptance. Closing the dialog before
-storing or applying leaves the database unchanged.
+Analysis is read-only. **Save result** keeps the result in the session without
+changing the camera positions the capture uses. **Use for this capture…** saves
+it if needed and repeats the provisional-input warning; provisional intrinsics
+require explicit acceptance. Closing the dialog before either leaves the camera
+positions unchanged.
 
 ## Calibration rig definition format
 

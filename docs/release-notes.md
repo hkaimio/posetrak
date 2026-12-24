@@ -343,6 +343,10 @@ be analysed again first.
 A camera calibration calculated from a wand can be used by other captures of the session while
 the cameras stay in place; see [Camera calibrations](#camera-calibrations).
 
+The window behind **Wand video…** chooses the wand the capture was timed with, lists wands with their date, opens a
+wand from its file, and says in one line whether the result is good and what to do if not. Confirming the floor or
+excluding a stop no longer reads the videos again. See [the steps](user-guide/wand-extrinsics.md#steps).
+
 Manual timing is still available. The following do **not** work on a capture with wand timing:
 
 - more than one video file per camera (long recordings split into chapters), for pose detection

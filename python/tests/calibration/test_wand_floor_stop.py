@@ -200,6 +200,21 @@ def test_two_camera_floor_stop_is_offered_and_leaves_the_camera_solve_unchanged(
     assert heights["cam-0"] == pytest.approx(1.55, abs=1e-3)
 
 
+def test_confirming_a_floor_stop_reads_the_videos_once(analyze, monkeypatch):
+    scan, scans = service._scan_selected_runs, []
+    monkeypatch.setattr(service, "_scan_selected_runs", lambda *a: scans.append(1) or scan(*a))
+    fresh, cache = analyze(ground_stop="time:2.0"), {}
+    cameras = len(scans)
+    analyze(scan_cache=cache)
+    import av
+    monkeypatch.setattr(av.open, "decode", lambda *_: pytest.fail("a frame was read again"))
+    again = analyze(ground_stop="time:2.0", scan_cache=cache)
+    assert len(scans) == 2 * cameras
+    assert again.diagnostics == fresh.diagnostics
+    for label, camera in fresh.candidate_calibration.cameras.items():
+        np.testing.assert_array_equal(again.candidate_calibration.cameras[label].t, camera.t)
+
+
 def test_floor_stop_above_other_wand_poses_is_flagged(analyze):
     floor = analyze(ground_stop="time:2.0").diagnostics["ground_frame"]
     stool = analyze(ground_stop="time:32.0").diagnostics["ground_frame"]

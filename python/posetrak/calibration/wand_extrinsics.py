@@ -120,6 +120,44 @@ class WandCaptureAnalysis:
     end_s: float | None = None
 
 
+# Limits of a result called good, for the wand positions the solve did not use (95th percentile). They
+# separate solves whose cameras agree from those with a camera or wand position that is off; they are
+# measures of self-consistency, not of accuracy.
+GOOD_HELD_OUT_PX = 5.0
+GOOD_WAND_SHAPE_M = 0.010
+
+
+def quality_text(solver: dict) -> tuple[bool, str]:
+    """How well a solve agrees with the wand positions it did not use, and what to do when it does not.
+
+    Args:
+        solver: ``WandSolve.diagnostics``.
+
+    Returns:
+        Whether it is good, and one line for a person.
+    """
+    held_out = (solver.get("splits") or [{}])[0].get("held_out", {})
+    pixels = {label: m.get("p95") for label, m in held_out.get("reprojection_px", {}).items()}
+    shape = held_out.get("rigid_shape_rms_m", {}).get("p95")
+    unknown = sorted(label for label, p95 in pixels.items() if p95 is None)
+    if not pixels or unknown or shape is None:
+        return False, (f"Quality unknown: too few wand positions to check {', '.join(unknown) or 'the cameras'}. "
+                       "Record more places where the wand is held still in view of all cameras.")
+    worst = max(pixels, key=pixels.get)
+    numbers = f"largest error {pixels[worst]:.1f} px ({worst}), wand shape {shape * 1000:.1f} mm"
+    bad = sorted(label for label, p95 in pixels.items() if p95 > GOOD_HELD_OUT_PX)
+    if not bad and shape <= GOOD_WAND_SHAPE_M:
+        return True, f"Good: {numbers}."
+    if len(bad) == 1 and len(pixels) > 3:
+        what = (f"Exclude the wand positions with the largest error, or untick {worst}; if it stays, check that "
+                f"{worst} did not move and has the right lens calibration.")
+    else:
+        what = ("Check that the chosen wand is the one in the videos, then exclude the wand positions with the "
+                "largest error. If that does not help, record again and hold the wand still for two seconds "
+                "at each place.")
+    return False, f"Not good enough: {numbers}. {what}"
+
+
 def _matrix(value, shape, name):
     array = np.asarray(value, dtype=np.float64)
     if array.shape != shape or not np.isfinite(array).all():
@@ -681,11 +719,15 @@ def analyze_wand_capture(
     end_s: float | None = None,
     cancel_event=None,
     progress=lambda _message: None,
+    scan_cache: dict | None = None,
 ) -> WandCaptureAnalysis:
     """Select, decode and solve stationary wand stops from a pinned typed clock.
 
     Video access is read-only. Every selected image is matched by exact native PTS
     to its immutable time-map ledger entry before its marker detections are used.
+
+    *scan_cache* keeps the scan of each video between calls. Reading the videos takes nearly all
+    the time, and confirming a floor stop or excluding a stop does not change what is read.
     """
     import av
 
@@ -814,10 +856,16 @@ def analyze_wand_capture(
             report(message)
 
     def scan_camera(label):
+        key = (label, str(video_paths[label]), tuple(scan_ranges[label]), workers, body_yaml)
+        if scan_cache is not None and key in scan_cache:
+            return scan_cache[key]
         locked_report(f"Scanning stationary wand runs: {label}")
-        return _scan_selected_runs(scan_stationary_runs, str(video_paths[label]), detectors[label],
+        runs = _scan_selected_runs(scan_stationary_runs, str(video_paths[label]), detectors[label],
                                    scan_ranges[label], workers,
                                    lambda message: locked_report(f"{label}: {message}"))
+        if scan_cache is not None:
+            scan_cache[key] = runs
+        return runs
 
     # Cameras are independent, and each scan splits its own range into the same chunks
     # however many cameras run at once.
@@ -880,8 +928,10 @@ def analyze_wand_capture(
     for _, stop in included_intersections:
         for frame in stop.frames:
             wanted[frame.camera].add(frame.address.ordinal)
-    exact = {label: {} for label in labels}
+    kept = {} if scan_cache is None else scan_cache
+    exact = {label: kept.setdefault((label, str(video_paths[label]), body_yaml), {}) for label in labels}
     for label in labels:
+        wanted[label] -= exact[label].keys()
         row = by_label[label]
         video_id = row["video_id"]
         ledger = clock.videos[video_id].ledger.frames

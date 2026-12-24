@@ -200,7 +200,7 @@ def test_candidate_review_requires_floor_stop_confirmation(qapp, dialog_inputs, 
     analysis = _analysis()
     dialog._on_analysis(analysis)
     assert dialog._store_button.isEnabled()
-    assert not dialog._apply_button.isEnabled()
+    assert dialog._apply_button.isEnabled()  # saves the result first
     assert dialog._confirm_ground_button.isEnabled()
     assert "Camera-origin coordinates" in dialog._status.text()
     assert "camera-1" in dialog._summary.toPlainText()
@@ -343,7 +343,8 @@ def test_cameras_with_a_sync_clock_start_ticked_and_none_disables_run(timed):
     checks[2].setChecked(True)
     dialog._run_button.click()
     assert started[0]._scope == {
-        "camera_labels": ("camera-1", "camera-2", "camera-3"), "start_s": None, "end_s": None}
+        "camera_labels": ("camera-1", "camera-2", "camera-3"), "start_s": None, "end_s": None,
+        "scan_cache": dialog._scans}
     for check in checks:
         check.setChecked(False)
     assert not dialog._run_button.isEnabled()
@@ -582,5 +583,122 @@ def test_apply_button_in_the_confirmation_applies_the_candidate(qapp, dialog_inp
     dialog._apply_button.click()
 
     assert [candidate for candidate, _ in applied] == ["candidate"]
-    assert "Applied candidate" in dialog._status.text()
+    assert "uses these camera positions now" in dialog._status.text()
     dialog.close()
+
+
+def _wand_body(name, offset=0.0, floor=True):
+    return f"""name: {name}
+markers:
+- name: aruco_51
+  type: aruco
+  dictionary: DICT_4X4_1000
+  id: '51'
+  size: 0.1
+  corners: [[{offset}, 0.1, 0], [{offset + 0.1}, 0.1, 0], [{offset + 0.1}, 0, 0], [{offset}, 0, 0]]
+""" + (_FLOOR_OFFSET_BODY if floor else "")
+
+
+def _timed_with(monkeypatch, offset, **extra):
+    corners = [[offset, 0.1, 0], [offset + 0.1, 0.1, 0], [offset + 0.1, 0, 0], [offset, 0, 0]]
+    monkeypatch.setattr(wand_extrinsics_dialog, "timing_target", lambda *_: {
+        "id": "my-wand", "markers": [{"id": 51, "corners": corners}], **extra})
+
+
+def _add_body(conn, key, text, created):
+    conn.execute("INSERT INTO marker_body_definitions(id,name,yaml_content,created_at) "
+                 "VALUES(?,?,?,?)", (key, key, text, created))
+    conn.commit()
+
+
+def test_the_wand_of_the_timing_is_chosen_and_wands_show_their_date(qapp, dialog_inputs, monkeypatch):
+    registry = dialog_inputs[1]
+    _add_body(registry, "other", _wand_body("other", 0.5), "2026-03-02T12:00:00+00:00")
+    _add_body(registry, "mine", _wand_body("mine"), "2026-02-01T12:00:00+00:00")
+    _add_body(registry, "mine-bare", _wand_body("bare", floor=False), "2026-04-01T12:00:00+00:00")
+    _timed_with(monkeypatch, 0.0)
+    dialog = _dialog(qapp, dialog_inputs)
+    assert dialog._body.currentData() == "mine"  # not the newer revision without a floor height
+    assert dialog._body.currentText() == "mine · 2026-02-01 · floor height known · used for the timing"
+    assert any("built in" in dialog._body.itemText(i) for i in range(dialog._body.count()))
+    assert not dialog._body_note.text()
+    dialog.close()
+
+
+def test_a_wand_missing_from_the_list_is_named_and_can_be_opened_from_its_file(
+        qapp, dialog_inputs, monkeypatch, tmp_path):
+    _timed_with(monkeypatch, 0.2)
+    dialog = _dialog(qapp, dialog_inputs)
+    assert "my-wand" in dialog._body_note.text()
+    path = tmp_path / "wand.yaml"
+    monkeypatch.setattr(wand_extrinsics_dialog.QFileDialog, "getOpenFileName",
+                        lambda *a, **k: (str(path), ""))
+    path.write_text("name: nothing", encoding="utf-8")
+    before = dialog._body.count()
+    dialog._body_file_button.click()
+    assert "was not added" in dialog._status.text() and dialog._body.count() == before
+    path.write_text(_wand_body("mine", 0.2), encoding="utf-8")
+    dialog._body_file_button.click()
+    assert "used for the timing" in dialog._body.currentText()
+    assert not dialog._body_note.text()
+    assert dialog_inputs[1].execute("SELECT COUNT(*) FROM marker_body_definitions").fetchone()[0] == 1
+    dialog.close()
+
+
+def test_a_beacon_timing_does_not_ask_for_its_wand(qapp, dialog_inputs, monkeypatch):
+    _timed_with(monkeypatch, 0.2, static=True)
+    dialog = _dialog(qapp, dialog_inputs)
+    assert not dialog._body_note.text()
+    assert dialog._body.currentData() == "body1"
+    dialog.close()
+
+
+def test_a_camera_timed_by_the_wand_code_only_is_left_out(qapp, dialog_inputs, monkeypatch):
+    _add_camera(dialog_inputs[0], 2)
+    monkeypatch.setattr(wand_extrinsics_dialog.SupportView, "timing", lambda self, _config: {
+        "video1": SimpleNamespace(level="fine"), "video2": SimpleNamespace(level="coarse")})
+    monkeypatch.setattr(WandExtrinsicsDialog, "_show_support", lambda self: None)
+    dialog = _dialog(qapp, dialog_inputs)
+    assert dialog._chosen_cameras() == ("camera-1",)
+    assert not dialog._camera_checks[1].isEnabled()
+    assert "wand code only" in dialog._camera_checks[1].text()
+    dialog.close()
+
+
+def test_the_verdict_is_shown_with_the_missing_floor(qapp, dialog_inputs):
+    dialog = _dialog(qapp, dialog_inputs)
+    dialog._on_analysis(_analysis())
+    assert dialog._quality.text() == (
+        "Good: largest error 0.8 px (camera-1), wand shape 2.0 mm. "
+        "The floor is not set yet: confirm below when the wand lay flat on it.")
+    dialog.close()
+
+
+def test_using_a_result_saves_it_first(qapp, dialog_inputs, monkeypatch):
+    saved = []
+    monkeypatch.setattr(wand_extrinsics_dialog, "store_wand_candidate",
+                        lambda *a, **k: saved.append(k["capture_id"]) or "candidate")
+    monkeypatch.setattr(wand_extrinsics_dialog, "replaces_another", lambda *a: False)
+    monkeypatch.setattr(WandApplyConfirmationDialog, "exec",
+                        lambda self: WandApplyConfirmationDialog.DialogCode.Rejected)
+    dialog = _dialog(qapp, dialog_inputs)
+    analysis = _analysis()
+    analysis.selected.diagnostics["stops"] = [4]
+    dialog._on_analysis(analysis)
+    dialog._apply_button.click()
+    dialog._apply_button.click()
+    assert saved == ["cap1"]
+    assert "does not use it yet" in dialog._status.text()
+    dialog.close()
+
+
+@pytest.mark.parametrize("fit, check, good, words", [
+    ({"a": 1.0, "b": 2.0}, ((1, 0.5, 0.005),), True, "Good: largest mean error 2.0 px (b)."),
+    ({"a": 1.0, "b": 2.0}, (), True, "could not be checked"),
+    ({"a": 1.0, "b": 9.0}, (), False, "untick b"),
+    ({"a": 1.0, "b": 2.0}, ((1, 0.5, 0.05),), False, "disagree about the floor"),
+])
+def test_the_verdict_of_a_solve_from_a_few_positions(fit, check, good, words):
+    found, text = wand_extrinsics_dialog._positions_quality(
+        SimpleNamespace(fit_px=fit, floor_check=check))
+    assert found is good and words in text

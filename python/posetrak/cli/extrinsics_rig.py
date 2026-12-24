@@ -68,6 +68,7 @@ from posetrak.db.calibrations import CalibrationOrigin, calibration_for_capture
 from posetrak.calibration.wand_extrinsics import (
     WandCalibrationRefusal,
     analyze_wand_capture,
+    quality_text,
     recompose_floor,
 )
 from posetrak.calibration.wand_ground_frame import GroundFrameRefusal, floor_check_coverage
@@ -867,6 +868,7 @@ def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
             f"{rigid_p95 * 1000:.2f} mm" if rigid_p95 is not None
             else f"Held-out reprojection p95: {reprojection}; rigid-shape p95 unavailable"
         )
+        click.echo(quality_text(analysis.selected.diagnostics)[1])
         for split in analysis.selected.diagnostics["splits"]:
             baseline_text = "; ".join(
                 f"{pair}={distance:.3f}m" for pair, distance in split["baselines_m"].items()

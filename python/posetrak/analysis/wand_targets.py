@@ -24,6 +24,7 @@ from pathlib import Path
 import re
 
 import cv2
+import numpy as np
 
 from posetrak.sync.qualification_text import survey_note
 
@@ -109,6 +110,18 @@ def describe_target(session_path, target):
     return dict(id=target.get("id"), beacon=target.get("static") is True,
                 markers=[m.get("id") for m in target.get("markers", [])], surveyed=surveyed, led_error=error,
                 note=survey_note(target))
+
+
+def same_wand(body_corners, target):
+    """Whether a marker body has the markers of a timing target, in the same places within 1 mm.
+
+    Args:
+        body_corners: ``{marker id: 4x3 corners in metres}`` of the marker body.
+        target: The target document.
+    """
+    corners = {str(m.get("id")): m.get("corners") for m in target.get("markers", [])}
+    return corners.keys() == {str(k) for k in body_corners} and all(
+        np.allclose(body_corners[k], corners[str(k)], rtol=0, atol=1e-3) for k in body_corners)
 
 
 def keep_daemon_target(session_path, request_path):

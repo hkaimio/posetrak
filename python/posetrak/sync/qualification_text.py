@@ -226,6 +226,25 @@ def advice(reasons, camera_names, *, timed=True, quick=()):
     return _ADVICE[code].replace("{cameras}", names).replace("{whole}", _WHOLE if again else _NEXT)
 
 
+def whole_helps(reasons, camera, timed):
+    """Whether reading the whole video of a camera can solve what is wrong with its quick timing.
+
+    Args:
+        reasons: As in :func:`advice`.
+        camera: The camera id.
+        timed: Whether any camera has a timing. Then the beacon was on, and a camera that did not read its code in
+            the few seconds looked at may read it in others.
+
+    Returns:
+        Whether that is the advice for the most important of its reasons and those of the whole capture.
+    """
+    codes = {_SAME_ADVICE.get(code, code) for owner, code in map(_code, reasons) if owner in (None, camera)}
+    if timed:
+        codes.discard("code_not_read")
+    first = next((c for c in _ADVICE if c in codes), None)
+    return first is not None and "{whole}" in _ADVICE[first]
+
+
 def survey_note(target):
     """What to know of the survey of a target.
 

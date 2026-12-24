@@ -14,7 +14,7 @@ import numpy as np
 from posetrak.analysis.native_video import check_calibration_orientation, file_view
 from posetrak.sync.from_analysis import fingerprint
 from posetrak.sync.values import NATIVE_VIEWS
-from posetrak.sync.wand_qualification import qualify_wand_candidate, selects_itself
+from posetrak.sync.wand_qualification import LEVELS, qualify_wand_candidate, selects_itself
 from .db import check_video_calibration_orientation
 from .time_maps import import_time_map, import_time_map_result
 from .sync_repository import SyncConfigRepository, base_timing, resolve_config_id
@@ -768,9 +768,9 @@ def select_wand_candidate(
 
 
 def _supersedes(session, capture_id, new_id, old_id):
-    """Whether a timing covers every video of an older one and has no quick timing where that one was read
-    whole, so that nothing timed before is lost."""
-    quick, videos, stored = {}, {}, {}
+    """Whether a timing covers every video of an older one, has no quick timing where that one was read whole and
+    times no camera worse, so that nothing timed before is lost."""
+    quick, videos, stored, levels = {}, {}, {}, {}
     for key in (new_id, old_id):
         videos[key] = {r[0] for r in session.execute(
             "SELECT shot_video_id FROM sync_map_videos WHERE sync_config_id=?", (key,))}
@@ -778,11 +778,14 @@ def _supersedes(session, capture_id, new_id, old_id):
             record = wand_qualification(session, key)
         except ValueError:
             record = None  # taken as whole
+        levels[key] = (record and record.camera_levels) or {}
         quick[key] = {v.video_id for v in list_wand_videos(session, capture_id)
                       if record and v.camera_id in record.quick}
         stored[key] = (session.execute("SELECT rowid FROM sync_configs WHERE id=?", (key,)).fetchone() or (0,))[0]
     return (stored[new_id] > stored[old_id] and videos[old_id] <= videos[new_id]
-            and not quick[new_id] & (videos[old_id] - quick[old_id]))
+            and not quick[new_id] & (videos[old_id] - quick[old_id])
+            and all(LEVELS.index(level) <= LEVELS.index(levels[old_id].get(camera, "none"))
+                    for camera, level in levels[new_id].items()))
 
 
 def select_ready_timing(session, capture_id, config_id, bundle, *, selected_by):

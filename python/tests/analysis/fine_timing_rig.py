@@ -77,8 +77,16 @@ def write_take(path, start_s, at=lambda t: t, dark=lambda t: False):
         container.mux(stream.encode())
 
 
-def make_capture(folder):
-    """A session with one capture of three cameras, timed quickly. Returns (session path, timing id)."""
+def make_capture(folder, takes=None):
+    """A session with one capture of three cameras, timed quickly.
+
+    Args:
+        folder: Where its files go.
+        takes: Camera -> what :func:`write_take` is given for it; None for the errors described above.
+
+    Returns:
+        (session path, timing id).
+    """
     from posetrak.analysis import wand_demonstrator as service
 
     marker = [[-.07, .07, 0], [.07, .07, 0], [.07, -.07, 0], [-.07, -.07, 0]]
@@ -102,7 +110,7 @@ def make_capture(folder):
         matrix_original=K.tobytes(), dist_coeffs=np.zeros(5).tobytes(), image_width=240, image_height=160)
     row("mocap_sessions", id="session", recorded_at="t")
     row("captures", id="capture", session_id="session", capture_number=1)
-    takes = dict(left=dict(at=moved), middle=dict(dark=hidden), right=dict(at=uneven))
+    takes = takes or dict(left=dict(at=moved), middle=dict(dark=hidden), right=dict(at=uneven))
     with ThreadPoolExecutor() as pool:
         list(pool.map(lambda name: write_take(folder / f"{name}.mp4", START_S[name], **takes[name]), takes))
     for name in takes:

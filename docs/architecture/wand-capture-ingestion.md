@@ -224,6 +224,38 @@ automatically follows to a version of the same timing with more cameras; a perso
 | two that disagree | *Needs a look*; nothing is selected and neither is left out |
 | three and more | a camera that does not fit is left out and named; the rest is judged without it |
 
+## Reading a whole video when quick timing is not enough
+
+`posetrak/analysis/whole_fallback.py` reads the whole video of one camera by itself in two cases:
+
+- **its quick timing failed** and more pictures can solve it: the beacon was seen too briefly, only its slow code was
+  read, or its clock did not pass the checks;
+- **fine timing contradicts its quick timing**: the clock jumps, or the slow code and the fine LEDs do not agree. The
+  measured times are in use from the moment they are stored; the reading only looks for something better.
+
+It is not read when that cannot help: the beacon was in none of its pictures, did not stand still or no longer fits its
+survey; the video is of another capture; the file, the lens or the readout is missing. The capture's words say what
+to do about these.
+
+**What there is to read follows from the session**, so there is no queue to keep and an interrupted reading is found again
+after a restart. It starts over, except that a finished first pass is reused. Each quick timing leads to one reading: its id is noted in
+`<session>.wand-analyses/whole-tried.json` with the error, if any. Another video or another survey of the beacon gives another quick
+timing, and with it another try. A reading that a person stopped is taken up when the program is started again.
+
+**Who reads, and when.** The capture daemon and the main application both look every ten seconds, each for the session it has
+open. One video at a time is read on a computer, at below-normal priority on half the processors, newest capture first. It does not start, and
+holds where it is, while
+
+- the computer runs **on battery**. Any computer on mains power reads, one without a battery always: whether
+  it is a workstation cannot be told, and a laptop that is plugged in and has nothing to record has the time;
+- a capture daemon on the computer records or has a quick timing to do. The daemon holds a lock file in the
+  temporary directory meanwhile, which the operating system releases if the daemon dies.
+
+**The result** is stored and selected by the [usual rules](#automatic-selection). The whole timing replaces the quick one of that
+camera, unless only the quick one passes its own checks: a lost frame spoils a straight clock over the whole video, while a quick clock
+with its fine corrections is right on both sides of it. Existing trials and runs keep the timing they were made with. The daemon then
+puts the capture together again, which decodes nothing, so that the phone shows the new state.
+
 ## Visibility and operator commands
 
 The existing `GET /api/state` and WebSocket event stream expose `wand_analysis` state/events. States
@@ -244,6 +276,7 @@ in the record and in the log.
 | Paused while recording | continues after STOP |
 | Interrupted, continues by itself | the daemon was stopped or killed during the analysis |
 | Ready · 3 of 5 cameras; Ready, see notes; Needs a look | stored, with its qualification |
+| Ready · quick · 4 of 5 cameras; *13_02: reading the whole video, 40 %* | stored and usable, while one camera is [read whole](#reading-a-whole-video-when-quick-timing-is-not-enough) |
 | 1 of 5 cameras timed | stored, but a timing needs two |
 | Not timed: *reason* | not analysed or failed, with the command or action that fixes it |
 
@@ -275,7 +308,7 @@ POST /api/wand/CAPTURE/cancel
 POST /api/wand/CAPTURE/retry
 ```
 
-Cancelling needs the control lease. A retry needs only the access token: it sends nothing to a camera,
+Cancelling also stops the reading of a whole video of the capture. It needs the control lease. A retry needs only the access token: it sends nothing to a camera,
 waits while a take is recording and does the same however often it is asked for, so a second phone cannot
 contradict the first with it. The phone page has a **Retry** button for it.
 

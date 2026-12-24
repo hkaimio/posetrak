@@ -10,6 +10,9 @@ The cameras whose videos arrived are analysed, each by itself, so that a camera 
 often another one arrives or fails; every other camera of the capture is listed with its reason. The first
 camera is analysed while the others are still being copied, at a lower priority than the copying. While a
 take is recording nothing starts, and a running analysis pauses.
+
+When no capture waits, the whole videos of cameras that quick timing could not time are read one by one
+(:mod:`posetrak.analysis.whole_fallback`), and the capture is then put together again.
 """
 
 import asyncio
@@ -28,6 +31,7 @@ import threading
 from pipeline.capture.timing_targets import TimingTargets
 from posetrak.analysis import wand_demonstrator as demo
 from posetrak.analysis.wand_targets import keep_daemon_target
+from posetrak.analysis.whole_fallback import WholeFallback, daemon_lock
 from posetrak.db.camera_timings import camera_input, register
 from posetrak.db.file_lock import FileLock
 from posetrak.db.folder_writer import yield_to_others
@@ -288,13 +292,14 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25, *, mi
     )
 
 
-def timing_view(record, paused=False, waits_for=None):
+def timing_view(record, paused=False, waits_for=None, whole=None):
     """The timing state of a capture as it is shown, in the same words everywhere.
 
     Args:
         record: The capture's operational record (:func:`read_state`).
         paused: Whether a take is recording, which holds queued and running analyses.
         waits_for: What a queued analysis waits for, in words; None when not known.
+        whole: The line on the camera whose whole video is being read; None when none is.
 
     Returns:
         ``word`` (the state), ``count`` ("quick · 3 of 5 cameras", what follows it, or None),
@@ -363,6 +368,8 @@ def timing_view(record, paused=False, waits_for=None):
             todo = advice([record["code"]] if record.get("code") else left_out or ["retry"], names)
     if copying and not analysing:
         step, todo = f"{len(copying)} more video{'s are' if len(copying) > 1 else ' is'} being copied", None
+    elif whole and not analysing:
+        step, todo = whole, None
     return dict(
         capture_id=record["capture_id"], number=record.get("number"), word=word, count=count, percent=percent,
         step=step, reason=reason, advice=todo, notes=notes, cameras=rows, active=active,
@@ -531,6 +538,9 @@ class WandIngestion:
         self._current = None  # captures.id of the one being analysed
         self._cancel = {}
         self._publication = asyncio.Lock()
+        self._busy = daemon_lock()
+        self._whole = None  # the WholeFallback while started
+        self._whole_line = (None, None)  # captures.id and line of the camera being read whole
 
     def view(self):
         return dict(
@@ -558,7 +568,32 @@ class WandIngestion:
         temporary = path.with_suffix(".tmp")
         demo.write_json(temporary, record)
         temporary.replace(path)
+        self._claim()
         self._publish(record)
+
+    def _claim(self):
+        """Have the reading of whole videos, in any program of this computer, wait for recording and quick timing."""
+        if self._recording or any(r.get("state") in ("queued", "running") for r in self.records.values()):
+            for _ in range(5):  # who looks whether it is taken holds it for an instant
+                if self._busy.acquire():
+                    return
+                time.sleep(0.001)
+        else:
+            self._busy.release()
+
+    def _show_whole(self, capture, line, read):
+        """Show how far the whole video of a camera is read, and put its capture together again after it."""
+        self._whole_line = (capture, line) if line else (None, None)
+        record = self.records.get(capture)
+        if record is None:
+            return  # not recorded by this daemon
+        if read and not self._closing:
+            running = record["state"] in ("queued", "running")
+            self._record(capture, regroup=True, **(dict(rerun=True) if running else dict(state="queued", attempts=0)))
+            if not running:
+                self._queue.put_nowait(capture)
+        else:
+            self._publish(record)
 
     def _publish(self, record):
         self.bus.publish("wand_analysis", **record, view=self._timing_view(record))
@@ -569,7 +604,8 @@ class WandIngestion:
             waits_for = "checking the files"
         elif self._current is not None:
             waits_for = f"waits for the timing of capture {self.records[self._current].get('number') or self._current}"
-        return timing_view(record, self._recording, waits_for)
+        whole = self._whole_line[1] if self._whole_line[0] == record["capture_id"] else None
+        return timing_view(record, self._recording, waits_for, whole)
 
     def _set_current(self, capture):
         """Note which capture is analysed, and show it on the ones that wait for it."""
@@ -598,6 +634,7 @@ class WandIngestion:
         if recording == self._recording:
             return
         self._recording = recording
+        self._claim()
         for record in self.records.values():
             if record.get("state") in ("queued", "running"):
                 self._publish(record)
@@ -644,6 +681,9 @@ class WandIngestion:
                 except (OSError, ValueError, KeyError):
                     continue
         self._task = asyncio.create_task(self._run())
+        loop = asyncio.get_running_loop()
+        self._whole = WholeFallback(self.database, lambda *shown: loop.call_soon_threadsafe(self._show_whole, *shown))
+        self._whole.start()
 
     def _share_target(self):
         """Keep the daemon's target beside the session, where an analysis made by hand finds it."""
@@ -718,6 +758,9 @@ class WandIngestion:
         if capture not in self.records:
             raise ValueError("No recorded wand ingestion for capture")
         event = self._cancel.get(capture)
+        if event is None and self._whole and self._whole.capture_id == capture:
+            self._whole.stop()
+            return
         self.records[capture]["stopped"] = bool(self.records[capture].get("copying"))
         if event:
             self.records[capture]["rerun"] = False
@@ -749,6 +792,10 @@ class WandIngestion:
         if self._task:
             await self._task
         self._task = None
+        if self._whole:
+            await asyncio.to_thread(self._whole.close)
+        self._whole = None
+        self._busy.release()
 
     async def wait(self):
         await self._queue.join()
@@ -1034,8 +1081,10 @@ class WandIngestion:
             if identity != record.get("input_sha256"):
                 record.update(attempts=0, last_error=None)
             self._record(capture, input_sha256=identity, cameras=prepared["cameras"], waiting=False, code=None)
-            prior = record.get("last_success")
-            if not prior or prior["input_sha256"] != identity:
+            # After a whole video was read, the same inputs give another result.
+            regroup = record.pop("regroup", False)
+            prior = None if regroup else record.get("last_success")
+            if not regroup and (not prior or prior["input_sha256"] != identity):
                 prior = await asyncio.to_thread(
                     self._recover_committed, capture, prepared
                 )

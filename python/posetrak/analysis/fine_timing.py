@@ -523,6 +523,30 @@ def timing_of_run(session, run_id):
     return made, any(not a.fine and b.state in (FINE, OUTSIDE, NOT_READ) for a, b in zip(made.cameras, now.cameras))
 
 
+def contradicted(session, capture_id):
+    """The ids of the videos whose fine stretches show that the capture's timing is wrong about them.
+
+    Args:
+        session: The session.
+        capture_id: ``captures.id``.
+
+    Returns:
+        The videos with a jump of the clock, or whose slow code and fine LEDs do not agree.
+    """
+    try:
+        _, cameras = _cameras(session, _base(session, capture_id, None))
+    except (ValueError, OSError):
+        return set()
+    found = set()
+    for camera in cameras:
+        blocks = _Blocks(session, camera)
+        if camera.model and blocks:
+            correction = _correction(blocks, camera)
+            if correction.jumps or correction.contradicting:
+                found.add(camera.video_id)
+    return found
+
+
 def fine_stretches(session, capture_id, config_id=None):
     """Where the cameras of a capture's timing are timed finely.
 

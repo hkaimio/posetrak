@@ -8,6 +8,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import tempfile
+
+#: Where the locks lie that hold for the whole computer, not for one session.
+COMPUTER = Path(tempfile.gettempdir())
 
 
 class FileLock:

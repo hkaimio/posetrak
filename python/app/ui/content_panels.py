@@ -1493,6 +1493,15 @@ class CapturePanel(QWidget):
             self._panel_open = False
             self._refresh_state()
 
+    @property
+    def capture_id(self) -> str:
+        """``captures.id`` of the capture shown."""
+        return self._capture_id
+
+    def take_new_timing(self) -> None:
+        """Show a timing that was stored in the background."""
+        self._after_window()
+
     def _after_window(self, find_timing: bool = False) -> None:
         """A window that can change the videos, the timing or the positions was closed."""
         shown = {(cell.shot_video_id, cell.file_path) for cell in self._video_cells}

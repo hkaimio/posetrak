@@ -57,3 +57,20 @@ def test_reopening_a_session_shows_the_selected_item(window):
 
     assert shown == ["c", "c"]
     assert window._content.currentIndex() == 1
+
+
+def test_a_moved_session_says_so_beside_its_path_without_a_question(window, monkeypatch):
+    window, path, _, _ = window
+    told = ["This session was moved: 1 video found here."]
+    real = main_window.open_session
+
+    def open_session(path, *, on_move, **kwargs):
+        for text in told:
+            on_move(text)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(main_window, "open_session", open_session)
+    assert window.open_session_file(path)
+    assert window._status_label.text() == f"Session: {path} · {told.pop()}"
+    assert window.open_session_file(path)
+    assert window._status_label.text() == f"Session: {path}"

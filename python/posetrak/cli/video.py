@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import time
 from pathlib import Path
@@ -170,10 +171,33 @@ def cmd_locate(ctx: click.Context, video_id: str, new_path: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _relocate_by_hash(conn: sqlite3.Connection, database: Path, dry_run: bool) -> None:
+    """Find missing videos beside the session, reading files in full; closes *conn*."""
+    from posetrak.db.moved_session import find_moved, store_moved
+    from posetrak.db.video_hashes import verified_sha256
+
+    def same(path: Path, sha256: str) -> bool:
+        click.echo(f"checking {path}", err=True)
+        return verified_sha256(path, sha256) == sha256
+
+    with contextlib.closing(conn):
+        try:
+            moved = find_moved(conn, database, same)
+            if not dry_run:
+                store_moved(conn, moved)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            fail(str(exc))
+    for video, path in moved.videos.items():
+        click.echo(f"  {video[:8]}…  -> {path}")
+    click.echo(f"{'Would update' if dry_run else 'Updated'} {len(moved.videos)} video path(s); {moved.missing} not found.")
+
+
 @video_group.command("relocate")
-@click.option("--from", "old_prefix", required=True, metavar="OLD_PREFIX",
+@click.option("--by-hash", is_flag=True, default=False,
+              help="Look for missing videos in the session's directory, reading whole files where needed.")
+@click.option("--from", "old_prefix", default=None, metavar="OLD_PREFIX",
               help="Path prefix to replace (e.g. /mnt/d/mocap).")
-@click.option("--to",   "new_prefix", required=True, metavar="NEW_PREFIX",
+@click.option("--to",   "new_prefix", default=None, metavar="NEW_PREFIX",
               help="Replacement prefix (e.g. D:\\mocap).")
 @click.option("--capture", "capture_id", default=None, metavar="ID",
               help="Limit to one capture (number, id or unique id prefix).")
@@ -182,15 +206,21 @@ def cmd_locate(ctx: click.Context, video_id: str, new_path: str) -> None:
 @click.pass_context
 def cmd_relocate(
     ctx: click.Context,
-    old_prefix: str,
-    new_prefix: str,
+    by_hash: bool,
+    old_prefix: str | None,
+    new_prefix: str | None,
     capture_id: str | None,
     dry_run: bool,
 ) -> None:
     """Bulk-replace a path prefix in all capture video records.
 
-    The most common use case is updating stale paths after moving a session DB
-    to a different machine or remounting a drive at a new location.
+    The most common use case is updating stale paths after remounting a drive at
+    a new location. The videos of a session directory that was moved or copied as
+    a whole are found when the session is opened, without this command.
+
+    With --by-hash, instead of --from and --to, missing videos are looked for in
+    the directory of the session database, at the end of their path. A file whose
+    SHA-256 is the video's is taken. This reads the whole file, so it can take long.
 
     The replacement is an exact string prefix match on file_path, so both
     forward and backward slash variants should be specified explicitly if
@@ -205,8 +235,18 @@ def cmd_relocate(
         # Change mount point
         posetrak -s session.db video relocate \\
             --from /old/mount --to /new/mount
+
+        # Videos beside the session that opening it could not confirm
+        posetrak -s session.db video relocate --by-hash
     """
+    if by_hash == bool(old_prefix or new_prefix) or bool(old_prefix) != bool(new_prefix):
+        raise click.UsageError("Give either --from and --to, or --by-hash.")
+    if by_hash and capture_id:
+        raise click.UsageError("--by-hash looks for the videos of every capture; leave out --capture.")
     conn = _open_session_required(ctx)
+    if by_hash:
+        _relocate_by_hash(conn, Path(ctx.obj["session"]), dry_run)
+        return
     json_mode: bool = ctx.obj.get("json_mode", False)
 
     if capture_id is not None:

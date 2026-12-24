@@ -6,7 +6,7 @@ _CAPTURE = {
     "at_least_two_requested_cameras_required":
         "Only one camera was analysed. Analyse at least two together.",
     "fewer_than_two_timed_cameras":
-        "Fewer than two cameras have a timing. Record a take where at least two cameras see "
+        "Fewer than two cameras have a timing. Record a capture where at least two cameras see "
         "the lit wand steadily.",
     "not_compared":
         "The two cameras are not compared with each other: too little footage shows the beacon "
@@ -18,12 +18,12 @@ _CAPTURE = {
     "at_least_three_requested_cameras_required":
         "Fewer than three cameras were analysed. Analyse at least three together.",
     "no_common_observed_span":
-        "There is no stretch of the take where all cameras with a fine clock read the wand at "
-        "once. Leave out the camera that sees it least, or record a take where all cameras see it.",
+        "There is no stretch of the capture where all cameras with a fine clock read the wand at "
+        "once. Leave out the camera that sees it least, or record a capture where all cameras see it.",
     "incompatible_emission_epoch_or_reference":
-        "The cameras do not follow the same run of the wand. Analyse files of one take.",
+        "The cameras do not follow the same run of the wand. Analyse files of one capture.",
     "fewer_than_three_timed_cameras":
-        "Fewer than three cameras have a timing. Record a take where at least three cameras see "
+        "Fewer than three cameras have a timing. Record a capture where at least three cameras see "
         "the lit wand steadily.",
 }
 _DISCONNECTED = (
@@ -129,41 +129,41 @@ def level_lines(levels, camera_names) -> list[str]:
 
 
 _WHOLE = "read the whole video on the computer (posetrak sync analyze --whole)"
-_NEXT = "keep the beacon in view of all cameras in the next take"
+_NEXT = "keep the beacon in view of all cameras in the next capture"
 #: What a person can do about a timing, by reason code; the first code that applies counts. None: nothing.
 #: ``{cameras}`` are the cameras it applies to, ``{whole}`` is to read whole what was only read quickly.
 _ADVICE = {
-    "no_target": "Choose the beacon on the computer: set wand_request in the capture daemon's configuration to "
-                 "the file of its survey, and restart the daemon.",
+    "no_target": "Choose the beacon or wand in the Settings of the capture page on the phone, then press Retry. If "
+                 "none is listed there, survey the beacon on the computer first.",
     "no_decoder": "Install the timing decoder (sync-device) on the computer, then press Retry.",
     "no_lens": "Choose a lens calibration for {cameras} on the computer (posetrak calib default), then press Retry.",
     "no_readout": "Store the readout of the camera mode of {cameras} on the computer (posetrak sync readout set), "
                   "then press Retry.",
-    "other_mode": "Set {cameras} to the planned camera mode before the next take.",
+    "other_mode": "Set {cameras} to the planned camera mode before the next capture.",
     "leds_not_at_survey": "The beacon's LEDs are not where its survey puts them: survey the beacon again, then time "
-                          "this capture with the new survey.",
+                          "this capture on the computer (posetrak sync analyze), which uses the new survey.",
     "code_not_read": "{cameras} saw the beacon but could not read its code: check that the beacon is on, runs the "
                      "timing pattern, is in focus and not too far away, and survey it again if its LED strip may "
                      "have moved.",
     "no_camera_saw_it": "No camera saw the beacon's code: check that the beacon is on and in view of the cameras, "
-                        "then record another take.",
-    "incompatible_emission_epoch_or_reference": "Check that all videos are of this take: the cameras do not follow "
+                        "then record another capture.",
+    "incompatible_emission_epoch_or_reference": "Check that all videos are of this capture: the cameras do not follow "
                                                 "the same run of the beacon.",
-    "beacon_not_still": "Keep the beacon and {cameras} still for the whole take, and record it again.",
+    "beacon_not_still": "Keep the beacon and {cameras} still for the whole capture, and record it again.",
     "failed": "Press Retry to time {cameras} again.",
     "beacon_not_seen_long_enough": "{cameras} saw the beacon too briefly: {whole}, and keep the beacon in "
-                                   "view at the start and the end of the next take.",
+                                   "view at the start and the end of the next capture.",
     "contradiction": "The clock of {cameras} does not fit all of its video: {whole}.",
     "ambiguous_time_domain": "Leave {cameras} out: the time stamps in its file overlap.",
     "disagreement": "The clocks of the cameras cannot be checked against each other: {whole}.",
-    "left_out": "Check that the video of {cameras} is of this take: it does not agree with the others.",
+    "left_out": "Check that the video of {cameras} is of this capture: it does not agree with the others.",
     "no_video": "Copy the video of {cameras} to the computer to time it too.",
     "coarse_timing": "{cameras} has only a rough timing, about 5 to 10 ms; for a finer one, {whole}.",
     "none_timing": "{cameras} did not read the beacon: {whole}.",
     "insufficient_calibration": "{cameras} saw the beacon too briefly: {whole}.",
-    "fewer_than_two_timed_cameras": "Record a take in which at least two cameras see the beacon.",
+    "fewer_than_two_timed_cameras": "Record a capture in which at least two cameras see the beacon.",
     "not_compared": "The two cameras could not be checked against each other: keep the beacon in view of both at the "
-                    "same time in the next take.",
+                    "same time in the next capture.",
     "retry": "Press Retry. If that does not help, posetrak sync show on the computer says why.",
 }
 #: Reason codes that share the advice of another one.

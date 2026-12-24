@@ -206,7 +206,8 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
         assert view["can_retry"] and view["attention"] and view["reason"]
         assert view["word"] == ("Waiting for videos" if case == "few" else "Not timed")
         assert (view["advice"] or "none").split(":")[0].split(" for ")[0] == {
-            "few": "none", "target": "Choose the beacon on the computer", "lens": "Choose a lens calibration",
+            "few": "none", "target": "Choose the beacon or wand in the Settings of the "
+            "capture page on the phone, then press Retry. If none is listed there, survey the beacon on the computer first.", "lens": "Choose a lens calibration",
             "static": "Store the readout of the camera mode of camera0, camera1, camera2 on the computer (posetrak "
                       "sync readout set), then press Retry.",
             "decoder": "Install the timing decoder (sync-device) on the computer, then press Retry.",
@@ -967,11 +968,11 @@ def test_the_daemon_keeps_its_target_beside_the_session(cameras, tmp_path):
     from posetrak.analysis.wand_targets import DAEMON_TARGET, targets_dir
 
     make, _ = cameras
-    request = make().target
+    request = make().targets.configured
 
     async def scenario(target):
         job = make()
-        job.target = target
+        job.targets.configured = target
         job.start()
         await job.close()
         return targets_dir(job.database) / DAEMON_TARGET
@@ -1154,3 +1155,51 @@ def test_progress_counts_both_passes_of_every_video():
     assert p.update(dict(stage="decode", video_id="a", percent=20)) == ("reading the videos", 30)
     assert p.update(dict(stage="finished", video_id="a")) == ("reading the videos", 50)
     assert p.update(dict(stage="clock_validation")) == ("checking the clocks", None)
+
+
+def test_a_retry_after_another_beacon_was_chosen_reads_the_one_of_the_recording(rig, tmp_path):
+    from posetrak.analysis.wand_targets import describe_target, targets_dir
+    from posetrak.db.wand_analysis import timing_target
+
+    db, target, requested, bundle = rig
+    recorded = json.loads(target.read_text())["target"]
+    folder = targets_dir(db)
+    folder.mkdir()
+    other = dict(recorded, id="beacon-1-2-20261224-101500", schema="sync-device.wand-target.v1")
+    (folder / "other.json").write_text(json.dumps(other))
+    seen = []
+
+    async def worker(c, p, f, cancel, progress):
+        seen.append(p["request"]["target"]["id"])
+        if len(seen) <= hook.MAX_ATTEMPTS:
+            raise RuntimeError("no LEDs")
+        return bundle(p, f, c)
+
+    def make():
+        return hook.WandIngestion(db, EventBus(), target=target, runner=worker, settling_s=0)
+
+    async def go():
+        job = make()
+        job.start()
+        job.enqueue("capture", requested)
+        await job.wait()
+        assert job.records["capture"]["state"] == "not_analyzed"
+        job.choose_target(other["id"])
+        assert json.loads((folder / "capture-daemon.json").read_text())["id"] == other["id"]  # for analyses by hand
+        await job.close()
+
+        job = make()  # the daemon was restarted
+        assert job.view()["target"]["id"] == other["id"]
+        job.start()
+        job.retry("capture")
+        await job.wait()
+        assert job.records["capture"]["state"] == "stored", job.records
+        await job.close()
+        return job.records["capture"]["config_id"]
+
+    config = run(go())
+    assert seen == [recorded["id"]] * (hook.MAX_ATTEMPTS + 1)
+    with sqlite3.connect(db) as conn:
+        assert timing_target(conn, "capture", config) == recorded
+        assert timing_target(conn, "capture") is None  # nothing is selected
+    assert describe_target(db, recorded)["id"] == recorded["id"]

@@ -50,14 +50,14 @@ body {
   padding: max(12px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
 }
 
-header.top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-header.top h1 { font-size: 1.1rem; margin: 0; }
+nav.top { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+h1 { font-size: 1.15rem; margin: 4px 0; overflow-wrap: anywhere; }
+h1 .muted { font-weight: 400; font-size: 1rem; }
+a { color: inherit; }
+a.nav { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); text-decoration: none; white-space: nowrap; }
+a.nav.need { color: var(--warn); border-color: var(--warn); font-weight: 700; }
+a.nav[aria-current] { border-color: var(--accent); box-shadow: inset 0 -4px var(--accent); font-weight: 700; }
+a.nav.open { justify-content: center; min-height: 72px; border: 2px solid var(--ok); font-weight: 700; }
 
 .pill {
   display: inline-block;
@@ -68,9 +68,7 @@ header.top h1 { font-size: 1.1rem; margin: 0; }
   white-space: nowrap;
 }
 .pill.ok { color: var(--ok); border-color: var(--ok); }
-.pill.warn { color: var(--warn); border-color: var(--warn); }
 .pill.bad { color: var(--bad); border-color: var(--bad); }
-.pill.rec { color: #fff; background: var(--rec); border-color: var(--rec); }
 
 .banner {
   padding: 12px 14px;
@@ -84,18 +82,9 @@ header.top h1 { font-size: 1.1rem; margin: 0; }
 .banner strong { display: block; }
 .banner .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 
-.phase {
-  text-align: center;
-  font-size: 1.6rem;
-  font-weight: 700;
-  padding: 14px 0 6px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.phase.recording { color: var(--rec); }
-.timer { text-align: center; font-size: 2.4rem; font-variant-numeric: tabular-nums; }
-
-.controls { display: grid; grid-template-columns: 1fr; gap: 10px; margin: 12px 0 16px; }
+/* The main button is at the bottom of the screen, where STOP is while recording. */
+.bottom { position: sticky; bottom: 0; z-index: 5; display: grid; gap: 10px; margin-top: 12px; padding: 8px 0 max(8px, env(safe-area-inset-bottom)); background: var(--bg); }
+.lease { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 72px; }
 button {
   font: inherit;
   color: var(--text);
@@ -110,6 +99,7 @@ button:disabled { opacity: 0.4; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
 button.go { background: var(--ok); border-color: var(--ok); color: #04210f; font-weight: 800; font-size: 1.3rem; min-height: 72px; }
 button.stop { background: var(--rec); border-color: var(--rec); color: #fff; font-weight: 800; font-size: 1.3rem; min-height: 72px; }
+button.main { min-height: 72px; font-size: 1.2rem; }
 button.small { min-height: 40px; padding: 6px 12px; border-radius: 8px; font-size: 0.9rem; }
 
 .sheet {
@@ -131,6 +121,7 @@ button.small { min-height: 40px; padding: 6px 12px; border-radius: 8px; font-siz
   gap: 10px;
 }
 
+p { margin: 8px 0; }
 h2 { font-size: 0.95rem; margin: 18px 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
 
 .wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
@@ -138,26 +129,58 @@ h2 { font-size: 0.95rem; margin: 18px 0 8px; color: var(--muted); text-transform
   background: var(--panel);
   border: 2px solid var(--line);
   border-radius: 12px;
-  padding: 10px 12px;
-  min-height: 112px;
+  padding: 8px 12px;
 }
 .tile.ready, .tile.armed { border-color: var(--ok); }
-.tile.recording { border-color: var(--rec); }
-.tile.fault, .tile.offline { border-color: var(--bad); }
-.tile.disabled { opacity: 0.5; border-style: dashed; }
+.tile.fault, .tile.offline { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, var(--panel)); }
+.tile.disabled { border-style: dashed; color: var(--muted); }
 .tile .name { font-weight: 700; overflow-wrap: anywhere; }
-.tile .state { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.tile .state { font-size: 0.9rem; }
 .tile .meta { color: var(--muted); font-size: 0.85rem; margin-top: 6px; display: grid; grid-template-columns: auto auto; justify-content: start; gap: 0 12px; }
-.tile .meta .low { color: var(--warn); font-weight: 700; }
-.tile .fault-text { color: var(--bad); font-size: 0.85rem; margin-top: 4px; }
+.tile .low { color: var(--warn); font-size: 0.85rem; font-weight: 700; }
+.fault-text { color: var(--bad); font-size: 0.85rem; overflow-wrap: anywhere; }
 .tile .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+a.wall { text-decoration: none; }
+.wall.short { margin-bottom: 8px; }
+main.recording .wall.short { margin-bottom: 0; }
+/* Where space is short a tile says only how the camera is; the rest is in the settings. */
+@media (max-width: 699px), (max-height: 699px) {
+  .wall.short { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 6px; }
+  .wall.short .tile { padding: 4px 8px; font-size: 0.85rem; line-height: 1.25; }
+  .wall.short .meta { display: none; }
+}
+@media (min-width: 700px) { #app { max-width: 960px; } }
+
+.problem, .left-out { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; margin-top: 6px; }
+.capture-list { display: grid; gap: 8px; }
+.capture-row { display: grid; gap: 2px; padding: 10px 12px; min-height: 56px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); text-decoration: none; }
+.capture-row.need { border: 2px solid var(--warn); }
+.capture-row .line { display: flex; gap: 10px; }
+.capture-row .what { flex: 1; overflow-wrap: anywhere; }
+.capture-state .mark { padding: 0 8px; border-radius: 6px; background: var(--warn); color: var(--bg); }
+.now { margin: 8px 0; font-size: 1.25rem; font-weight: 700; }
+
+main.page { display: flex; flex-direction: column; min-height: calc(100vh - 36px); min-height: calc(100dvh - 36px); }
+/* One element around a page's parts, which are laid out as if it were not there: without it the first update after
+   opening puts every part in again, and the page loses its place. */
+.content { display: contents; }
+.content > button.small { align-self: start; margin-top: 8px; }
+.content > .bottom { margin-top: auto; }
+
+/* The recording screen fills the screen and does not scroll as long as there is room for its boxes. */
+main.recording { height: 100vh; height: 100dvh; margin: 0 -16px; padding: 8px 16px 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+#app:has(main.recording) { padding-top: 0; padding-bottom: 0; }
+.recording-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.timer { color: var(--rec); font-size: 1.7rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+main.recording > * { flex: none; }
+main.recording > .plan { flex: 0 1 auto; min-height: 126px; overflow-y: auto; overscroll-behavior: contain; }
+main.recording > .marks { flex: 1 1 0; min-height: 84px; display: flex; }
+main.recording .bottom { margin-top: 0; }
 
 .checklist label { display: flex; gap: 12px; align-items: center; padding: 12px 4px; min-height: 48px; border-bottom: 1px solid var(--line); }
 .checklist input { width: 26px; height: 26px; }
 
 .muted { color: var(--muted); }
-.outcome.ok { color: var(--ok); }
-.outcome.bad { color: var(--bad); }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: var(--bad); }
 .dot.on { background: var(--ok); }
 
@@ -169,34 +192,31 @@ h2 { font-size: 0.95rem; margin: 18px 0 8px; color: var(--muted); text-transform
 .progress > div { height: 100%; background: var(--ok); transition: width 0.3s; }
 .offload-list { margin-top: 8px; display: grid; gap: 8px; }
 .offload-cam { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--panel); font-size: 0.9rem; }
-.offload-cam.failed, .offload-cam.skipped { border-color: var(--bad); }
-.offload-cam.done { border-color: var(--ok); }
+.offload-cam button { display: block; margin-top: 6px; }
+.offload-cam.failed { border-color: var(--bad); }
 .timing { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 0.9rem; overflow-wrap: anywhere; }
-.timing summary { cursor: pointer; min-height: 32px; }
 .timing .advice { margin-top: 4px; font-size: 1rem; }
+.path { display: flex; align-items: center; gap: 10px; }
+.path code { flex: 1; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+button.choice { display: block; width: 100%; margin-bottom: 8px; text-align: left; overflow-wrap: anywhere; }
+button.choice[aria-checked="true"] { border: 2px solid var(--ok); opacity: 1; }
 .folder { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 6px 0; }
-.folder .fault-text,
-.timing .fault-text { color: var(--bad); }
-.incomplete { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--bad); border-radius: 8px; background: var(--panel); font-size: 0.9rem; display: grid; gap: 6px; justify-items: start; }
 .capture-info { display: grid; gap: 6px; justify-items: start; }
 .capture-info input, .capture-info textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 
-/* Bookmarks: the button is the largest target on the recording screen, pressed without looking. */
-button.bookmark { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 800; font-size: 1.5rem; letter-spacing: 0.06em; min-height: 96px; }
-.live-bookmarks { height: clamp(100px, 100vh - 484px, 156px); height: clamp(100px, 100dvh - 484px, 156px); padding-right: 8px; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 6px; align-content: start; }
+/* The button is the largest target on the recording screen, pressed without looking. */
+button.bookmark { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 800; font-size: 1.5rem; letter-spacing: 0.06em; min-height: 84px; }
+.live-bookmarks { flex: 1; padding-right: 8px; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 4px; align-content: start; }
 .bookmark-row { display: flex; align-items: center; gap: 8px; min-height: 40px; font-variant-numeric: tabular-nums; }
 .bookmark-row .what { flex: 1; overflow-wrap: anywhere; }
-.stop-control { position: sticky; bottom: env(safe-area-inset-bottom, 0px); z-index: 5; display: grid; padding: 8px 0; background: var(--bg); }
-.stop-ask { position: absolute; left: -8px; right: -8px; bottom: 0; display: grid; gap: 10px; padding: 6px; background: var(--panel); border: 2px solid var(--rec); border-radius: 16px; text-align: center; font-size: 1.1rem; }
-.stop-ask button.stop { min-height: 56px; margin-bottom: 8px; font-size: 1.1rem; }
+.stop-ask { position: absolute; left: -8px; right: -8px; bottom: 100%; display: grid; gap: 8px; padding: 8px 8px 16px; background: var(--panel); border: 2px solid var(--rec); border-radius: 16px; text-align: center; font-size: 1.1rem; }
+.stop-ask button.stop { min-height: 56px; font-size: 1.1rem; }
 button.keep { min-height: 72px; font-weight: 800; font-size: 1.3rem; border-width: 2px; border-color: var(--text); }
-.camera-line { text-align: center; margin-top: 4px; }
-.camera-line.bad { color: var(--bad); font-weight: 700; }
 .bookmark-list { display: grid; gap: 6px; }
 .bookmark-list button { display: flex; gap: 12px; text-align: left; font-variant-numeric: tabular-nums; }
-/* Plan topics: two columns above BOOKMARK. Done is a tick as well as a colour (never colour alone). */
-.plan { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-button.topic { min-height: 58px; padding: 8px 10px; display: flex; flex-direction: column; justify-content: center; text-align: left; font-weight: 600; border-width: 2px; }
+/* Plan topics: columns above BOOKMARK, two on a phone. Done is a tick as well as a colour (never colour alone). */
+.plan { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+button.topic { min-height: 48px; padding: 4px 10px; display: flex; flex-direction: column; justify-content: center; text-align: left; font-weight: 600; border-width: 2px; }
 button.topic small { color: var(--muted); font-weight: 400; font-size: 0.8rem; }
 button.topic.done { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 18%, var(--panel)); }
 button.topic.optional { border-style: dashed; }

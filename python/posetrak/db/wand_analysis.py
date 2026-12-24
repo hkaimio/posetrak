@@ -917,6 +917,27 @@ def selected_wand_config_id(session, capture_id):
     return resolve_config_id(session, row[0]) if row else None
 
 
+def timing_target(session, capture_id, config_id=None):
+    """The beacon or wand a capture's timing was made with, from the analysis' own copy of its request.
+
+    Args:
+        session: The session database.
+        capture_id: ``captures.id``.
+        config_id: ``sync_configs.id`` of the timing to look at when none is selected; None for none.
+
+    Returns:
+        The target document; None when there is no timing, or its analysis is not on this computer.
+    """
+    try:
+        key = selected_wand_config_id(session, capture_id) or config_id
+        stored = key and wand_qualification(session, key)
+        if not stored or not stored.bundle:
+            return None
+        return json.loads((Path(stored.bundle) / "request.json").read_text(encoding="utf-8"))["target"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def delete_wand_analysis(session, config_id, *, clear_selection=False):
     """Remove an unused configuration; retain externally owned artifacts/shared indexes."""
     load_wand_analysis(session, config_id)

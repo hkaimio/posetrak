@@ -16,6 +16,12 @@
 ``POST /api/bookmarks``                  bookmark the recording capture (``pressed_ago_ms`` ago; ``id`` deduplicates;
                                          ``topic_id`` for a topic button of the capture's plan)
 ``PATCH /api/bookmarks/{id}``            change a bookmark's note, or undo it
+``GET /api/captures``                    the captures of the daemon's session, newest first
+``GET /api/captures/{id}``               the videos of a capture's cameras, its folder and what it was timed with
+``POST /api/captures/{id}/skip-camera``  no video of a camera (``camera_id``) will come; ``skipped`` false: undo
+``GET /api/timing-targets``              the beacons and wands that captures can be timed with
+``PUT /api/timing-target``               choose the one (``id``) for the captures that start from now on
+``POST /api/capture/info``               name and comments of the current (or ``capture_id``) capture
 ``GET /api/bookmarks``                   the bookmarks of the current (or ``capture_id``) capture
 ``GET /api/plans``                       the plans that can be chosen for a capture
 ``PUT /api/next-capture/plan``           choose the next capture's plan (``plan_id``, null for none)
@@ -93,6 +99,8 @@ class ResumeOffloadRequest(BaseModel):
 
 
 class CaptureInfoRequest(BaseModel):
+    #: captures.id; None: the current capture
+    capture_id: str | None = None
     label: str = ""
     notes: str = ""
 
@@ -128,6 +136,18 @@ class BookmarkRequest(BaseModel):
 class NextPlanRequest(BaseModel):
     #: capture_plans.id; None: the next capture has no plan
     plan_id: str | None = None
+
+
+class SkipCameraRequest(BaseModel):
+    #: camera_instances.id
+    camera_id: str
+    #: False: a video may come after all
+    skipped: bool = True
+
+
+class TimingTargetRequest(BaseModel):
+    #: id of one of GET /api/timing-targets; never a path
+    id: str
 
 
 class BookmarkChange(BaseModel):
@@ -243,6 +263,11 @@ def create_app(
     async def bookmarks(request: Request, capture_id: str | None = None) -> list[dict[str, Any]]:
         return controller_of(request).bookmarks(capture_id)
 
+    @api.get("/captures")
+    async def captures(request: Request) -> list[dict[str, Any]]:
+        return controller_of(request).captures()
+
+
     @api.get("/plans")
     async def plans(request: Request) -> list[dict[str, Any]]:
         return controller_of(request).plans()
@@ -263,6 +288,27 @@ def create_app(
 
         return run
 
+    @api.get("/captures/{capture_id}")
+    @_guard
+    async def capture_details(capture_id: str, request: Request) -> dict[str, Any]:
+        return await controller_of(request).capture_details(capture_id)
+
+    @api.get("/timing-targets")
+    async def timing_targets(request: Request) -> list[dict[str, Any]]:
+        return controller_of(request).timing_targets()
+
+    @commands.put("/timing-target")
+    @_guard
+    async def choose_timing_target(body: TimingTargetRequest, request: Request) -> dict[str, Any]:
+        controller_of(request).choose_timing_target(body.id)
+        return {"id": body.id}
+
+    @commands.post("/captures/{capture_id}/skip-camera")
+    @_guard
+    async def skip_camera(capture_id: str, body: SkipCameraRequest, request: Request) -> dict[str, Any]:
+        await controller_of(request).skip_camera(capture_id, body.camera_id, body.skipped)
+        return {"ok": True}
+
     @commands.post("/capture/arm")
     @_guard
     async def arm(request: Request, body: ArmRequest | None = None) -> dict[str, Any]:
@@ -277,7 +323,7 @@ def create_app(
     @commands.post("/capture/info")
     @_guard
     async def capture_info(body: CaptureInfoRequest, request: Request) -> dict[str, Any]:
-        controller_of(request).set_capture_info(body.label, body.notes)
+        controller_of(request).set_capture_info(body.label, body.notes, body.capture_id)
         return {"ok": True}
 
     @commands.post("/capture/offload")

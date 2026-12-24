@@ -11,6 +11,8 @@
 // for a slow client, and the caller must fetch a fresh snapshot.
 
 export const initialState = () => ({
+  // Whether the daemon's state has arrived; until then everything below is made up.
+  loaded: false,
   connected: false,
   seq: 0,
   phase: "idle",
@@ -26,11 +28,21 @@ export const initialState = () => ({
   offload: { available: false, auto: false, delete_after: false, busy: false, capture_id: null, cameras: {}, incomplete: [] },
   // Timing of the captures by capture id, as the daemon words it (`timing_view`); null: no analysis here.
   timing: null,
+  // Whether the daemon has a beacon to time the captures with.
+  canTime: true,
+  // The beacon or wand for the next capture: { id, beacon, markers, surveyed, led_error, note }; null: none.
+  target: null,
+  // The captures of the daemon's session, newest first (GET /captures), null until read; `changed` counts the
+  // events after which a capture other than the current one must be read again.
+  captures: null,
+  changed: 0,
+  // Seconds since START when the last snapshot was made.
+  recordingS: null,
   // Whether each capture's folder can be copied as it is, by capture id: { state, text }, as the daemon words it.
   folders: {},
   alerts: [],
   lease: { holder: null, label: null, expires_in_s: null },
-  // Bookmarks of the capture being recorded, or of the last one until the next take is armed.
+  // Bookmarks of the capture being recorded, or of the last one until the cameras are armed again.
   bookmarks: { captureId: null, list: [] },
   // Presses not yet acknowledged by the daemon: { id, at, topic_id? } with `at` from performance.now().
   queue: [],
@@ -39,8 +51,6 @@ export const initialState = () => ({
   nextPlanId: null,
   // Whether the question before stopping the recording is open.
   stopAsked: false,
-  // Outcome of the last start/stop command, per camera, for the confirmation wall.
-  report: null,
   // Set when events were lost and a snapshot is needed.
   stale: false,
 });
@@ -59,6 +69,7 @@ function upsertBookmark(state, b) {
 export function applySnapshot(state, snap) {
   return {
     ...state,
+    loaded: true,
     seq: snap.seq,
     phase: snap.phase,
     captureId: snap.capture_id,
@@ -70,6 +81,9 @@ export function applySnapshot(state, snap) {
     timing: snap.wand_analysis?.captures
       ? Object.fromEntries(Object.entries(snap.wand_analysis.captures).map(([id, r]) => [id, r.view]))
       : null,
+    canTime: snap.wand_analysis?.target_configured !== false,
+    target: snap.wand_analysis?.target ?? null,
+    recordingS: snap.recording_s ?? null,
     folders: snap.folders ?? {},
     alerts: snap.alerts,
     lease: snap.lease ?? state.lease,
@@ -92,7 +106,7 @@ function fold(state, msg) {
   if (msg.type === "keep_recording") return { ...state, stopAsked: false };
   if (msg.type === "snapshot") return applySnapshot(state, msg);
   if (msg.type === "connection") return { ...state, connected: msg.connected };
-  if (msg.type === "report") return { ...state, report: msg.report };
+  if (msg.type === "captures") return { ...state, captures: msg.captures };
   if (msg.type === "bookmark") return upsertBookmark(state, msg.bookmark);
   if (msg.type === "press") return { ...state, queue: [...state.queue, msg.press] };
   if (msg.type === "unqueue") return { ...state, queue: state.queue.filter((p) => p.id !== msg.id) };
@@ -102,17 +116,15 @@ function fold(state, msg) {
   const next = { ...state, seq: msg.seq, stale: state.stale || msg.seq !== state.seq + 1 };
   const d = msg.data;
   switch (msg.kind) {
-    case "phase": {
-      const starting = d.phase === "armed" || d.phase === "arming";
+    case "phase":
       return {
         ...next,
         phase: d.phase,
         captureId: d.capture_id,
         capture: d.capture_id ? next.capture : null,
-        report: starting ? null : next.report,
+        recordingS: null,
         bookmarks: d.capture_id !== next.bookmarks.captureId ? { captureId: d.capture_id, list: [] } : next.bookmarks,
       };
-    }
     case "camera":
       return { ...next, cameras: { ...next.cameras, [d.label]: d } };
     case "checklist":
@@ -136,7 +148,11 @@ function fold(state, msg) {
       return { ...next, alerts: active ? [...rest, alert] : rest };
     }
     case "bookmark":
-      return upsertBookmark(next, d);
+      return d.capture_id === next.bookmarks.captureId ? upsertBookmark(next, d) : { ...next, changed: next.changed + 1 };
+    case "capture_changed":
+      return { ...next, changed: next.changed + 1 };
+    case "timing_target":
+      return { ...next, target: d.target, canTime: d.target != null };
     case "next_plan":
       return { ...next, nextPlanId: d.plan_id };
     case "lease": {
@@ -177,46 +193,47 @@ export function offloadSummary(offload) {
   return { done, total, fraction: total > 0 ? Math.min(1, done / total) : 0, failed, cameras: cams.length };
 }
 
-// The cameras of the last copied capture that have no video, with how many have one. Null while copying, when
-// each camera shows its progress, and when nothing is missing or skipped.
-export function videosSummary(offload) {
-  const without = (offload.videos?.cameras ?? []).filter((c) => c.state !== "video");
-  return offload.busy || !without.length ? null : { number: offload.videos.number, summary: offload.videos.summary, without };
+// -- captures ----------------------------------------------------------------
+
+// Whether a capture is being started, recorded or stopped: the page then shows nothing but that one.
+export const isTaking = (state) => ["starting", "recording", "stopping"].includes(state.phase);
+
+// The captures, newest first; the one on the page is there also before the list has been read again.
+export function captureList(state) {
+  const { captureId: id, capture } = state;
+  const list = state.captures ?? [];
+  if (!id || !capture) return list;
+  const known = list.find((c) => c.id === id) ?? { id, cameras: 0, no_video: [] };
+  return [{ ...known, ...capture }, ...list.filter((c) => c.id !== id)];
 }
 
-// The timing to show: the last capture's (`last`), the other captures that are being timed or wait for it, or
-// whose result came while a later capture was the newest (`others`), and the earlier captures someone should look
-// at (`earlier`). Such a result stays until the take after the next one has started, as the next one can start at
-// once. While a take is being started, recorded or stopped only the captures being timed are shown. Null when
-// there is nothing to show or the daemon analyses no timing.
-export function timingSummary(state) {
-  if (!state.timing) return null;
-  const views = Object.values(state.timing).sort((a, b) => (b.number ?? 0) - (a.number ?? 0));
-  const waiting = { capture_id: state.captureId, number: state.capture?.number, word: "Waiting for videos", notes: [], cameras: [] };
-  if (["starting", "recording", "stopping"].includes(state.phase)) {
-    const others = views.filter((v) => v.active);
-    return others.length ? { last: null, others, earlier: [] } : null;
+const COPY_ALERTS = ["offload_failed", "video_mode"];
+
+// What went wrong while copying the videos of a capture. The alerts are of the capture copied last.
+export const copyAlerts = (state, id) =>
+  id === state.offload.capture_id ? state.alerts.filter((a) => COPY_ALERTS.includes(a.kind)) : [];
+
+// The state of a capture in a few words: { level, word }. "need": a person has to do something; "busy": it goes
+// on by itself; "ok"; "quiet": nothing to do, and nothing to come. What needs a person comes first, except that
+// nothing is called missing while videos are being copied.
+export function captureState(state, c) {
+  const view = state.timing?.[c.id];
+  const { offload } = state;
+  const copied = offload.capture_id === c.id;
+  if (copied && offload.busy) return { level: "busy", word: `Copying videos · ${Math.round(offloadSummary(offload).fraction * 100)} %` };
+  const arrived = (label) => copied && offload.cameras[label]?.state === "done"; // before the list is read again
+  const missing = [...new Set([...c.no_video.filter((l) => !arrived(l)), ...Object.keys(offload.incomplete?.find((i) => i.capture_id === c.id)?.cameras ?? {})])];
+  if (missing.length) {
+    if (!offload.available) return { level: "quiet", word: "Videos on the cameras" };
+    if (c.id === state.captureId && !copied) return offload.auto ? { level: "busy", word: "Waiting for videos" } : { level: "need", word: "Videos not copied yet" };
+    return { level: "need", word: missing.length === 1 ? `Video of ${missing[0]} missing` : `Videos of ${missing.length} cameras missing` };
   }
-  const last = state.captureId ? state.timing[state.captureId] ?? waiting : views[0];
-  if (!last) return null;
-  const newest = Math.max(last.number ?? 0, views[0]?.number ?? 0);
-  const fresh = (v) => v.active || (v.newest_then > v.number && v.newest_then >= newest - 1);
-  const rest = views.filter((v) => v.capture_id !== last.capture_id);
-  return { last, others: rest.filter(fresh), earlier: rest.filter((v) => v.attention && !fresh(v)) };
-}
-
-// The folder of the capture on the page, before the first take that of the last capture, and the others that
-// could not be written. Null while a take is being
-// started, recorded or stopped: nothing is written then.
-export function folderSummary(state) {
-  if (["starting", "recording", "stopping"].includes(state.phase)) return null;
-  const last = Object.entries(state.folders).sort(([, a], [, b]) => b.number - a.number)[0]?.[0];
-  const shown = state.captureId ?? last;
-  const failed = Object.entries(state.folders).filter(([id, f]) => id !== shown && f.state === "failed");
-  return {
-    current: state.folders[shown] ? { capture_id: shown, ...state.folders[shown] } : null,
-    failed: failed.map(([capture_id, f]) => ({ capture_id, ...f })),
-  };
+  if (copyAlerts(state, c.id).length) return { level: "need", word: "Check the videos" };
+  if (view?.attention && state.canTime) return { level: "need", word: `Timing: ${view.word}` };
+  if (state.folders[c.id]?.state === "failed") return { level: "need", word: "Folder not written" };
+  if (view?.active) return { level: "busy", word: view.percent == null ? view.word : `${view.word} ${view.percent} %` };
+  if (view && state.canTime) return { level: "ok", word: view.cameras.every((x) => x.state.startsWith("timed")) ? "All ready" : `${view.word} · ${view.count}` };
+  return c.cameras ? { level: "ok", word: "Videos copied" } : { level: "quiet", word: "Not recorded here" };
 }
 
 export function formatDuration(totalSeconds) {
@@ -284,38 +301,67 @@ export function bookmarkOffset(bookmark, capture) {
   return (Date.parse(bookmark.pressed_utc) - Date.parse(capture.started_utc)) / 1000;
 }
 
-const enabledCameras = (cameras) => Object.values(cameras).filter((c) => c.enabled).sort((a, b) => a.label.localeCompare(b.label));
+// -- cameras -----------------------------------------------------------------
 
-// One entry per camera that is not in the expected state or runs short of something.
-const cameraProblems = (cameras, expected) =>
-  enabledCameras(cameras).flatMap((c) => {
-    const p = [];
-    if (c.state !== expected) p.push(c.state);
-    if (c.battery_pct != null && c.battery_pct < 15) p.push(`battery ${c.battery_pct} %`);
-    if (c.storage_remaining_s != null && c.storage_remaining_s < 300) p.push(`storage ${formatStorage(c.storage_remaining_s)}`);
-    if (c.overheating) p.push("hot");
-    return p.length ? [`${c.label} ${p.join(", ")}`] : [];
-  });
+const CAMERA_STATE = {
+  offline: ["○", "off"], discovered: ["○", "found"], ready: ["✓", "ready"], armed: ["✓", "armed"], recording: ["●", "recording"],
+  stopping: ["…", "stopping"], stopped: ["■", "stopped"], fault: ["✗", "fault"],
+};
+// Shown from the camera's own state instead, or with the capture they are about.
+const NOT_IN_TILE = ["battery_low", "storage_low", "overheating", ...COPY_ALERTS];
 
-// What the operator should know before START: how many cameras will record, and warnings about the
-// cameras that have changed since they were armed. START leaves out a camera that is not armed; those
-// are named apart from the cameras that will record but run short of something.
-export function readyLine(cameras) {
-  const enabled = enabledCameras(cameras);
-  const armed = enabled.filter((c) => c.state === "armed");
-  const out = enabled.filter((c) => c.state !== "armed");
-  const warnings = [];
-  if (out.length) warnings.push(`${out.length} camera${out.length === 1 ? "" : "s"} will not record: ${cameraProblems(out, "armed").join(" · ")}`);
-  const short = cameraProblems(armed, "armed");
-  if (short.length) warnings.push(short.join(" · "));
-  return { armed: armed.length, warnings };
+// What a camera's tile says: { cls, icon, word, problems, low }. `problems` stay until they are solved; `low` is
+// what the camera runs short of. A camera that should record and does not is a fault, whatever its state.
+export function tileView(state, cam) {
+  if (!cam.enabled) return { cls: "disabled", icon: "–", word: "left out", problems: [], low: [] };
+  const ended = state.alerts.some((a) => a.camera === cam.label && a.kind === "stopped_by_itself");
+  const idle = state.phase === "recording" && (ended || !["recording", "fault"].includes(cam.state));
+  const [icon, word] = idle ? ["✗", "not recording"] : CAMERA_STATE[cam.state] ?? ["", cam.state];
+  const problems = state.alerts
+    .filter((a) => a.camera === cam.label && !NOT_IN_TILE.includes(a.kind))
+    .map((a) => a.message.replace(`${cam.label}: `, ""));
+  if (cam.fault && !problems.some((p) => p.includes(cam.fault))) problems.unshift(cam.fault);
+  const low = [];
+  if (cam.battery_pct != null && cam.battery_pct < 15) low.push(`battery ${cam.battery_pct} %`);
+  if (cam.storage_remaining_s != null && cam.storage_remaining_s < 300) low.push(`storage ${formatStorage(cam.storage_remaining_s)}`);
+  if (cam.overheating) low.push("hot");
+  return { cls: idle ? "fault" : cam.state, icon, word, problems, low };
 }
 
-// One quiet sentence about the cameras while recording, naming only the cameras with a problem.
-export function cameraLine(cameras) {
-  const active = enabledCameras(cameras);
-  const problems = cameraProblems(cameras, "recording");
-  return problems.length
-    ? { ok: false, text: problems.join(" · ") }
-    : { ok: true, text: `${active.length} camera${active.length === 1 ? "" : "s"} recording` };
+// Alerts that belong to no camera and no capture.
+export const generalAlerts = (state) => state.alerts.filter((a) => !a.camera && !COPY_ALERTS.includes(a.kind));
+
+const byLabel = (a, b) => a.label.localeCompare(b.label);
+export const allCameras = (state) => Object.values(state.cameras).sort(byLabel);
+
+// The cameras that keep the next capture from being ready, each with why. Once armed, START would leave them out.
+export const blockers = (state) =>
+  allCameras(state)
+    .filter((c) => c.enabled && (state.phase === "armed" ? c.state !== "armed" : c.state === "fault" && state.phase !== "arming"))
+    .map((c) => ({ label: c.label, why: c.fault ?? tileView(state, c).word }));
+
+export const leftOut = (state) => allCameras(state).filter((c) => !c.enabled);
+export const armedCount = (state) => allCameras(state).filter((c) => c.enabled && c.state === "armed").length;
+
+// -- pages -------------------------------------------------------------------
+
+// The page an address stands for: { page, id }; `page` is null for an address without one. The access token
+// arrives in the same place and is no page. The `id` of the settings is the section to show.
+export function parseRoute(hash) {
+  const [page, id] = hash.replace(/^#\/?/, "").split("/");
+  if (page === "capture" && id) return { page, id: decodeURIComponent(id) };
+  if (page === "settings") return { page, id: id ?? null };
+  return { page: ["next", "captures"].includes(page) ? page : null };
+}
+
+export const nextIsOpen = (state) => ["arming", "armed"].includes(state.phase);
+
+// The address the page goes to by itself, or null to stay. A capture that has ended leads to its own page from
+// wherever the recording screen stood; an address without a page to the next capture when the cameras are armed,
+// else to the list. `before` is the phase seen last, null when the page has just been opened.
+export function landing(before, state, page) {
+  if (isTaking(state)) return null;
+  const ended = before ? !["idle", "stopped"].includes(before) : page === "next" && state.phase === "stopped";
+  if (ended && state.captureId) return `#/capture/${encodeURIComponent(state.captureId)}`;
+  return page ? null : nextIsOpen(state) ? "#/next" : "#/captures";
 }

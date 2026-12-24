@@ -385,13 +385,13 @@ def _other_takes(spans, trusted, started):
             groups.append([key])
     take = max(groups, key=lambda g: (len(trusted & set(g)), len(g)), default=[])
     middle = statistics.median(spans[k][0] for k in take) if take else 0
-    out = {k: f"its video starts {_apart(spans[k][0] - middle)} the others, so it is of another take"
+    out = {k: f"its video starts {_apart(spans[k][0] - middle)} the others, so it is of another capture"
            for k in spans if k not in take}
     lead = {k: spans[k][0] - started[k] for k in take if k in started}
     # A member's own value, so that of two cameras one stays.
     usual = statistics.median_low([lead[k] for k in lead if k in trusted] or lead.values()) if lead else 0
     out.update((k, f"by the beacon its video starts {_apart(v - usual)} the time logged for it, "
-                "compared with the others, so it is of another take")
+                "compared with the others, so it is of another capture")
                for k, v in lead.items() if abs(v - usual) > START_TOLERANCE_S)
     return out
 

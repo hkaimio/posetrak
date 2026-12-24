@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from pathlib import Path
@@ -21,7 +22,7 @@ from starlette.websockets import WebSocketDisconnect  # noqa: E402
 from pipeline.capture.api import create_app  # noqa: E402
 from pipeline.capture.lease import ControlLease  # noqa: E402
 from pipeline.capture.service import CameraSlot, CaptureController, ChecklistItem  # noqa: E402
-from posetrak.db.db import create_mocap_session, create_session  # noqa: E402
+from posetrak.db.db import create_mocap_session, create_session, open_session  # noqa: E402
 from tests.capture.scripted_driver import ScriptedDriver  # noqa: E402
 
 TOKEN = "s3cret-token"
@@ -253,6 +254,7 @@ def test_reconnect_snapshot_equals_live_state(client: TestClient) -> None:
     snap.pop("type")
     for state in (snap, live):
         state["lease"].pop("expires_in_s")  # a running countdown
+        assert state.pop("recording_s") >= 0  # a running count
     assert snap == live
 
 
@@ -407,3 +409,198 @@ def test_any_client_retries_a_timing_and_nothing_is_analysed_while_recording(tmp
         assert c.post("/api/capture/stop", headers=A).status_code == 200
         until(c, "Not timed")
         assert "wand_request" in view(c)["reason"]
+
+
+def test_captures_are_listed_and_an_earlier_one_can_be_named(client: TestClient) -> None:
+    lease(client)
+    for name in ("first", "second"):
+        client.post("/api/capture/arm", headers=A)
+        client.post("/api/capture/start", json={"label": name}, headers=A)
+        assert client.get("/api/state", headers=A).json()["recording_s"] >= 0
+        client.post("/api/capture/stop", headers=A)
+    assert client.get("/api/state", headers=A).json()["recording_s"] is None
+    newest, first = client.get("/api/captures", headers=B).json()
+    assert (newest["number"], newest["label"], first["label"]) == (2, "second", "first")
+    assert first["cameras"] == 2 and first["no_video"] == ["cam0", "cam1"] and first["started_utc"]
+    assert client.get(f"/api/captures/{first['id']}", headers=B).json() == {"videos": [], "folder": None, "target": None}  # no copying
+
+    with client.websocket_connect(f"/api/events?token={TOKEN}") as ws:
+        ws.receive_json()
+        body = {"label": "renamed", "notes": "n", "capture_id": first["id"]}
+        assert client.post("/api/capture/info", json=body, headers=B).status_code == 409
+        assert client.post("/api/capture/info", json=body, headers=A).status_code == 200
+        event = ws.receive_json()
+        assert (event["kind"], event["data"]) == ("capture_changed", {"capture_id": first["id"]})
+    newest, first = client.get("/api/captures", headers=B).json()
+    assert (newest["label"], first["label"], first["notes"]) == ("second", "renamed", "n")
+    assert client.post("/api/capture/info", json={**body, "capture_id": "none"}, headers=A).status_code == 404
+
+
+def test_a_failed_start_is_no_longer_reported_once_the_camera_is_armed_again(tmp_path: Path) -> None:
+    app, drivers = make_app(tmp_path)
+    drivers[1].start_error = "no answer"
+    with TestClient(app) as c:
+        lease(c)
+        c.post("/api/capture/arm", headers=A)
+        c.post("/api/capture/start", json={}, headers=A)
+        c.post("/api/capture/stop", headers=A)
+        assert [a["kind"] for a in c.get("/api/state", headers=A).json()["alerts"]][:1] == ["start_failed"]
+        c.post("/api/capture/arm", headers=A)
+        assert c.get("/api/state", headers=A).json()["alerts"] == []
+
+
+BEACON, WAND, SURVEYED = "beacon-58-59-20261221-081807", "t-wand-20261123-v1", "beacon-70-71-20261222-101500"
+
+
+def _target(name: str, static: bool = True) -> dict:
+    return {"schema": "sync-device.wand-target.v1", "id": name, "static": static, "markers": [{"id": 58}, {"id": 59}]}
+
+
+def _timing_app(tmp_path: Path, request: Path | None):
+    """A daemon with *request* as its ``wand_request`` and two surveyed beacons; the session is reused when it is there."""
+    folder = tmp_path / "s.wand-targets"
+    folder.mkdir(exist_ok=True)
+    for name in (BEACON, SURVEYED):
+        (folder / f"{name}.json").write_text(json.dumps(_target(name)))
+    (folder / f"{BEACON}.survey-report.json").write_text(json.dumps({"banks": [{"max_residual_pitch": 0.14}]}))
+
+    def factory() -> CaptureController:
+        database = tmp_path / "s.db"
+        session = open_session(database) if database.is_file() else create_session(database)
+        row = session.execute("SELECT id FROM mocap_sessions").fetchone()
+        return CaptureController([CameraSlot("cam0", "inst-cam0", ScriptedDriver("cam0"))], session,
+                                 row[0] if row else create_mocap_session(session, location="test"),
+                                 command_timeout_s=2.0, wand_request=request)
+
+    return create_app(factory, TOKEN)
+
+
+def _record(c: TestClient) -> str:
+    """Record a capture; returns its id."""
+    c.post("/api/capture/arm", headers=A)
+    capture = c.post("/api/capture/start", json={}, headers=A).json()["capture_id"]
+    c.post("/api/capture/stop", headers=A)
+    return capture
+
+
+def _timed_with(c: TestClient, capture: str) -> str:
+    return json.loads(c.app.state.controller._wand.targets.of(capture).read_text())["target"]["id"]
+
+
+def test_the_beacon_is_chosen_from_a_list_and_each_capture_keeps_the_one_it_was_recorded_with(tmp_path: Path) -> None:
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"target": _target(WAND, static=False), "options": {"o": 1}}))
+
+    def choose(c, name, headers=A):
+        return c.put("/api/timing-target", json={"id": name}, headers=headers).status_code
+
+    def chosen(c):
+        return [t["id"] for t in c.get("/api/timing-targets", headers=B).json() if t["chosen"]]
+
+    with TestClient(_timing_app(tmp_path, request)) as c:
+        known = {t["id"]: t for t in c.get("/api/timing-targets", headers=B).json()}
+        assert list(known)[0] == WAND and set(known) == {WAND, BEACON, SURVEYED}  # the daemon's copy is not one more
+        assert (known[WAND]["beacon"], known[WAND]["surveyed"], known[WAND]["led_error"]) == (False, "2026-11-23", None)
+        assert (known[BEACON]["beacon"], known[BEACON]["surveyed"]) == (True, "2026-12-21T08:18:07")
+        assert known[BEACON]["led_error"] == 0.14 and known[BEACON]["markers"] == [58, 59]
+        assert choose(c, BEACON) == 409  # control of the cameras is needed
+        lease(c)
+        assert [choose(c, name) for name in ("none", str(request), f"../s.wand-targets/{BEACON}")] == [404] * 3
+        first = _record(c)
+        assert choose(c, BEACON) == 200
+        assert chosen(c) == [BEACON]
+        assert c.get("/api/state", headers=B).json()["wand_analysis"]["target"]["id"] == BEACON
+        second = _record(c)
+        c.post("/api/capture/arm", headers=A)
+        c.post("/api/capture/start", json={}, headers=A)
+        assert choose(c, WAND) == 409 and chosen(c) == [BEACON]  # not while recording
+        c.post("/api/capture/stop", headers=A)
+        assert (_timed_with(c, first), _timed_with(c, second)) == (WAND, BEACON)
+        assert json.loads(c.app.state.controller._wand.targets.current.read_text())["options"] == {"o": 1}
+
+    # After a restart, also with another beacon in the configuration and with the survey's file gone.
+    request.write_text(json.dumps({"target": _target("t-wand-new", static=False)}))
+    app = _timing_app(tmp_path, request)
+    (tmp_path / "s.wand-targets" / f"{BEACON}.json").unlink()
+    with TestClient(app) as c:
+        assert chosen(c) == [BEACON]
+        assert (_timed_with(c, first), _timed_with(c, second)) == (WAND, BEACON)
+        lease(c)
+        assert choose(c, "t-wand-new") == 200  # back to what the configuration says
+        assert c.app.state.controller._wand.targets.current == request
+        assert _timed_with(c, _record(c)) == "t-wand-new"
+
+
+def test_without_a_beacon_captures_are_recorded_and_take_the_one_chosen_later(tmp_path: Path) -> None:
+    with TestClient(_timing_app(tmp_path, None)) as c:
+        assert c.get("/api/state", headers=B).json()["wand_analysis"]["target"] is None
+        lease(c)
+        capture = _record(c)
+        assert c.app.state.controller._wand.targets.of(capture) is None
+        assert c.put("/api/timing-target", json={"id": SURVEYED}, headers=A).status_code == 200
+        assert _timed_with(c, capture) == SURVEYED
+
+
+def test_a_choice_that_cannot_be_read_falls_back_to_the_configuration(tmp_path: Path) -> None:
+    from pipeline.capture.timing_targets import TimingTargets
+
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"target": _target(WAND)}))
+    (tmp_path / "targets").mkdir()
+    (tmp_path / "targets" / "index.json").write_text("{")
+    targets = TimingTargets(tmp_path / "s.db", request, tmp_path / "targets")
+    assert targets.current == request and targets.view()["id"] == WAND
+
+
+def test_a_camera_without_a_video_is_given_up_and_taken_back(tmp_path: Path) -> None:
+    from pipeline.capture.daemon import demo_registrar
+
+    drivers = [ScriptedDriver("cam0"), ScriptedDriver("cam1")]
+    for driver in drivers:
+        driver.supports_offload = True
+        driver.recorded = {"100GOPRO/GX010001.MP4": b"clip"}
+
+    def factory() -> CaptureController:
+        session = create_session(tmp_path / "s.db")
+        return CaptureController(
+            [CameraSlot(d.label, f"inst-{d.label}", d) for d in drivers], session,
+            create_mocap_session(session, location="test"), command_timeout_s=2.0, offload_dir=tmp_path / "videos",
+            auto_offload=True, offload_registrar=demo_registrar)
+
+    def until(condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+
+    with TestClient(create_app(factory, TOKEN)) as c:
+        lease(c)
+        c.post("/api/capture/arm", headers=A)
+        capture = c.post("/api/capture/start", json={}, headers=A).json()["capture_id"]
+        drivers[1].switch(False)
+        c.post("/api/capture/stop", headers=A)
+
+        def details():
+            return c.get(f"/api/captures/{capture}", headers=B).json()
+
+        def states():
+            return [v["state"] for v in details()["videos"]]
+
+        def missing():
+            return c.get("/api/captures", headers=B).json()[0]["no_video"], c.get("/api/state", headers=B).json()["offload"]["incomplete"]
+
+        def skip(camera, skipped=True, headers=A):
+            return c.post(f"/api/captures/{capture}/skip-camera", json={"camera_id": camera, "skipped": skipped},
+                          headers=headers).status_code
+
+        until(lambda: states() == ["video", "missing"] and missing()[1])
+        assert details()["folder"] == str(tmp_path / "videos" / "capture-001") and details()["target"] is None
+        assert skip("inst-cam1", headers=B) == 409  # control is needed
+        assert skip("inst-cam0") == 409 and skip("none") == 409  # it has a video; not a camera of the capture
+        assert c.post("/api/captures/none/skip-camera", json={"camera_id": "inst-cam1"}, headers=A).status_code == 404
+        assert c.get("/api/captures/none", headers=B).status_code == 404
+        assert skip("inst-cam1") == 200
+        assert states() == ["video", "skipped"] and missing() == ([], [])
+        assert "offload_failed" not in [a["kind"] for a in c.get("/api/state", headers=B).json()["alerts"]]
+        assert skip("inst-cam1", False) == 200
+        assert states() == ["video", "missing"] and missing()[0] == ["cam1"] and len(missing()[1]) == 1

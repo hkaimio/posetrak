@@ -86,10 +86,12 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     install_crash_diagnostics()
+    from app.qt_garbage import collect_on_main_thread
     from app.ui.main_window import MainWindow, follow_registry, startup_registry
     from app.ui.upgrade_notice import backup_text, show_upgrade_notice
 
     app = QApplication(sys.argv)
+    collect_on_main_thread(app)
     app.setApplicationName("posetrak-ui")
     app.setOrganizationName("posetrak")
     args, _ = _parser("posetrak-ui").parse_known_args()

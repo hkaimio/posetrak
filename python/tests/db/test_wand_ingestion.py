@@ -3,7 +3,9 @@
 """Fake finalized ingestion exercises real qualification/storage without cameras."""
 
 import asyncio
+from contextlib import closing
 from copy import deepcopy
+import gc
 import json
 from pathlib import Path
 import sqlite3
@@ -1203,3 +1205,71 @@ def test_a_retry_after_another_beacon_was_chosen_reads_the_one_of_the_recording(
         assert timing_target(conn, "capture", config) == recorded
         assert timing_target(conn, "capture") is None  # nothing is selected
     assert describe_target(db, recorded)["id"] == recorded["id"]
+
+
+@pytest.mark.parametrize("original", ["gone", "still there"])
+@pytest.mark.parametrize("before", ["as it was left", "state lost", "a camera left out"])
+def test_a_copied_session_directory_goes_on_with_its_captures_and_beacon(
+        cameras, tmp_path, tmp_path_factory, original, before):
+    """Also when nothing of the first computer can be reached, and its configuration names another target."""
+    import shutil
+
+    from posetrak.analysis.wand_targets import targets_dir
+    from posetrak.db.db import open_session
+
+    make, state = cameras
+    recorded = make().targets.view()["id"]
+    other = dict(json.loads((tmp_path / "request.json").read_text())["target"], id="beacon-1-2-20261224-101500",
+                 schema="sync-device.wand-target.v1")
+    targets_dir(state.db).mkdir()
+    (targets_dir(state.db) / "other.json").write_text(json.dumps(other))
+    if before == "a camera left out":
+        state.fail.add("v2")
+
+    async def first():
+        job = make()
+        job.start()
+        job.bind_target("capture")
+        job.enqueue("capture", state.requested)
+        await job.wait()
+        job.choose_target(other["id"])
+        await job.close()
+        return job.records["capture"], hook.view_line(_view(job))
+
+    record, line = run(first())
+    assert record["state"] == "stored", record
+    with closing(sqlite3.connect(state.db)) as conn:
+        for name, sha256 in conn.execute("SELECT file_path, sha256 FROM capture_videos"):  # as the copying from a camera does
+            Path(name + ".json").write_text(json.dumps(dict(sha256=sha256, size=Path(name).stat().st_size)))
+    new = tmp_path_factory.mktemp("usb") / "session"
+    gc.collect()  # connections that the fixtures left open keep Windows from moving the file
+    (shutil.move if original == "gone" else shutil.copytree)(tmp_path, new)
+    db, read = new / "session.db", list(state.calls)
+    open_session(db).close()
+    if before == "state lost":
+        path = hook.state_path(hook.default_root(db), "capture")
+        path.write_text(json.dumps(json.loads(path.read_text()) | {"state": "running", "last_success": None}))
+
+    async def second():
+        job = hook.WandIngestion(db, EventBus(), target=None, runner=_analyse_here(db), settling_s=0)
+        assert (job.view()["target"]["id"], job.targets.of("capture").parent) == (
+            other["id"], hook.default_root(db) / "targets")
+        job.start()
+        await job.wait()
+        assert hook.view_line(_view(job)) == line
+        job.enqueue("capture", state.requested)  # as when another video arrives
+        await job.wait()
+        assert job.records["capture"]["state"] == "stored", job.records
+        assert hook.view_line(_view(job)) == line
+        job.retry("capture")
+        await job.wait()
+        await job.close()
+        return job.records["capture"]
+
+    after = run(second())
+    assert after["state"] == "stored" and after["config_id"] == record["config_id"], after
+    assert json.loads((hook.default_root(db) / "targets" / f"{json.loads((hook.default_root(db) / 'targets' / 'index.json').read_text())['captures']['capture']}.json").read_text())["target"]["id"] == recorded
+    again = state.calls[len(read):]
+    assert set(again) <= {"v2"} if before == "a camera left out" else not again, again
+    if original == "gone":
+        assert not tmp_path.exists()

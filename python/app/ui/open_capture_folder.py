@@ -11,31 +11,25 @@ process undoes the unfinished import, because each folder is imported in one tra
 from __future__ import annotations
 
 import re
+import shutil
 import sys
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, Qt
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, QPushButton,
+    QCheckBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, QPushButton,
     QVBoxLayout, QWidget,
 )
 
 from app.setup.job_runner import confirm_stop_and_close
 from app.ui.missing_videos import Task, start
-from posetrak.db.capture_db import FILE_NAME
+from posetrak.db.capture_folder import capture_folders
+from posetrak.db.copy_capture import size_to_copy
 from posetrak.db.folder_writer import PACKAGE_ROOT
 
-_MARKS = (FILE_NAME, "capture.json", "manifest.json")
 _DIFFERENCE = re.compile(r"^  (.*) \[--use-folder (\S+)\]$", re.MULTILINE)
 _CAPTURE = re.compile(r"^capture_id: (\S+)$", re.MULTILINE)
-
-
-def capture_folders(folder: Path) -> list[Path]:
-    """The capture folders a person means by choosing *folder*: itself, else those directly in it."""
-    def is_one(path: Path) -> bool:
-        return any((path / name).is_file() for name in _MARKS)
-
-    return [folder] if is_one(folder) else sorted(p for p in folder.iterdir() if p.is_dir() and is_one(p))
+_PERCENT = re.compile(r"^Copying (\d+)%\n?", re.MULTILINE)
 
 
 class OpenCaptureFolderDialog(QDialog):
@@ -43,7 +37,7 @@ class OpenCaptureFolderDialog(QDialog):
 
     def __init__(self, folder: Path, session_path: Path, session_id: str, registry_path: Path | None,
                  parent: QWidget | None = None) -> None:
-        """Start importing.
+        """Look for captures; importing starts with the Open button.
 
         Args:
             folder: A capture folder, or one with capture folders in it.
@@ -73,35 +67,63 @@ class OpenCaptureFolderDialog(QDialog):
         self.differences_label = QLabel("These differ in the folder. What is in this session was kept; tick what to "
                                         "take from the folder instead:")
         self.differences_label.setWordWrap(True)
+        self.copy_box = QCheckBox("Copy the videos into this session's directory")
+        self.copy_box.hide()
+        self.open_button = QPushButton("Open")
+        self.open_button.setDefault(True)
+        self.open_button.hide()
+        self.open_button.clicked.connect(self._open)
         self.take_button = QPushButton("Use the folder's version")
         self.take_button.clicked.connect(self._take_folder_versions)
         self.close_button = QPushButton()
         self.close_button.clicked.connect(self.reject)
         buttons = QHBoxLayout()
         buttons.addStretch()
+        buttons.addWidget(self.open_button)
         buttons.addWidget(self.take_button)
         buttons.addWidget(self.close_button)
         layout = QVBoxLayout(self)
-        for widget in (self.status, self.bar):
+        for widget in (self.status, self.copy_box, self.bar):
             layout.addWidget(widget)
         layout.addWidget(self.output, 2)
         layout.addWidget(self.differences_label)
         layout.addWidget(self.differences, 1)
         layout.addLayout(buttons)
         self._show_running(True)
-        self._task: Task | None = Task(lambda _task: capture_folders(folder))
+        videos = self._session_path.parent / "videos"
+
+        def look(_task) -> tuple[list[Path], int]:
+            folders = capture_folders(folder)
+            return folders, sum(size_to_copy(f) for f in folders if not f.resolve().is_relative_to(videos.resolve()))
+
+        self._task: Task | None = Task(look)
         self._task.finished.connect(self._found)
         self._task.error.connect(self._not_found)
         start(self._task)
 
-    def _found(self, folders: list[Path]) -> None:
-        """Import the folders that were found."""
+    def _found(self, found: tuple[list[Path], int]) -> None:
+        """Offer to import the folders that were found, with or without their videos."""
+        folders, size = found
         self._task = None
         if not folders:
             self._not_found("No capture was found there. A capture folder holds a capture.db, a capture.json or a "
                             "manifest.json.")
             return
-        self._waiting = [(folder, ()) for folder in folders]
+        self._folders = folders
+        free = shutil.disk_usage(self._session_path.parent).free
+        self.copy_box.setText(f"{self.copy_box.text()} ({size / 1e9:.1f} GB; {free / 1e9:.1f} GB free)")
+        self.copy_box.setEnabled(size > 0)
+        self.status.setText(f"{len(folders)} capture folder{'' if len(folders) == 1 else 's'} found.")
+        self.bar.hide()
+        self.copy_box.show()
+        self.open_button.show()
+
+    def _open(self) -> None:
+        """Import the folders."""
+        self.open_button.hide()
+        self.copy_box.setEnabled(False)
+        options = ("--copy",) if self.copy_box.isChecked() else ()
+        self._waiting = [(folder, options) for folder in self._folders]
         self._next()
 
     def _not_found(self, text: str) -> None:
@@ -126,6 +148,7 @@ class OpenCaptureFolderDialog(QDialog):
                 f"{count} capture{'' if count == 1 else 's'} opened." if count else "Nothing was opened.")
             return
         self._folder, options = self._waiting.pop(0)
+        self._options = ("--copy",) if "--copy" in options else ()
         self._show_running(True)
         self.status.setText(f"Opening {self._folder}…")
         self.output.appendPlainText(f"{self._folder}")
@@ -149,7 +172,13 @@ class OpenCaptureFolderDialog(QDialog):
         """Show what the command has printed since the last time."""
         text = bytes(self._process.readAll()).decode("utf-8", "replace").replace("\r\n", "\n")
         self._text += text
-        self.output.appendPlainText(text.rstrip("\n"))
+        if percent := _PERCENT.findall(text):
+            self.bar.setRange(0, 100)
+            self.bar.setValue(int(percent[-1]))
+        else:
+            self.bar.setRange(0, 0)
+        if rest := _PERCENT.sub("", text).rstrip("\n"):
+            self.output.appendPlainText(rest)
 
     def _ended(self, exit_code: int, *_status) -> None:
         """Take the capture and the differences from the output, or ask for a number that is free."""
@@ -164,14 +193,14 @@ class OpenCaptureFolderDialog(QDialog):
             for text, key in _DIFFERENCE.findall(self._text):
                 item = QListWidgetItem(text)
                 item.setCheckState(Qt.CheckState.Unchecked)
-                item.setData(Qt.ItemDataRole.UserRole, (self._folder, key))
+                item.setData(Qt.ItemDataRole.UserRole, (self._folder, key, self._options))
                 self.differences.addItem(item)
         elif "pass --number" in self._text:
             number, chosen = QInputDialog.getInt(
                 self, "Capture number", f"This session has another capture with the number of {self._folder.name}.\n"
                 "Open it as capture number:", 1, 1, 9_999_999)
             if chosen:
-                self._waiting.insert(0, (self._folder, ("--number", str(number))))
+                self._waiting.insert(0, (self._folder, (*self._options, "--number", str(number))))
         self._next()
 
     def _take_folder_versions(self) -> None:
@@ -180,8 +209,8 @@ class OpenCaptureFolderDialog(QDialog):
         for index in range(self.differences.count()):
             item = self.differences.item(index)
             if item.checkState() is Qt.CheckState.Checked:
-                folder, key = item.data(Qt.ItemDataRole.UserRole)
-                chosen.setdefault(folder, []).extend(("--use-folder", key))
+                folder, key, options = item.data(Qt.ItemDataRole.UserRole)
+                chosen.setdefault(folder, list(options)).extend(("--use-folder", key))
         if not chosen:
             return
         # Importing again lists what still differs in these folders.

@@ -700,7 +700,7 @@ def _pairs(values: tuple[str, ...], option: str) -> list[tuple[str, str]]:
 
 
 @capture_group.command("import")
-@click.argument("folder", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("folders", nargs=-1, required=True, type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--session-id", "mocap_session_id", default=None, metavar="UUID",
               help="mocap_sessions.id; only needed when the database has more than one")
 @click.option("--number", type=int, default=None, metavar="N",
@@ -719,12 +719,24 @@ def _pairs(values: tuple[str, ...], option: str) -> list[tuple[str, str]]:
 @click.option("--use-folder", "use_folder", multiple=True, metavar="ID",
               help="Take the folder's version of a listed difference, by the ID in the list; 'all' for every "
                    "one. Repeatable.")
+@click.option("--copy", is_flag=True,
+              help="Copy the capture folder to videos/capture-NNN/ beside the session first, and import that.")
 @click.option("--dry-run", is_flag=True, help="Resolve and check everything; write nothing.")
 @click.pass_obj
-def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number: int | None,
+def capture_import(obj: dict, folders: tuple[Path, ...], copy: bool, mocap_session_id: str | None, number: int | None,
                    label: str | None, add_videos: tuple[str, ...], modes: tuple[str, ...],
                    to_registry: bool, use_folder: tuple[str, ...], dry_run: bool) -> None:
-    """Bring a capture folder into the session, or what changed in it since.
+    """Bring capture folders into the session, or what changed in them since.
+
+    FOLDERS are capture folders, or folders with capture folders in them. Each is
+    imported by itself; one that fails does not stop the others.
+
+    With --copy the videos come into the session's directory: the capture folder
+    is copied to videos/capture-NNN/ beside the session database, with the number
+    the capture has here, and imported from there. Every file is verified, and
+    the original is not changed. An interrupted copy goes on when the command is
+    repeated. For a capture that is here already, its videos are copied there and
+    their paths changed.
 
     FOLDER/capture.db holds everything about the capture: trials, persons,
     props, calibrations, timings, detections, edits and tracking runs. What
@@ -769,9 +781,43 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
         posetrak --session S.db capture import /data/captures/capture-031 \
             --add-video ace2pro=ace2pro/VID_0001.mp4
     """
+    from posetrak.db.capture_folder import capture_folders
+
+    found = [f for folder in folders for f in (capture_folders(folder) or [folder])]
+    if len(found) > 1 and (number is not None or label is not None or add_videos):
+        raise click.UsageError("--number, --label and --add-video go with one capture folder only.")
+    options = dict(mocap_session_id=mocap_session_id, number=number, label=label, add_videos=add_videos,
+                   modes=modes, to_registry=to_registry, use_folder=use_folder, dry_run=dry_run)
+    failed = []
+    for folder in found:
+        try:
+            _import_one(obj, folder, copy, **options)
+        except click.ClickException as exc:
+            if len(found) == 1:
+                raise
+            exc.show()
+            failed.append(folder)
+    if failed:
+        raise click.ClickException(f"Not imported: {', '.join(map(str, failed))}")
+
+
+def _import_one(obj: dict, folder: Path, copy: bool, *, mocap_session_id: str | None, number: int | None,
+                label: str | None, add_videos: tuple[str, ...], modes: tuple[str, ...], to_registry: bool,
+                use_folder: tuple[str, ...], dry_run: bool) -> None:
+    """Import one capture folder, after copying it into the session's directory with *copy*.
+
+    Args:
+        obj: The command's context object.
+        folder: The capture folder.
+        copy: As ``--copy``; the other arguments are the options of ``capture import``.
+
+    Raises:
+        click.ClickException: If nothing of the folder was imported.
+    """
     from app.setup.db_context import DBContext
     from posetrak.cli.capture_missing import print_missing
-    from posetrak.db import capture_db, capture_json, missing_videos
+    from posetrak.db import capture_db, capture_json, folder_writer, missing_videos
+    from posetrak.db.copy_capture import copy_into_session
     from posetrak.db.capture_control import merge_bookmarks
     from posetrak.db.capture_plans import copy_plan
     from posetrak.db.capture_folder import (
@@ -788,6 +834,16 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
             registry = _open_registry(obj)
         session_id = _session_row_id(conn, mocap_session_id)
         ctx = DBContext(conn, session_id, registry)
+        name, here = folder.name, None
+        if copy:
+            try:
+                folder, copied_number, here = copy_into_session(
+                    conn, Path(obj["session"]), session_id, folder, number, dry_run=dry_run,
+                    say=lambda text: click.echo(text, err=True))
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                why = " ".join([folder_writer.failure(exc), *getattr(exc, "__notes__", [])])
+                raise click.ClickException(f"{folder} was not imported: {why}") from exc
+            number = copied_number
         try:
             doc = capture_json.read(folder)
         except ValueError as exc:
@@ -824,6 +880,12 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                     named = {folder / p for _, p in _pairs(add_videos, "--add-video")}
                     videos = [v for v in videos if v.path in named]
                     missing = []  # the import of capture.db has listed them
+            elif doc is None and here is not None:
+                capture_id, existing = here, True
+                have = {Path(r[0]).resolve() for r in conn.execute(
+                    "SELECT file_path FROM capture_videos WHERE shot_id = ?", (here,))}
+                videos = [v for v in videos if v.path.resolve() not in have]
+                missing = [m for m in missing if m.path.resolve() not in have]
             if doc is not None:
                 capture_id = doc["capture"]["id"]
                 row = conn.execute("SELECT session_id FROM captures WHERE id = ?", (capture_id,)).fetchone()
@@ -857,7 +919,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                         click.echo(f"WARNING: {line}", err=True)
                 for line in capture_json.add_snapshot_cameras(conn, registry, doc, to_registry=to_registry):
                     click.echo(f"Added from {capture_json.FILE_NAME}: {line}", err=True)
-            if missing and doc is None and not videos:
+            if missing and doc is None and not videos and not existing:
                 raise FolderProblem("\n".join(f"{m.camera}: {m.path} is in the manifest but not in the folder"
                                               for m in missing))
             planned = plan_videos(ctx, conn, registry, videos, dict(_pairs(modes, "--mode")),
@@ -880,7 +942,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                     (session_id, number)).fetchone():
                 raise click.ClickException(f"The session has a capture number {number} already; pass --number.")
         if label is None:
-            label = (doc["capture"].get("label") if doc else None) or folder.name
+            label = (doc["capture"].get("label") if doc else None) or name
         _print_planned(planned, obj["json_mode"])
         if dry_run:
             click.echo("Dry run: nothing written.", err=True)

@@ -16,6 +16,7 @@ from click.testing import CliRunner
 
 from posetrak.cli.main import main
 from posetrak.db.db import create_session, open_session
+from posetrak.db.manage_subject import subject_for_label_in_run
 from posetrak.db.sync_repository import SyncConfigRepository
 
 from .test_camera_timings import rig  # noqa: F401
@@ -188,11 +189,39 @@ def test_deleted_items_come_back(pair):
     assert here.sql("SELECT id,label,deleted FROM capture_subjects ORDER BY id") == subjects
 
 
-def test_a_person_added_on_both_sides_is_refused_with_the_masks_that_show_it(pair):
+def shown(host, run, number):
+    conn = open_session(host.path)
+    try:
+        return subject_for_label_in_run(conn, run, number)["name"]
+    finally:
+        conn.close()
+
+
+def test_a_person_whose_number_is_taken_gets_another_and_keeps_its_masks(pair):
+    source, here = pair
+    number = here.sql("SELECT MAX(label) FROM capture_subjects")[0][0] + 1
+    person(source, "uke", "Uke")
+    person(source, "nage", "Nage")
+    person(here, "tori", "Tori")
+    segmentation(source, "seg", number, number + 1)
+    output = take(source, here)
+    assert f"Person 'Uke' has mask number {number + 2} here instead of {number}, which another subject has" in output
+    assert dict(here.sql("SELECT id, label FROM capture_subjects WHERE label >= ?", number)) == {
+        "tori": number, "nage": number + 1, "uke": number + 2}
+    assert [shown(here, "seg", n) for n in (number, number + 1)] == ["Uke", "Nage"]
+    assert "differences" not in take(source, here)
+    # A person that comes back after a deletion has the number it had here.
+    here.sql("DELETE FROM capture_persons WHERE id='uke'")
+    take(source, here)
+    assert here.sql("SELECT label, deleted FROM capture_subjects WHERE id='uke'") == [(number + 2, 0)]
+    assert shown(here, "seg", number) == "Uke"
+
+
+def test_a_person_whose_name_is_taken_is_refused_with_the_masks_that_show_it(pair):
     source, here = pair
     number = here.sql("SELECT MAX(label) FROM capture_subjects")[0][0]
     person(source, "uke", "Uke")
-    person(here, "tori", "Tori")
+    person(here, "tori", "Uke")
     segmentation(source, "with-uke", number, number + 1)
     segmentation(source, "without", number)
     segmentation(source, "own-numbers", number + 1)  # there the number means the person both sides have
@@ -200,7 +229,7 @@ def test_a_person_added_on_both_sides_is_refused_with_the_masks_that_show_it(pai
     add(source, "seg_quality_run_subjects", seg_quality_run_id="own-numbers", label=number + 1, subject_id=known)
     source.sql("INSERT INTO trials (id,capture_id,name) VALUES ('later','capture','Later')")
     output = take(source, here)
-    assert "Person 'Uke' of the source not taken: another one here has the same capture id, label" in output
+    assert "Person 'Uke' of the source not taken: another one here has the same capture id, name" in output
     assert re.search(r"with-uke.* of the source not taken: depends on ", output)
     assert ids(here, "seg_quality_runs") == ["own-numbers", "without"] and "later" in ids(here, "trials")
     assert "uke" not in ids(here, "capture_persons")
@@ -208,7 +237,7 @@ def test_a_person_added_on_both_sides_is_refused_with_the_masks_that_show_it(pai
     assert here.sql("SELECT label, subject_id FROM seg_quality_run_subjects") == [(number + 1, known)]
 
 
-def test_masks_of_a_person_that_has_another_number_here_are_refused(pair):
+def test_masks_of_a_person_that_has_another_number_here(pair):
     source, here = pair
     person(source, "uke", "Uke")
     number = source.sql("SELECT label FROM capture_subjects WHERE id='uke'")[0][0]
@@ -217,14 +246,30 @@ def test_masks_of_a_person_that_has_another_number_here_are_refused(pair):
     # As a capture folder leaves a person whose number was taken here.
     here.sql("UPDATE capture_subjects SET label=? WHERE id='uke'", number + 1)
     person(source, "third", "Third")
+    person(here, "tori", "Tori")
     segmentation(source, "known", number, revision=1)
     segmentation(source, "new", number)
     segmentation(source, "other", number - 1)
+    take(source, here)
+    assert ids(here, "seg_quality_runs") == ["known", "new", "other"]
+    assert here.sql("SELECT revision FROM seg_masks WHERE seg_quality_run_id='known'") == [(0,), (1,)]
+    assert shown(here, "known", number) == shown(here, "new", number) == "Uke"
+
+
+@pytest.mark.parametrize("choice", ["number", "all"])
+def test_masks_that_are_here_change_their_person_only_when_asked(pair, choice):
+    source, here = pair
+    number = here.sql("SELECT MAX(label) FROM capture_subjects")[0][0] + 1
+    person(source, "uke", "Uke")
+    person(here, "tori", "Tori")
+    for host in pair:
+        segmentation(host, "seg", number)
     output = take(source, here)
-    assert f"person 'Uke' has mask number {number + 1} here and {number} in the source" in output
-    assert ids(here, "seg_quality_runs") == ["known", "other"]
-    assert here.sql("SELECT revision FROM seg_mask_revisions WHERE seg_quality_run_id='known'") == [(0,)]
-    assert here.sql("SELECT revision FROM seg_masks WHERE seg_quality_run_id='known'") == [(0,)]
+    assert f"mask number {number} is 'Tori' here and 'Uke' in the source" in output
+    assert shown(here, "seg", number) == "Tori"
+    take(source, here, "--use-source", choice if choice == "all" else f"seg:{number}")
+    assert shown(here, "seg", number) == "Uke"
+    assert "differences" not in take(source, here)
 
 
 def test_masks_with_another_content_are_another_version(pair):
@@ -238,7 +283,7 @@ def test_masks_with_another_content_are_another_version(pair):
     assert here.sql("SELECT revision, mask_blob FROM seg_masks") == [(0, b"\0")]
 
 
-def test_a_camera_mode_whose_name_is_taken_is_refused_with_its_videos(pair):
+def test_a_camera_mode_whose_name_is_taken_gets_another_name(pair):
     source, here = pair
     row = dict(zip([c[1] for c in source.sql("PRAGMA table_info(camera_modes)")],
                    source.sql("SELECT * FROM camera_modes")[0]))
@@ -251,9 +296,9 @@ def test_a_camera_mode_whose_name_is_taken_is_refused_with_its_videos(pair):
     add(source, "capture_videos", **{**video, "id": "video9", "shot_id": "c2", "file_path": "there.mp4",
                                      "camera_mode_id": "mode-there"})
     output = take(source, here)
-    assert "Camera mode 'Same words' of the source not taken: another one here has the same" in output
-    assert "of the source not taken: depends on camera mode 'Same words'" in output
-    assert "mode-there" not in ids(here, "camera_modes") and "video9" not in ids(here, "capture_videos")
+    assert "Another camera mode here is called 'Same words'; the source's was added as 'Same words (2)'" in output
+    assert here.sql("SELECT name FROM camera_modes WHERE id='mode-there'") == [("Same words (2)",)]
+    assert "video9" in ids(here, "capture_videos") and "differences" not in take(source, here)
     assert "later" in ids(here, "trials")
 
 

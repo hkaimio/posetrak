@@ -709,8 +709,10 @@ def cmd_import(
     was changed is not known. A detection run, tracking run or timing never
     changes: another version of one is not taken, nor is anything that depends
     on it, and the rest is imported. The same goes for a new item with a name
-    or number that another one here has, such as a person that was added on both
-    sides, and for masks that show it. An item that was deleted here comes back.
+    that another one here has, such as a person that was added on both sides,
+    and for masks that show it. A new person whose mask number is taken gets
+    another one, and its masks keep showing it; a camera mode whose name is
+    taken gets a number after it. An item that was deleted here comes back.
 
     A dry run makes the import and undoes it, so it needs write access.
 

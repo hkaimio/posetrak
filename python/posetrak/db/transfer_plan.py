@@ -8,7 +8,7 @@ snapshots hold the rowid and the non-BLOB columns, the writer reads the rows
 from the source as it copies them, and what cannot be carried is listed.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 import json
 import math
@@ -48,6 +48,8 @@ class TableSnapshot:
     rows: tuple[tuple[object, ...], ...]
     # Table copy only: all source columns. ``rows`` then holds ``columns`` of each row.
     stored: tuple[str, ...] = ()
+    # Table copy only: rowid -> column -> the value to write instead of the source's.
+    changed: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

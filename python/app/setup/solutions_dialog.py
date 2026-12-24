@@ -37,8 +37,7 @@ from posetrak.sync.policy_frames import SUPPORT_ORDER, camera_timing, shared_ran
 # What a frame is shown as: by SUPPORT_ORDER observed, predicted, coarse, unqualified; then quick.
 _SHOWN = (*SUPPORT_ORDER, "quick")
 _SUPPORT_COLORS = (QColor(60, 160, 80), QColor(230, 170, 40), QColor(70, 120, 210), QColor(210, 50, 50),
-                   QColor(175, 215, 185))
-_NO_FRAME_COLOR = QColor(128, 128, 128, 60)
+                   QColor(196, 196, 196))  # quick: as in the band under the time bar
 _LABEL_WIDTH = 120
 _ROW_HEIGHT = 22
 _REFINE_WORKERS = 4
@@ -106,7 +105,7 @@ class SupportTimeline(QWidget):
     """One bar per camera over shared time, split by the support of its frames.
 
     Each column shows the shares of the frames timed within it, those over a
-    long gap at the top; a kind that occurs at all gets at least one pixel. Grey means no
+    long gap at the top; a kind that occurs at all gets at least one pixel. Blank means no
     frame has a time there.
     """
 
@@ -150,7 +149,6 @@ class SupportTimeline(QWidget):
             for column in range(kinds.shape[1]):
                 x, total = _LABEL_WIDTH + column * step, kinds[:, column].sum()
                 if not total:
-                    painter.fillRect(QRectF(x, top, step, height), _NO_FRAME_COLOR)
                     continue
                 y = top
                 for kind in reversed(range(len(_SUPPORT_COLORS))):
@@ -165,7 +163,7 @@ class SupportTimeline(QWidget):
         painter.drawText(axis, Qt.AlignmentFlag.AlignRight, f"{self._range[1]:.2f} s")
         painter.drawText(axis, Qt.AlignmentFlag.AlignHCenter,
                          " · ".join(f"{colour} {SUPPORT_WORDS[kind]}" for colour, kind in zip(
-                             ("green", "amber", "blue", "red", "light green"), _SHOWN)) + " · grey no time")
+                             ("green", "amber", "blue", "red", "grey"), _SHOWN)) + " · blank no time")
 
 
 def _count(n, what):

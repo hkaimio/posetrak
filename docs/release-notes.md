@@ -42,6 +42,11 @@ the directory, and `video relocate --by-hash` for those that opening could not c
 
 ## Importing a session
 
+- **The videos can be copied into the session's directory** when a capture folder is opened:
+  `posetrak capture import FOLDER --copy`, or the check box in the **Open capture folder** window; off by
+  default. See [Copying a session](user-guide/copying-a-session.md).
+- **Open capture folder** waits for its **Open** button before it imports.
+- `posetrak capture import` takes several folders, and a folder of capture folders.
 - **`posetrak import` adds only what is new.** An item that is in the session already no longer stops
   the import, also for captures timed by a wand or a beacon. New trials, persons, runs and timings
   under it are added, and importing the same file twice adds nothing.

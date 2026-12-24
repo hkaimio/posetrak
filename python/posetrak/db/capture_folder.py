@@ -81,6 +81,14 @@ class MissingVideo:
     path: Path                   # where the file belongs
 
 
+def capture_folders(folder: Path) -> list[Path]:
+    """The capture folders a person means by choosing *folder*: itself, else those directly in it."""
+    def is_one(path: Path) -> bool:
+        return any((path / name).is_file() for name in ("capture.db", "capture.json", MANIFEST))
+
+    return [folder] if is_one(folder) else sorted(p for p in folder.iterdir() if p.is_dir() and is_one(p))
+
+
 def read_manifest(
     folder: Path, extra: list[tuple[str, Path]] = (), *, manifest_optional: bool = False
 ) -> tuple[list[FolderVideo], list[Path], list[MissingVideo]]:

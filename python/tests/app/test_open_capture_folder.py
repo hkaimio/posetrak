@@ -13,8 +13,12 @@ from tests.app.conftest import wait_until
 from tests.db.test_capture_db import Host, _own_hash_store, folder, laptop, pc  # noqa: F401
 
 
-def _finished(qapp, dialog):
-    wait_until(qapp, lambda: dialog._process is None and dialog._task is None, 120)
+def _finished(qapp, dialog, *, copy=False):
+    wait_until(qapp, lambda: dialog._task is None, 120)
+    if not dialog.open_button.isHidden():
+        dialog.copy_box.setChecked(copy)
+        dialog.open_button.click()
+    wait_until(qapp, lambda: dialog._process is None, 120)
     return dialog
 
 
@@ -67,6 +71,8 @@ def test_stopping_leaves_the_session_as_it_was(qapp, folder, pc, monkeypatch):  
     session_id = pc.sql("SELECT id FROM mocap_sessions")[0][0]
     dialog = OpenCaptureFolderDialog(folder, pc.path, session_id, None)
     dialog.show()
+    wait_until(qapp, lambda: dialog._task is None)
+    dialog.open_button.click()
     wait_until(qapp, lambda: dialog._process is not None)
     dialog.close()
     assert dialog._process is None and pc.sql("SELECT COUNT(*) FROM captures")[0][0] == 0
@@ -98,3 +104,15 @@ def test_the_main_window_shows_the_opened_capture(qapp, folder, pc, tmp_path, mo
         assert window._content.widget(1)._capture_id == "capture"
     finally:
         window.close()
+
+
+def test_the_videos_are_copied_when_asked(qapp, folder, pc):  # noqa: F811
+    session_id = pc.sql("SELECT id FROM mocap_sessions")[0][0]
+    dialog = OpenCaptureFolderDialog(folder, pc.path, session_id, None)
+    wait_until(qapp, lambda: dialog._task is None)
+    assert not dialog.copy_box.isChecked() and "free)" in dialog.copy_box.text()
+    _finished(qapp, dialog, copy=True)
+    assert dialog.capture_ids == ["capture"], dialog.output.toPlainText()
+    assert dialog.bar.maximum() in (0, 100)
+    path = pc.sql("SELECT file_path FROM capture_videos")[0][0]
+    assert Path(path).is_relative_to(pc.path.parent / "videos")

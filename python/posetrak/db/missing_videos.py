@@ -43,7 +43,7 @@ from posetrak.db.capture_folder import (
 from posetrak.db.capture_json import holds_other_capture
 from posetrak.db.db import video_id_for
 from posetrak.db.folder_writer import find_folder
-from posetrak.db.video_hashes import hash_file, verified_sha256
+from posetrak.db.video_hashes import _note, file_state, hash_file, verified_sha256
 from posetrak.db.video_origin import read_origin
 
 #: How much a recording may be longer or shorter than the time between its start and stop, in seconds.
@@ -628,6 +628,7 @@ def _copy(source: Path, target: Path, sha256: str, progress: Callable[[int, int]
         if target.exists():
             raise FileExistsError(f"{target} exists already")
         os.rename(partial, target)
+        _note(file_state(target), sha256, sha256)  # so that it is not read again here
     finally:
         partial.unlink(missing_ok=True)
 

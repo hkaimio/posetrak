@@ -94,6 +94,7 @@ def test_the_survey_a_capture_was_timed_with_goes_before_the_daemons_and_the_wan
     os.utime(tmp_path / "s.wand-targets" / "beacon-20260228.json", (1, 1))
     for seen in ({70, 71}, set()):
         assert choose_target(session, seen, own).path == own
+    assert choose_for_capture(session, [], own).path == own  # with other surveys stored, too
     (tmp_path / "s.wand-targets" / "capture-daemon.json").unlink()
     assert choose_target(session, {70, 71}, own).path == own  # an older survey
     newer = store_target(session, _target("beacon-20260301-120000", [70, 71]))

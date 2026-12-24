@@ -248,4 +248,4 @@ def choose_for_capture(session_path, videos, own=None):
         return TargetChoice(Path(TARGET_PATH), "bundled T-wand target: the session has no "
                                                "surveyed beacon target")
     seen = capture_tag_ids([v.path for v in videos], {t.get("dictionary") for _, t in stored})
-    return choose_target(session_path, seen)
+    return choose_target(session_path, seen, own)

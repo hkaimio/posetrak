@@ -25,7 +25,6 @@ import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
-from posetrak.ffmpeg_log import silence_ffmpeg_log
 
 _log = logging.getLogger(__name__)
 
@@ -89,7 +88,6 @@ def open_video(path: str, thread_type: str = "AUTO"):
 
     from posetrak.analysis.native_video import frame_rotation
 
-    silence_ffmpeg_log()
     container = av.open(str(path))
     stream = container.streams.video[0]
     stream.thread_type = thread_type
@@ -248,7 +246,6 @@ class ProxyCache:
                 )
         finally:
             try:
-                silence_ffmpeg_log()
                 container.close()
             except Exception:  # noqa: BLE001
                 _log.debug("proxy build: close failed", exc_info=True)

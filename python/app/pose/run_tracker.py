@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sqlite3
@@ -51,6 +52,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.fine_timing import FineTiming, SkipButton
 from app.pose.run_markers import DotSubject, MarkersBox
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox, NumericLineEdit, parse_decimal
 from posetrak.cli.track import (
@@ -62,6 +64,7 @@ from posetrak.cli.track import (
     sync_config_argument,
     window_choice_problem,
 )
+from posetrak.db.db import open_session
 from posetrak.db.manage_config import (
     BASELINE_CONFIG_ID,
     BASELINE_CONFIG_VALUES,
@@ -79,6 +82,7 @@ from posetrak.db.trial_sync import (
     labels_with_extrinsics,
     last_tracked_skeleton,
     sequence_run_info,
+    timing_name,
 )
 from posetrak.db.manage_subject import subject_id_for_sequence
 from posetrak.markers.placements import has_dot_slots, load_set
@@ -1429,7 +1433,7 @@ def policy_run_plan(conn: sqlite3.Connection, sequence_id: str, skeleton_id: str
     span = ("chosen by the tracker (the sequence was built on another configuration)"
             if timing.start_s is None else f"{timing.start_s:.3f} – {timing.end_s:.3f} s")
     states = ", ".join(f"{c}: {'extrinsics' if c in placed else 'NO extrinsics'}" for c in cameras)
-    lines = [f"Sync config (pinned for this run): {timing.sync_config_id}",
+    lines = [f"Timing: {timing_name(conn, timing.sync_config_id)}",
              f"Time range: {span}   Extrinsics calibration: {(calibration or 'none applied')[:8]}",
              f"Cameras — {states}"]
     return PolicyRunPlan(timing, cameras, "\n".join(lines), tuple(refusals))
@@ -1539,7 +1543,11 @@ class _RunPhase:
         self._label.setText(text)
 
     def _show(self) -> None:
-        self._label.setText(f"{self._text}… {time.monotonic() - self._since:.0f} s")
+        self._label.setText(f"{self._text}{' ·' if '…' in self._text else '…'} {time.monotonic() - self._since:.0f} s")
+
+    def fine_timing(self, text: str, share: float) -> None:
+        """Show how far the fine timing is that the run waits for (:attr:`FineTiming.waiting`)."""
+        self.set(text or "Starting", 100 * share if text else None, key="fine timing" if text else None)
 
 
 class _CancellableThread(QThread):
@@ -1547,6 +1555,46 @@ class _CancellableThread(QThread):
 
     cancelled = False
     _process: subprocess.Popen | None = None
+    _fine: tuple | None = None
+
+    @property
+    def process_started(self) -> bool:
+        """Whether the tracker process was started, which may have written a run."""
+        return self._process is not None
+
+    def wait_for_fine_timing(self, conn: sqlite3.Connection, fine: FineTiming, sequence_ids: list[str],
+                             sync_config_id: str, start_s: float | None, end_s: float | None) -> None:
+        """Have the thread time the run's range finely before it starts the tracker.
+
+        Args:
+            conn: The session.
+            fine: Times the range, and reports to the window.
+            sequence_ids: The sequences of the run.
+            sync_config_id: The timing the run would use otherwise.
+            start_s: Start of the run in seconds; None takes the trial's.
+            end_s: Its end.
+        """
+        info = sequence_run_info(conn, sequence_ids[0])
+        trial = conn.execute("SELECT time_start_s, time_end_s FROM trials WHERE id = ?",
+                             (info["trial_id"],)).fetchone() or (None, None)
+        self._fine = (fine, sequence_ids, info["shot_id"], trial[0] if start_s is None else start_s,
+                      trial[1] if end_s is None else end_s, sync_config_id)
+
+    def _time_finely(self) -> bool:
+        """Give the tracker the timing with the fine stretches; False if the run is not to start."""
+        if self._fine is None:
+            return True
+        fine, sequence_ids, *what = self._fine
+        try:
+            with contextlib.closing(open_session(self._kwargs["session_path"])) as conn:
+                config = fine.timing(conn, *what, cancelled=lambda: self.cancelled, say=self.line_output.emit)
+                self._kwargs["sync_config_id"] = sync_config_argument(conn, config, sequence_ids)
+        except InterruptedError:
+            return False
+        except (sqlite3.Error, OSError) as error:
+            self.line_output.emit(f"The session cannot be read: {error}")
+            return False
+        return not self.cancelled
 
     def _started_process(self, process: subprocess.Popen) -> None:
         self._process = process
@@ -1613,6 +1661,9 @@ class _TrackerThread(_CancellableThread):
         )
 
     def run(self) -> None:
+        if not self._time_finely():
+            self.tracking_finished.emit(1, "")
+            return
         result: TrackerResult = _run_tracker(
             **self._kwargs, on_progress=self.line_output.emit, on_start=self._started_process)
         self.tracking_finished.emit(result.exit_code, result.run_id or "")
@@ -1659,6 +1710,9 @@ class _MultiPersonTrackerThread(_CancellableThread):
         )
 
     def run(self) -> None:
+        if not self._time_finely():
+            self.tracking_finished.emit(1, [])
+            return
         result: MultiPersonResult = _run_multi_person_tracker(
             **self._kwargs, on_progress=self.line_output.emit, on_start=self._started_process
         )
@@ -1697,6 +1751,7 @@ class RunTrackerWidget(QWidget):
         # (sequence id, its tracking run ids before the run) of the run in progress.
         self._runs_before: list[tuple[str, set[str]]] = []
 
+        self._fine_timing = FineTiming()
         self._config_widget = TrackerConfigWidget()
 
         # ---- People group -------------------------------------------------
@@ -1842,6 +1897,7 @@ class RunTrackerWidget(QWidget):
         self._progress_bar.setRange(0, 100)
         self._status_label = QLabel("")
         self._phase = _RunPhase(self._progress_bar, self._status_label)
+        self._fine_timing.waiting.connect(self._show_fine_timing)
         self._log = QPlainTextEdit()
         self._log.setReadOnly(True)
         self._log.setMaximumBlockCount(2000)
@@ -1858,6 +1914,8 @@ class RunTrackerWidget(QWidget):
         prog_layout = QVBoxLayout()
         prog_layout.addWidget(self._progress_bar)
         prog_layout.addWidget(self._status_label)
+        prog_layout.addWidget(SkipButton(self._fine_timing, "Track now with quick timing"),
+                              alignment=Qt.AlignmentFlag.AlignLeft)
         prog_layout.addWidget(self._log)
         self._prog_box = QGroupBox("Progress")
         self._prog_box.setLayout(prog_layout)
@@ -2079,7 +2137,7 @@ class RunTrackerWidget(QWidget):
         refusals = list(dict.fromkeys(r for _, plan in timed for r in plan.refusals))
         if len(timed) != len(plans) or any(
                 plan.timing.sync_config_id != first.timing.sync_config_id for _, plan in timed):
-            refusals.append("The included people run on different sync configurations; track them separately.")
+            refusals.append("The included people run on different timings; track them separately.")
         self._plan = PolicyRunPlan(first.timing, first.cameras, first.summary, tuple(refusals))
         self._timing_label.setText("\n\n".join(
             plan.summary if len(timed) == 1 else f"{name}\n{plan.summary}" for name, plan in timed))
@@ -2871,6 +2929,9 @@ class RunTrackerWidget(QWidget):
             thread.line_output.connect(self._on_output)
             thread.tracking_finished.connect(self._on_finished)
 
+        if plan is not None:
+            thread.wait_for_fine_timing(self._conn, self._fine_timing, [p[0] for p in people],
+                                        plan.timing.sync_config_id, time_start_s, time_end_s)
         self._thread = thread
         thread.start()
 
@@ -2913,7 +2974,7 @@ class RunTrackerWidget(QWidget):
         shot = row["label"] or seq_id[:12]
         if not row["sync_config_id"]:
             return (
-                f"Capture \"{shot}\" has no sync configuration.\n\n"
+                f"Capture \"{shot}\" has no timing.\n\n"
                 "Set the timing in the capture page of the main application before "
                 "tracking."
             )
@@ -2945,6 +3006,10 @@ class RunTrackerWidget(QWidget):
         skel_name = (self._skeleton_name(skel_id) or "skeleton").replace(" ", "_")
         return db_dir / "posetrak_results" / shot / skel_name / "tracking"
 
+    def _show_fine_timing(self, text: str, share: float) -> None:
+        if self._thread is not None and not self._thread.cancelled:
+            self._phase.fine_timing(text, share)
+
     def _on_output(self, line: str) -> None:
         if not self._phase.line(line):
             self._log.appendPlainText(line)
@@ -2955,7 +3020,8 @@ class RunTrackerWidget(QWidget):
         thread.wait()
         for sequence_id, earlier in self._runs_before:
             fail_cancelled_runs(self._conn, sequence_id, earlier)
-        self._phase.stop("Cancelled. A partly written run is kept, marked as failed.", 0)
+        self._phase.stop("Cancelled. A partly written run is kept, marked as failed." if thread.process_started
+                         else "Cancelled before the tracking started.", 0)
         self._cancel_btn.setEnabled(False)
         self._update_run_btn()
 
@@ -3209,6 +3275,8 @@ class ObjectRunTrackerDialog(QDialog):
         self._sequence_id = sequence_id
         self._thread: _TrackerThread | None = None
         self._run_id: str | None = None
+        self._fine_timing = FineTiming()
+        self._runs_before: set[str] = set()
 
         seq = conn.execute(
             "SELECT time_start_s, time_end_s FROM pose_observation_sequences WHERE id = ?",
@@ -3293,6 +3361,7 @@ class ObjectRunTrackerDialog(QDialog):
         self._progress_bar.setRange(0, 100)
         self._status_label = QLabel("")
         self._phase = _RunPhase(self._progress_bar, self._status_label)
+        self._fine_timing.waiting.connect(self._show_fine_timing)
         self._log = QPlainTextEdit()
         self._log.setReadOnly(True)
         self._log.setMaximumBlockCount(2000)
@@ -3303,6 +3372,8 @@ class ObjectRunTrackerDialog(QDialog):
         prog_layout = QVBoxLayout()
         prog_layout.addWidget(self._progress_bar)
         prog_layout.addWidget(self._status_label)
+        prog_layout.addWidget(SkipButton(self._fine_timing, "Track now with quick timing"),
+                              alignment=Qt.AlignmentFlag.AlignLeft)
         prog_layout.addWidget(self._log, 1)
         self._prog_box = QGroupBox("Progress")
         self._prog_box.setLayout(prog_layout)
@@ -3421,8 +3492,32 @@ class ObjectRunTrackerDialog(QDialog):
         )
         thread.line_output.connect(self._on_output)
         thread.tracking_finished.connect(self._on_finished)
-        thread.start()
+        sequence = sequence_run_info(self._conn, self._sequence_id)
+        if sequence["sync_config_id"]:
+            thread.wait_for_fine_timing(self._conn, self._fine_timing, [self._sequence_id], sequence["sync_config_id"],
+                                        self._start_spin.value(), self._end_spin.value())
+        self._runs_before = tracking_run_ids(self._conn, self._sequence_id)
         self._thread = thread
+        thread.start()
+
+    def done(self, result: int) -> None:
+        """Closing during a run cancels it, after confirmation."""
+        if self._thread is not None:
+            answer = QMessageBox.question(
+                self, "Tracker is running", "Closing this dialog cancels the tracker run. Cancel it?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        if self._thread is not None:  # it may have ended while the question was open
+            thread, self._thread = self._thread, None
+            thread.tracking_finished.disconnect()
+            thread.cancel()
+            thread.wait()
+            fail_cancelled_runs(self._conn, self._sequence_id, self._runs_before)
+        super().done(result)
+
+    def _show_fine_timing(self, text: str, share: float) -> None:
+        if self._thread is not None and not self._thread.cancelled:
+            self._phase.fine_timing(text, share)
 
     def _on_output(self, line: str) -> None:
         if not self._phase.line(line):

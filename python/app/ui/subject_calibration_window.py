@@ -126,6 +126,7 @@ class SubjectCalibrationWindow(QDialog):
         self._other_sessions = [str(p) for p in other_sessions
                                 if Path(p).exists() and Path(p).resolve() != Path(self._session_path).resolve()]
         self._worker: _Worker | None = None
+        self._waiting = ""  # what the work in progress waits for
         self._pending: measure.Measurement | measure.Comparison | None = None
         self._excluded: set[str] = set()
         self._export_id: str | None = None  # the accepted body result the Body page shows
@@ -185,6 +186,7 @@ class SubjectCalibrationWindow(QDialog):
         bottom = QHBoxLayout()
         bottom.addWidget(self._progress)
         bottom.addWidget(self._status, stretch=1)
+        bottom.addWidget(self._markers.skip_button)
 
         stepper = QWidget()
         row = QHBoxLayout(stepper)
@@ -816,8 +818,18 @@ class SubjectCalibrationWindow(QDialog):
     def busy(self) -> bool:
         return self._worker is not None
 
+    def cancelled(self) -> bool:
+        """Whether the work in progress is to stop, asked by it: the window is closing."""
+        return QThread.currentThread().isInterruptionRequested()
+
+    def show_fine_timing(self, text: str, _share: float) -> None:
+        """Show how far the fine timing is that the work in progress waits for."""
+        self._waiting = text
+        if self.busy:
+            self._tick()
+
     def _tick(self) -> None:
-        self._status.setText(f"{self._what}… {time.monotonic() - self._started:.0f} s")
+        self._status.setText(f"{self._waiting} · " * bool(self._waiting) + f"{self._what}… {time.monotonic() - self._started:.0f} s")
 
     def _set_busy(self, busy: bool) -> None:
         self._progress.setVisible(busy)
@@ -837,6 +849,7 @@ class SubjectCalibrationWindow(QDialog):
     def done(self, result: int) -> None:  # every way a dialog closes
         if self._worker is not None:
             self._worker.done.disconnect()
+            self._worker.requestInterruption()
             self._worker.wait()
             self._worker = None
         if self._video is not None:

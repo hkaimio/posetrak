@@ -290,7 +290,7 @@ def test_view_draws_each_frames_own_keypoints(qapp, view_panel, review_videos):
     for cell, overlay, video_id in zip(view._cells, view._keypoint_overlays, ("video-a", "video-b")):
         assert np.array_equal(cell._frame, review_videos[video_id][2][45])
         assert overlay._keypoints[1][0, 0] == pytest.approx(np.median(cell._frame[:, :, 0]))
-    assert view._frame_labels[0].text() == f"gopro_a · 45 / {_FRAMES - 1} · observed · keypoints: 1 track"
+    assert view._frame_labels[0].text() == f"gopro_a · 45 / {_FRAMES - 1} · wand seen · keypoints: 1 track"
 
 
 def test_view_shows_unqualified_frames_with_their_keypoints(qapp, view_panel, review_videos):
@@ -298,7 +298,7 @@ def test_view_shows_unqualified_frames_with_their_keypoints(qapp, view_panel, re
     view.seek_synced(55 / _RATE)
     _settle(qapp, view)
     assert view._frame_labels[1].text() == (
-        f"gopro_b · 55 / {_FRAMES - 1} · unqualified timing estimate (outside tested envelope) · keypoints: 1 track")
+        f"gopro_b · 55 / {_FRAMES - 1} · estimated, long gap (outside tested envelope) · keypoints: 1 track")
     frame = view._cells[1]._frame
     assert np.array_equal(frame, review_videos["video-b"][2][55])
     assert view._keypoint_overlays[1]._keypoints[1][0, 0] == pytest.approx(np.median(frame[:, :, 0]))

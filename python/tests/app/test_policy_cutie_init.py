@@ -192,7 +192,7 @@ def test_panel_shows_each_camera_native_frame_at_the_shared_time(qapp, conn, rev
         _seek(panel, "video-a", 70)
         _wait_shown(qapp, panel, 70)
         assert np.array_equal(panel._native_images["video-a", 70], review_videos["video-a"][2][70])
-        assert "70 / " in panel._frame_label.text() and "observed" in panel._frame_label.text()
+        assert "70 / " in panel._frame_label.text() and "wand seen" in panel._frame_label.text()
         panel._cam_combo.setCurrentIndex(1)  # camera b starts _OFFSET_B later
         ordinal = 70 - round(_OFFSET_B * _RATE)
         _wait_shown(qapp, panel, ordinal)

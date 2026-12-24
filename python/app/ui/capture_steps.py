@@ -24,6 +24,7 @@ from posetrak.db.capture_status import (
     TimingKind,
     TimingStatus,
 )
+from posetrak.sync.qualification_text import SUPPORT_WORDS
 
 
 class Action(Enum):
@@ -121,9 +122,9 @@ def _timing_step(timing: TimingStatus) -> Step:
     shares = timing.support
     facts = "" if shares is None else " · ".join(
         f"{words} {_percent(share)}" for words, share in (
-            ("wand seen", shares.observed), ("estimated", shares.predicted),
-            ("estimated, long gap", shares.unqualified),
-            ("wand code only, ±5–10 ms", shares.coarse)) if share > 0)
+            (SUPPORT_WORDS["observed"], shares.observed), (SUPPORT_WORDS["predicted"], shares.predicted),
+            (SUPPORT_WORDS["unqualified"], shares.unqualified),
+            (f"{SUPPORT_WORDS['coarse']}, ±5–10 ms", shares.coarse)) if share > 0)
     mark = "✓" if every else "⚠"
     return Step("Timing", f"{mark} {timing.words or ('from wand' if every else count)}", facts,
                 (details, again), tone="ok" if every else "warn")

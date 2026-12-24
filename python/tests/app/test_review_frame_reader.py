@@ -217,15 +217,6 @@ def test_reader_thread_prefetches_only_after_a_short_step_back(qapp):
         assert cancelled() is expected, pending
 
 
-def test_reading_removes_a_python_ffmpeg_log_callback(review_videos):
-    path, index, _ = review_videos["video-a"]
-    decoder = ReviewDecoder(path, index.ledger)
-    for call in (lambda: decoder.read(3), decoder.close):
-        av.logging.set_level(av.logging.ERROR)  # what importing torchvision does
-        call()
-        assert av.logging.get_level() is None
-
-
 def test_file_is_checked_once_with_progress_and_not_again_on_open(review_videos, monkeypatch):
     path, index, _ = review_videos["video-a"]
     checks = []

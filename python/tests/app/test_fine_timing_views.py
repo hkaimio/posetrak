@@ -1,0 +1,374 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Work started from the windows waits for the fine timing of its range, and the windows show it.
+
+The reading is replaced by one that waits until it is told to go on, except where a test takes the drawn
+capture of a static beacon and the real decoder. No tracker binary runs.
+"""
+import shutil
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from PySide6.QtWidgets import QMessageBox
+
+from app.fine_timing import RunTiming, SkipButton
+from app.pose import run_tracker as ui
+from posetrak.analysis import fine_timing as fine
+from posetrak.db.db import open_session
+from posetrak.tracker.runner import TrackerResult
+from tests.app.conftest import wait_until
+from tests.app.test_policy_assignment import editor, messages  # noqa: F401  (fixtures)
+from tests.app.test_policy_detection import policy_run  # noqa: F401  (fixture)
+from tests.app.test_policy_tracking import _binary, _open, _place_camera_b, sequence  # noqa: F401  (fixture)
+
+
+def _states(*states):
+    return SimpleNamespace(cameras=tuple(fine.CameraState(f"camera {n}", f"v{n}", s) for n, s in enumerate(states)))
+
+
+@pytest.fixture
+def reading(monkeypatch):
+    """A reading of five cameras, of which one has no video in the range and one is fine; it reads one of the
+    others, then waits until ``go`` is set or it is cancelled. ``finest`` is the timing it ends with."""
+    r = SimpleNamespace(go=threading.Event(), asked=[], finest="other")
+
+    def timing_for_work(conn, capture, start, end, config, *, say, progress, cancelled):
+        r.asked.append((capture, start, end, config))
+        progress(dict(video_id="v2", blocks_done=1, blocks=2))
+        progress(dict(video_id="v2", blocks_done=2, blocks=2))
+        while not r.go.wait(0.01):
+            if cancelled():
+                raise InterruptedError
+        say("Timing: fine · 4 of 4 cameras")
+        return r.finest
+
+    monkeypatch.setattr(fine, "timing_for_work", timing_for_work)
+    monkeypatch.setattr(fine, "range_timing", lambda *a, **k: _states(
+        fine.FINE, fine.NO_VIDEO, fine.NOT_READ, fine.NOT_READ, fine.NOT_READ))
+    yield r
+    r.go.set()
+
+
+@pytest.fixture
+def runs(monkeypatch):
+    """The arguments of every tracker run that was started."""
+    started = []
+    monkeypatch.setattr(ui, "_run_tracker", lambda **kw: started.append(kw) or TrackerResult(0, None))
+    return started
+
+
+@pytest.fixture
+def tracking(sequence, tmp_path, reading, runs, qapp):  # noqa: F811
+    """A tracker dialog whose run waits for fine timing."""
+    conn, session_path, sequence_id = sequence
+    _place_camera_b(conn)
+    dialog, widget = _open(conn, session_path, sequence_id, _binary(tmp_path / "opt"))
+    dialog.show()
+    widget._start_tracking()
+    wait_until(qapp, lambda: "2 of 4 cameras" in widget._status_label.text())
+    return dialog, widget
+
+
+def test_tracking_waits_and_uses_the_fine_version(tracking, reading, runs, qapp, sequence):  # noqa: F811
+    _, widget = tracking
+    assert widget._status_label.text().startswith("Fine timing… 2 of 4 cameras · ")
+    assert widget._progress_bar.value() == 50 and not runs
+    conn, _, sequence_id = sequence
+    config, *trial = conn.execute(
+        "SELECT p.sync_config_id, p.time_start_s, p.time_end_s FROM pose_observation_sequences p WHERE p.id=?",
+        (sequence_id,)).fetchone()
+    (_, start, end, asked), = reading.asked
+    assert asked == config and [start, end] == pytest.approx(trial)
+    reading.go.set()
+    wait_until(qapp, lambda: not widget.is_running())
+    assert [r["sync_config_id"] for r in runs] == ["other"]
+    assert "Timing: fine · 4 of 4 cameras" in widget._log.toPlainText()
+
+
+def test_a_run_on_the_sequences_own_timing_passes_no_option(tracking, reading, runs, qapp):
+    _, widget = tracking
+    reading.finest = reading.asked[0][3]
+    reading.go.set()
+    wait_until(qapp, lambda: not widget.is_running())
+    assert [r["sync_config_id"] for r in runs] == [None]
+
+
+def test_track_now_uses_the_timing_measured_so_far(tracking, runs, qapp):
+    _, widget = tracking
+    button, = [b for b in widget.findChildren(SkipButton) if b.isVisible()]
+    assert button.text() == "Track now with quick timing"
+    button.click()
+    assert not button.isEnabled()
+    wait_until(qapp, lambda: not widget.is_running())
+    assert [r["sync_config_id"] for r in runs] == [None] and not button.isVisible()
+    assert "was not waited for" in widget._log.toPlainText()
+    widget._start_tracking()                # the next run waits again
+    wait_until(qapp, lambda: button.isVisible())
+    assert button.isEnabled()
+    widget.cancel(wait=True)
+
+
+def test_cancel_while_waiting_starts_no_tracker(tracking, runs, qapp):
+    _, widget = tracking
+    widget._cancel_btn.click()
+    wait_until(qapp, lambda: not widget.is_running())
+    assert not runs and widget._run_btn.isEnabled()
+    assert widget._status_label.text() == "Cancelled before the tracking started."
+
+
+def test_closing_the_window_while_waiting_starts_no_tracker(tracking, runs, monkeypatch):
+    dialog, widget = tracking
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
+    dialog.reject()
+    assert not runs and not widget.is_running() and not dialog.isVisible()
+
+
+def test_a_stopped_job_stops_the_reading(sequence, reading, qapp):  # noqa: F811
+    """Calibration and dot proposals wait on a job thread."""
+    from app.fine_timing import FineTiming
+    from app.ui.marker_windows import JobThread
+
+    conn, session_path, _ = sequence
+    run_id = conn.execute("SELECT id FROM detection_runs").fetchone()[0]
+    wait, shown, ended = FineTiming(), [], []
+    wait.waiting.connect(lambda text, share: shown.append((text, share)))
+    job = JobThread(Path(session_path), lambda c, _progress, cancelled: wait.of_dots(c, run_id, 0.0, 1.0, cancelled))
+    job.cancelled_.connect(lambda: ended.append("cancelled"))
+    job.failed.connect(ended.append)
+    job.start()
+    wait_until(qapp, lambda: ended or ("Fine timing… 2 of 4 cameras", 0.5) in shown)
+    assert not ended
+    job.cancel()
+    wait_until(qapp, lambda: ended)
+    job.wait()
+    assert shown[0] == ("Fine timing… 1 of 4 cameras", 0.25) and shown[-1] == ("", 1.0)
+
+
+@pytest.fixture(scope="module")
+def beacon_capture(tmp_path_factory):
+    """The drawn capture with a trial, a detection run, a sequence and a skeleton on its quick timing."""
+    pytest.importorskip("sync_device.wand_fine")
+    from tests.analysis.fine_timing_rig import make_capture
+
+    path, config = make_capture(tmp_path_factory.mktemp("beacon"))
+    conn = open_session(path)
+    conn.executescript(f"""
+        INSERT INTO trials (id, capture_id, name, time_start_s, time_end_s) VALUES ('trial','capture','Trial',40,44);
+        INSERT INTO detection_runs (id, shot_id, trial_id, sync_config_id, time_start_s, time_end_s, detector_model,
+            pose_model, created_at) VALUES ('run','capture','trial','{config}',40,44,'d','p','now');
+        INSERT INTO pose_observation_sequences (id, shot_id, sync_config_id, time_start_s, time_end_s, pose_model,
+            detection_run_id) VALUES ('sequence','capture','{config}',40,44,'p','run');
+        INSERT INTO skeletons (id, name, yaml_content, created_at) VALUES ('skel','Skeleton','name: x','now');
+    """)
+    conn.commit()
+    conn.close()
+    return path, config
+
+
+@pytest.fixture
+def beacon(beacon_capture, tmp_path):
+    path = shutil.copy(beacon_capture[0], tmp_path / "session.db")
+    conn = open_session(path)
+    yield conn, str(path), beacon_capture[1]
+    conn.close()
+
+
+def test_an_object_is_tracked_on_the_fine_timing_of_its_range(beacon, runs, qapp, tmp_path):
+    conn, path, quick = beacon
+    dialog = ui.ObjectRunTrackerDialog(conn, path, "sequence")
+    dialog._binary_edit.setText(str(_binary(tmp_path / "opt")))
+    seen = []
+    dialog._fine_timing.waiting.connect(lambda text, _share: seen.append(text))
+    dialog._start_tracking()
+    wait_until(qapp, lambda: dialog._thread is None, timeout_s=90)
+    (run,) = runs
+    assert run["sync_config_id"] not in (None, quick)
+    made = fine.range_timing(conn, "capture", 40, 44)
+    assert made.sync_config_id == run["sync_config_id"] and made.words == "Timing: fine · 3 of 3 cameras"
+    assert seen[0] == "Fine timing… 0 of 3 cameras" and seen[-2:] == ["Fine timing… 3 of 3 cameras", ""]
+
+
+def test_closing_the_object_window_while_waiting_starts_no_tracker(beacon, reading, runs, qapp, tmp_path, monkeypatch):
+    conn, path, _ = beacon
+    dialog = ui.ObjectRunTrackerDialog(conn, path, "sequence")
+    dialog._binary_edit.setText(str(_binary(tmp_path / "opt")))
+    dialog.show()
+    dialog._start_tracking()
+    wait_until(qapp, lambda: reading.asked)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.No)
+    dialog.reject()
+    assert dialog.isVisible() and dialog._thread is not None
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
+    dialog.reject()
+    assert not dialog.isVisible() and not runs
+
+
+def _run(conn, run_id, config, start, end):
+    """A finished tracking run on *config* that tracked from *start* to *end*."""
+    conn.execute("INSERT INTO tracking_runs(id,observation_sequence_id,tracker_config_id,skeleton_id,"
+                 "extrinsic_calibration_id,sync_config_id,ran_at,posetrak_version,active_camera_ids,marker_names)"
+                 " VALUES (?,'sequence','c','skel','ext',?,'2026-01-01','t','[]','[]')", (run_id, config))
+    conn.executemany("INSERT INTO tracking_results(run_id,person_id,tracker_step,is_smoothed,timestamp_s,"
+                     "tracking_lost,n_inlier_observations,state,cov_diag) VALUES (?,0,?,0,?,0,1,x'00',x'00')",
+                     [(run_id, 0, start), (run_id, 1, end)])
+    conn.commit()
+
+
+def test_a_run_shows_the_timing_it_was_made_with(beacon, qapp):
+    conn, _, quick = beacon
+    conn.execute("PRAGMA foreign_keys = OFF")
+    shown = RunTiming()
+
+    def text(run_id):
+        shown.show_run(conn, run_id)
+        return shown.label.text(), not shown.button.isHidden()
+
+    _run(conn, "quick", quick, 40, 44)
+    assert text("quick") == ("Made with quick timing", True)
+    version = fine.refine_range(conn, "capture", 40, 44).sync_config_id
+    assert text("quick") == ("Made with quick timing", True)        # what was measured since does not change it
+    _run(conn, "fine", version, 40, 44)
+    assert text("fine") == ("fine · 3 of 3 cameras", False)
+    assert "left: fine" in shown.label.toolTip()
+    _run(conn, "partly", version, 40, 52)
+    assert text("partly")[0].startswith("fine for ") and text("partly")[1]
+    # Tracking again helps no camera whose beacon is hidden.
+    hidden = fine.refine_range(conn, "capture", 24.5, 26).sync_config_id
+    _run(conn, "hidden", hidden, 24.5, 26)
+    assert text("hidden") == ("fine · 2 of 3 cameras, middle quick (beacon hidden)", False)
+    assert text("quick") == ("Made with quick timing", True)
+    assert text(None) == ("—", False)
+
+
+def test_a_run_on_a_timing_that_cannot_be_fine_shows_its_name(sequence, qapp):  # noqa: F811
+    from posetrak.db.trial_sync import timing_name
+    from tests.app.test_policy_tracking import _stored_run
+
+    conn, _, sequence_id = sequence
+    _stored_run(conn, sequence_id)
+    shown = RunTiming()
+    shown.show_run(conn, "run")
+    config = conn.execute("SELECT sync_config_id FROM tracking_runs").fetchone()[0]
+    assert shown.label.text() == timing_name(conn, config) and shown.button.isHidden()
+
+
+def test_track_again_opens_the_tracker_on_the_runs_sequence(beacon, qapp, monkeypatch, tmp_path):
+    from app.ui.content_panels import TrackingRunPanel
+
+    conn, path, quick = beacon
+    conn.execute("PRAGMA foreign_keys = OFF")
+    _run(conn, "quick", quick, 40, 44)
+    opened, changed = [], []
+
+    def dialog(**kwargs):
+        def track():
+            opened.append(kwargs["sequence_id"])
+            _run(conn, "again", quick, 40, 44)
+        return SimpleNamespace(exec=track)
+
+    monkeypatch.setattr(ui, "RunTrackerDialog", dialog)
+    panel = TrackingRunPanel(conn, "quick", Path(path))
+    panel.data_changed.connect(lambda: changed.append(True))
+    assert panel._timing.label.text() == "Made with quick timing"
+    panel._timing.button.click()
+    assert opened == ["sequence"] and changed == [True]
+
+
+# -- the band under the capture view's time bar ------------------------------------------------------
+
+
+@pytest.fixture
+def capture_view(beacon, qapp):
+    from app.ui.content_panels import CapturePanel
+
+    conn, path, _ = beacon
+    panel = CapturePanel(conn, "capture", Path(path))
+    panel.resize(1000, 900)
+    panel.show()
+    panel._scrubber.load_timing()
+    qapp.processEvents()
+    yield panel
+    panel.shutdown()
+    panel.close()
+
+
+def _colours(band, time_s):
+    """What the band shows at a time, per camera."""
+    image = band.lanes.grab().toImage()
+    names = {(0x40, 0xb0, 0x70): "fine", (0xc4, 0xc4, 0xc4): "quick"}
+    x = round(band.lanes._x(time_s))
+    pixels = [image.pixelColor(x, n * 4 + 1) for n in range(len(band.cameras))]
+    return {c: names.get(p.getRgb()[:3]) for c, p in zip(band.cameras, pixels)}
+
+
+def test_the_band_shows_each_camera_and_times_the_trial_under_the_pointer(beacon, capture_view, qapp):
+    conn, _, quick = beacon
+    band, view = capture_view._timing_band, capture_view._scrubber
+    assert band.isVisible() and band.cameras == ["left", "middle", "right"]
+    assert band.lanes.time_at(band.lanes._x(42.0)) == pytest.approx(42.0, abs=0.01)
+    assert set(_colours(band, 42).values()) == {"quick"}
+    assert band.words_at(42) == "Trial · 40.0–44.0 s\nleft: quick\nmiddle: quick\nright: quick"
+    action, = band.menu(60).actions()
+    assert not action.isEnabled() and "mark a range" in action.text()
+    action, = band.menu(42).actions()
+    assert action.text() == "Fine timing for this range (40.0–44.0 s)"
+    view.seek_synced(41.5)
+    action.trigger()
+    assert not band.menu(42).actions()[0].isEnabled()       # one at a time
+    wait_until(qapp, lambda: band._job is None, timeout_s=90)
+    assert band.status.text() == "Timing: fine · 3 of 3 cameras" and band.stop_button.isHidden()
+    assert set(_colours(band, 42).values()) == {"fine"} and set(_colours(band, 60).values()) == {"quick"}
+    assert "left: fine" in band.words_at(42)
+    # The pictures follow the finer timing, at the time they were at.
+    shown = capture_view._scrubber
+    assert shown is not view and shown.config_id == fine.range_timing(conn, "capture", 40, 44).sync_config_id != quick
+    assert shown.current_timestamp == pytest.approx(41.5, abs=0.02)
+    assert capture_view._config_box.currentData() == quick
+
+
+def test_the_band_shows_a_range_partly_fine_and_a_camera_that_cannot_be(beacon, capture_view):
+    conn, _, _ = beacon
+    band = capture_view._timing_band
+    fine.refine_range(conn, "capture", 24.5, 26)
+    conn.execute("UPDATE trials SET time_start_s = 22, time_end_s = 30")
+    band.refresh()
+    assert _colours(band, 25) == dict(left="fine", middle="quick", right="fine")
+    words = band.words_at(25).splitlines()
+    assert words[0] == "Trial · 22.0–30.0 s" and words[2] == "middle: quick: beacon hidden"
+    assert words[1].startswith("left: fine for ") and words[1].endswith(" of 8.0 s")
+    conn.execute("UPDATE trials SET time_start_s = 24.5, time_end_s = 26")
+    assert band.words_at(25).splitlines()[2].startswith("middle: quick: beacon hidden")
+
+
+def test_the_marked_range_goes_before_the_trial(capture_view, reading, qapp):
+    capture_view._start_s, capture_view._end_s, capture_view._marked = 50.0, 53.0, {"start", "end"}
+    band = capture_view._timing_band
+    band.menu(42).actions()[0].trigger()
+    wait_until(qapp, lambda: "2 of 4 cameras" in band.status.text())
+    assert band.status.text() == "Fine timing for 50.0–53.0 s: 2 of 4 cameras" and band.stop_button.isVisible()
+    assert reading.asked[0][1:3] == (50.0, 53.0)
+    band.stop_button.click()
+    wait_until(qapp, lambda: band._job is None)
+    assert band.status.text() == "Stopped. What was read is kept." and band.stop_button.isHidden()
+
+
+def test_closing_the_capture_view_stops_the_reading(capture_view, reading, qapp):
+    band = capture_view._timing_band
+    band.time_range(40.0, 44.0)
+    wait_until(qapp, lambda: reading.asked)
+    job = band._job
+    capture_view.shutdown()
+    assert job.isFinished() and band._job is None
+
+
+def test_no_band_for_a_timing_that_cannot_be_fine(sequence, tmp_path, qapp):  # noqa: F811
+    from app.ui.content_panels import CapturePanel
+
+    conn, session_path, _ = sequence
+    capture = conn.execute("SELECT id FROM captures").fetchone()[0]
+    panel = CapturePanel(conn, capture, Path(session_path))
+    panel._scrubber.load_timing()
+    assert panel._timing_band.isHidden()
+    panel.shutdown()

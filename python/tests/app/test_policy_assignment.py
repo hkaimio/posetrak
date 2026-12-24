@@ -55,8 +55,8 @@ def test_editor_places_tracks_on_the_shared_timeline(editor):
     for t0, t1 in widget.get_time_spans().values():
         assert (t0, t1) == pytest.approx((_FIRST / _RATE, (_FIRST + _COUNT - 1) / _RATE))
     stitcher._on_time_hovered(55 / _RATE)
-    assert "gopro_a: 55 (observed)" in stitcher._status_label.text()
-    assert "gopro_b: 55 (unqualified)" in stitcher._status_label.text()
+    assert "gopro_a: 55 (wand seen)" in stitcher._status_label.text()
+    assert "gopro_b: 55 (estimated, long gap)" in stitcher._status_label.text()
 
 
 def test_crop_under_the_cursor_is_the_exact_frame(editor):
@@ -65,21 +65,21 @@ def test_crop_under_the_cursor_is_the_exact_frame(editor):
     ordinal = _GAP.start + 2
     stitcher._on_bar_hovered("video-b", 1, _FIRST, ordinal)
     assert not crop._image_label.pixmap().isNull()
-    assert crop._info_label.text() == f"gopro_b t1 f{ordinal}\n{ordinal / _RATE:.3f} s · unqualified"
+    assert crop._info_label.text() == f"gopro_b t1 f{ordinal}\n{ordinal / _RATE:.3f} s · estimated, long gap"
     # A neighbouring crop never stands in for a missing one.
     conn.execute("DELETE FROM frame_cache_entries WHERE shot_video_id='video-b' AND frame_idx=?", (ordinal,))
     stitcher._on_bar_hovered("video-b", 1, _FIRST, ordinal)
     assert crop._image_label.text() == f"No crop for frame {ordinal}"
 
 
-def test_finalise_shows_frames_per_camera_with_unqualified_ones(editor, messages):
+def test_finalise_shows_frames_per_camera_with_long_gaps(editor, messages):
     conn, run_id, stitcher = editor
     assert stitcher._sequence_label.isHidden()
     _assign_all(stitcher)
     assert stitcher.apply()
     summary = stitcher._sequence_label.text()
-    assert f"gopro_a: {_COUNT} frames (0 with unqualified timing)" in summary
-    assert (f"gopro_b: {_COUNT} frames ({len(_GAP)} with unqualified timing) · no extrinsics: "
+    assert f"gopro_a: {_COUNT} frames (0 with their time estimated over a long gap)" in summary
+    assert (f"gopro_b: {_COUNT} frames ({len(_GAP)} with their time estimated over a long gap) · no extrinsics: "
             "the tracker refuses a sequence with this camera") in summary
     assert summary.count("no extrinsics") == 1
     assert summary in messages[-1]

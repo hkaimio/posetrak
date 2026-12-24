@@ -110,6 +110,7 @@ def _apply_rotation(img: np.ndarray, degrees: int) -> np.ndarray:
 def _iter_frames_av(path: str, first: int, last: int, rotation_override: int | None):
     """Yield (frame_idx, bgr_array) using PyAV with rotation correction."""
     import av
+    import posetrak  # noqa: F401  keeps FFmpeg's log out of Python
     with av.open(path) as container:
         stream = container.streams.video[0]
         stream.thread_type = "AUTO"

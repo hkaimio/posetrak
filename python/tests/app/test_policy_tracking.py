@@ -19,6 +19,7 @@ from app.mcp.tools.diagnostics import run_stats
 from app.pose import run_tracker as ui
 from app.ui.content_panels import _ACTIVE_LOADERS, PersonPanel, TrackingRunPanel
 from posetrak.cli.main import main
+from posetrak.db.trial_sync import timing_name
 from posetrak.tracker.runner import TrackerResult, binary_build_type, is_debug_build
 from tests.app.conftest import wait_until
 from tests.app.test_policy_assignment import _assign_all, editor, messages  # noqa: F401  (fixtures)
@@ -74,7 +75,7 @@ def test_contributing_camera_without_extrinsics_blocks_run(sequence, tmp_path, w
     assert not widget._timing_box.isHidden()
     config = conn.execute("SELECT sync_config_id FROM pose_observation_sequences").fetchone()[0]
     text = widget._timing_label.text()
-    assert config in text
+    assert timing_name(conn, config) in text and config not in text
     assert "gopro_a: extrinsics" in text and "gopro_b: NO extrinsics" in text
     assert widget._refusal_label.text() == _NO_B
     assert not widget._run_btn.isEnabled()

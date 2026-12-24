@@ -330,6 +330,7 @@ test("a camera that is switched off after a take is off, not stopped", () => {
   const s = reduce(initialState(), snapshot({ phase: "stopped" }));
   assert.equal(tileView(s, cam("a", { state: "stopped", link: "up" })).word, "stopped");
   assert.deepEqual([tileView(s, cam("a", { state: "stopped", link: "down" }))].map((t) => [t.cls, t.word]), [["offline", "off"]]);
+  assert.equal(tileView(s, cam("a", { state: "stopped", link: "down", link_on_demand: true })).word, "stopped"); // closed by the computer
 });
 
 test("a camera's tile names its problems, and one that does not record is a fault", () => {

@@ -1142,6 +1142,7 @@ class CaptureController:
             "in_capture": cam.in_capture,
             "overridden": cam.overridden,
             "link": str(st.link),
+            "link_on_demand": cam.driver.link_on_demand,
             "battery_pct": st.battery_pct,
             "storage_remaining_s": st.storage_remaining_s,
             "overheating": st.overheating,

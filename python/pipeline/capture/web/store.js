@@ -314,7 +314,8 @@ export function tileView(state, cam) {
   if (!cam.enabled) return { cls: "disabled", icon: "–", word: "left out", problems: [], low: [] };
   const ended = state.alerts.some((a) => a.camera === cam.label && a.kind === "stopped_by_itself");
   const idle = state.phase === "recording" && (ended || !["recording", "fault"].includes(cam.state));
-  const now = cam.state === "stopped" && cam.link !== "up" ? "offline" : cam.state; // switched off after the take
+  // Switched off after the take, unless the computer itself closes the link of such a camera then.
+  const now = cam.state === "stopped" && cam.link !== "up" && !cam.link_on_demand ? "offline" : cam.state;
   const [icon, word] = idle ? ["✗", "not recording"] : CAMERA_STATE[now] ?? ["", now];
   const problems = state.alerts
     .filter((a) => a.camera === cam.label && !NOT_IN_TILE.includes(a.kind))

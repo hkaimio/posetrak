@@ -67,6 +67,7 @@ class CameraState:
     fine_s: float = 0.0  # how much of the range is timed finely
     seen_s: float = 0.0  # how much of it shows the beacon readably
     notes: tuple[str, ...] = ()  # lost frames, uncertain places, the error of a failed read
+    whole: bool = False  # its timing outside the fine stretches comes from the whole video, not a few stretches
 
     @property
     def fine(self):
@@ -76,7 +77,8 @@ class CameraState:
     @property
     def words(self):
         """The state as it is shown."""
-        return _WORDS[self.state] + (f"; {'; '.join(self.notes)}" if self.notes else "")
+        words = _WORDS[self.state].replace("quick", "whole video") if self.whole else _WORDS[self.state]
+        return words + (f"; {'; '.join(self.notes)}" if self.notes else "")
 
 
 @dataclass(frozen=True)
@@ -104,10 +106,10 @@ class RangeTiming:
         fine = [c for c in there if c.fine]
         partly = [c for c in there if c.state == NOT_READ and c.fine_s > 0]
         if not fine and not partly:
-            return "Timing: quick"
+            return "Timing: whole video" if there and all(c.whole for c in there) else "Timing: quick"
         if partly:
             return f"Timing: fine for {min(c.fine_s for c in partly + fine):.0f} of {length:.0f} s"
-        rest = [f"{c.camera} " + ("quick (beacon hidden)" if c.state == HIDDEN else c.words) for c in there if not c.fine]
+        rest = [f"{c.camera} " + (f"{'whole video' if c.whole else 'quick'} (beacon hidden)" if c.state == HIDDEN else c.words) for c in there if not c.fine]
         return f"Timing: fine · {len(fine)} of {len(there)} cameras" + "".join(f", {r}" for r in rest)
 
 
@@ -124,6 +126,7 @@ class _Camera:
     shift_s: float  # time map time minus the beacon's
     ordinals: np.ndarray  # the frames of the clock's part of the file
     times_ms: np.ndarray  # their times by the clock, on the beacon's clock
+    whole: bool = False  # whether the clock comes from the whole video
 
     @property
     def frame_ms(self):
@@ -203,8 +206,8 @@ def _cameras(session, base):
     document = SyncConfigRepository(session).load_policy(base).clock().document
     cameras = []
     for key in timings:
-        video_id, path, label, clocks, bundle = session.execute(
-            "SELECT t.video_id,v.file_path,c.label,t.clocks_json,t.bundle FROM camera_timings t "
+        video_id, path, label, clocks, bundle, whole = session.execute(
+            "SELECT t.video_id,v.file_path,c.label,t.clocks_json,t.bundle,t.mode='whole' FROM camera_timings t "
             "JOIN capture_videos v ON v.id=t.video_id JOIN camera_instances c ON c.id=v.camera_instance_id "
             "WHERE t.id=?", (key,)).fetchone()
         video = document["videos"][video_id]
@@ -213,7 +216,8 @@ def _cameras(session, base):
         frames = video["ledger"]["frames"]
         # ponytail: one clock per video; a file whose time stamps start again is fine only in its longest part
         clock = max(clocks, key=lambda c: sum(f["pts_segment"] == c["pts_segment"] for f in frames), default=None)
-        camera = _Camera(label, video_id, path, key, bundle, None, 0.0, np.empty(0, int), np.empty(0))
+        camera = _Camera(label, video_id, path, key, bundle, None, 0.0, np.empty(0, int), np.empty(0),
+                         bool(whole))
         if clock:
             part = [f for f in frames if f["pts_segment"] == clock["pts_segment"]]
             base_s = {b: float(Fraction(b)) for b in {f["time_base"] for f in part}}
@@ -250,7 +254,7 @@ def _inner_parts(camera, blocks, correction):
 
 def _state(camera, blocks, correction, start_s, end_s, error=None):
     """The ``CameraState`` of a camera in a range of the time map."""
-    make = functools.partial(CameraState, camera.label, camera.video_id)
+    make = functools.partial(CameraState, camera.label, camera.video_id, whole=camera.whole)
     if camera.model is None:
         return make(NO_CLOCK)
     t0, t1 = (min(max((t - camera.shift_s) * 1000, camera.times_ms[0]), camera.times_ms[-1]) for t in (start_s, end_s))

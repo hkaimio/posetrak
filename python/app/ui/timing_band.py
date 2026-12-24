@@ -10,12 +10,13 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QStyle, Q
 from app.fine_timing import FineTiming
 
 _LANE_PX = 4  # height of one camera's line
-_FINE, _QUICK = QColor("#40b070"), QColor("#c4c4c4")
+_FINE, _WHOLE, _QUICK = QColor("#40b070"), QColor("#afd7b9"), QColor("#c4c4c4")
 _AROUND_S = 1.0  # what the pointer shows outside every trial: this much on each side of it
 
 
 class _Lanes(QWidget):
-    """One line per camera, as long as the time bar above it: green where it is timed finely."""
+    """One line per camera, as long as the time bar above it: green where it is timed finely, light green elsewhere
+    if its whole video was read."""
 
     def __init__(self, band: TimingBand) -> None:
         super().__init__(band)
@@ -44,7 +45,7 @@ class _Lanes(QWidget):
         painter = QPainter(self)
         ends = slider.minimum() / 1000, slider.maximum() / 1000
         for lane, camera in enumerate(self._band.cameras):
-            for spans, colour in (([ends], _QUICK), (self._band.fine.get(camera, ()), _FINE)):
+            for spans, colour in (([ends], _WHOLE if camera in self._band.whole else _QUICK), (self._band.fine.get(camera, ()), _FINE)):
                 for a, b in spans:
                     x = self._x(a)
                     painter.fillRect(QRectF(x, lane * _LANE_PX, max(self._x(b) - x, 1), _LANE_PX - 1), colour)
@@ -77,6 +78,7 @@ class TimingBand(QWidget):
         self._conn, self._session_path, self._capture_id, self._marked = conn, session_path, capture_id, marked
         self.slider = None
         self.cameras: list[str] = []
+        self.whole: set[str] = set()  # the cameras whose whole video was read
         self.fine: dict[str, list[tuple[float, float]]] = {}
         self._config_id: str | None = None
         self._job = None
@@ -120,6 +122,7 @@ class TimingBand(QWidget):
 
         now = self._range(0.0, 1.0) if self._config_id else None
         self.cameras = [c.camera for c in now.cameras] if now else []
+        self.whole = {c.camera for c in now.cameras if c.whole} if now else set()
         self.fine = fine_stretches(self._conn, self._capture_id, self._config_id) if now else {}
         self.lanes.setFixedHeight(max(1, len(self.cameras) * _LANE_PX))
         self.setVisible(now is not None)

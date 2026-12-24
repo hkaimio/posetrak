@@ -492,7 +492,10 @@ def _timing_mismatches(session: sqlite3.Connection, capture_id: str, sources: di
             "COALESCE(i.label, v.camera_instance_id) FROM capture_videos v "
             "LEFT JOIN camera_instances i ON i.id = v.camera_instance_id WHERE v.id = ?", (vid,)
         ).fetchone()
-        if row is None and vid in files:
+        if row is None and session.execute("SELECT 1 FROM capture_videos WHERE shot_id = ? AND sha256 = ?",
+                                           (capture_id, source.get("sha256"))).fetchone():
+            lines.append(f"{files.get(vid, vid)} was added here under another id")
+        elif row is None and vid in files:
             lines.append(f"{files[vid]} is missing; import the folder again when it is there")
         elif row is None or row[0] != capture_id:
             lines.append(f"video {vid} it was analysed from is not a video of this capture here")

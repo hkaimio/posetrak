@@ -40,7 +40,7 @@ from posetrak.db.capture_db import DAMAGED, folder_above
 from posetrak.db.capture_folder import (
     VIDEO_SUFFIXES, FolderProblem, PlannedVideo, _instance, plan_chosen_videos, register_videos,
 )
-from posetrak.db.capture_json import holds_other_capture
+from posetrak.db.capture_json import holds_other_capture, read as read_capture_json
 from posetrak.db.db import video_id_for
 from posetrak.db.folder_writer import find_folder
 from posetrak.db.video_hashes import _note, file_state, hash_file, verified_sha256
@@ -675,7 +675,10 @@ def add_video(ctx: DBContext, conn: sqlite3.Connection, plan: Addition, *,
         here = replace(planned, path=target or planned.path)
         video_id = plan.restores
         if video_id is None:
-            _, (video_id,) = register_videos(ctx, [here], capture_id=plan.capture_id, existing=True)
+            video_id, lens = _in_folder(conn, plan.folder or find_folder(conn, plan.capture_id), plan)
+            here = replace(here, intrinsics_id=here.intrinsics_id or lens)
+            _, (video_id,) = register_videos(ctx, [here], capture_id=plan.capture_id, existing=True,
+                                             ids={here.path: video_id} if video_id else None)
         else:
             conn.execute("UPDATE capture_events SET skipped_at = NULL WHERE capture_id = ? AND camera_instance_id = ?",
                          (plan.capture_id, planned.instance_id))
@@ -696,6 +699,30 @@ def add_video(ctx: DBContext, conn: sqlite3.Connection, plan: Addition, *,
         except OSError as exc:  # the video is stored by now, so this is no failure of adding it
             return video_id, f"the video was added, but the copy list of {plan.folder} could not be written: {exc}"
     return video_id, ""
+
+
+def _in_folder(conn: sqlite3.Connection, folder: Path | None, plan: Addition) -> tuple[str | None, str | None]:
+    """The id and the lens calibration the capture folder lists the file with, known by its content.
+
+    The folder's timing names its videos by these ids, so it can be imported once the video has the same one.
+
+    Returns:
+        ``capture_videos.id``, None when the folder does not list the file; and ``intrinsics_calibrations.id``, None
+        when it lists none or the session does not have it.
+    """
+    try:
+        doc = read_capture_json(folder) if folder else None
+    except ValueError:
+        doc = None
+    if doc is None or doc["capture"]["id"] != plan.capture_id:
+        return None, None
+    for video in (v for entries in (doc.get("videos") or {}).values() for v in entries):
+        if (video.get("sha256"), video["camera_instance_id"]) == (plan.planned.sha256, plan.planned.instance_id):
+            known, lens = (conn.execute(f"SELECT id FROM {table} WHERE id = ?", (video.get(key),)).fetchone()
+                           for table, key in (("capture_videos", "id"),
+                                              ("intrinsics_calibrations", "intrinsics_calibration_id")))
+            return None if known else video["id"], lens and lens[0]
+    return None, None
 
 
 def _list_in_manifest(plan: Addition, target: Path) -> None:

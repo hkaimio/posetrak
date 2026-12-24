@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from posetrak.cli.main import main
@@ -108,6 +109,42 @@ def test_what_was_added_after_the_capture_db_comes_from_capture_json(rig, tmp_pa
 
 def _selection(path: Path) -> list:
     return _rows(path, "SELECT sync_config_id, selected_by FROM capture_sync_selections")
+
+
+@pytest.mark.parametrize("lacking", ["capture.json", "capture.db"])
+def test_a_video_that_one_of_the_two_files_does_not_list_is_imported_once(rig, tmp_path, lacking) -> None:  # noqa: F811
+    folder = _laptop_capture(rig)
+    _write(_path(rig.session), rig.registry_path)
+    videos = _rows(_path(rig.session), IDS["capture_videos"])
+    assert len(videos) == 2
+    if lacking == "capture.json":
+        path = folder / "capture.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        del doc["videos"]["cam1"]
+        path.write_text(json.dumps(doc), encoding="utf-8")
+    else:
+        _rows(folder / FILE_NAME, "DELETE FROM capture_videos WHERE file_path LIKE 'cam1/%'")
+        assert len(_rows(folder / FILE_NAME, IDS["capture_videos"])) == 1
+    pc, registry = _workstation(tmp_path)
+    copy = shutil.copytree(folder, tmp_path / "usb" / folder.name)
+    for source in (folder, folder, copy):  # the last one while the videos here are those of the first
+        result = _import(pc, registry, source)
+        assert result.exit_code == 0, result.output
+        assert _rows(pc, IDS["capture_videos"]) == videos
+
+
+def test_a_folder_without_capture_db_can_be_imported_again_with_an_unlisted_video(rig, tmp_path) -> None:  # noqa: F811
+    folder = _laptop_capture(rig)
+    (folder / FILE_NAME).unlink(missing_ok=True)
+    path = folder / "capture.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    del doc["videos"]["cam1"]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    pc, registry = _workstation(tmp_path)
+    for _ in range(2):
+        result = _import(pc, registry, folder)
+        assert result.exit_code == 0, result.output
+        assert len(_rows(pc, IDS["capture_videos"])) == 2
 
 
 def test_a_timing_moves_there_and_back_and_stays_usable(tmp_path, monkeypatch, cleanup) -> None:  # noqa: F811

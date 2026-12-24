@@ -50,7 +50,6 @@ from posetrak.db.db import (
     update_mocap_session,
 )
 from app.ui.about import show_about
-from app.ui.folder_writer import FolderWriter
 from app.ui.session_tree import SessionTreeWidget
 from app.ui.upgrade_notice import backup_text, show_upgrade_notice
 
@@ -120,7 +119,6 @@ class MainWindow(QMainWindow):
 
         self._settings = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
         self._recent: list[str] = self._load_recent()
-        self._folders = FolderWriter(self)
 
         self._build_central()
         self._build_menu()
@@ -454,12 +452,9 @@ class MainWindow(QMainWindow):
     def _set_session(self, conn: sqlite3.Connection, path: Path) -> None:
         if self._session_conn is not None:
             self._close_content()
-            self._folders.close(self)
             self._session_conn.close()
         self._session_conn = conn
         self._session_path = path
-        registry = Path(_registry_file(self._registry_conn)) if self._registry_conn is not None else None
-        self._folders.open(conn, path, registry)
         row = conn.execute(
             "SELECT id FROM mocap_sessions ORDER BY recorded_at LIMIT 1"
         ).fetchone()
@@ -579,7 +574,7 @@ class MainWindow(QMainWindow):
         from app.ui.content_panels import CapturePanel
         panel = CapturePanel(
             self._session_conn, capture_id, self._session_path,
-            registry_conn=self._registry_conn, settings=self._settings, folders=self._folders,
+            registry_conn=self._registry_conn, settings=self._settings,
         )
         panel.data_changed.connect(self.reload_tree)
         panel.navigate_segmentation.connect(self._show_segmentation_run)
@@ -798,7 +793,6 @@ class MainWindow(QMainWindow):
         # Panels own decoder threads, which must end before the widgets are destroyed.
         self._remove_content()
         self._tree.unload()
-        self._folders.close(self)
         if self._session_conn is not None:
             self._session_conn.close()
             self._session_conn = None

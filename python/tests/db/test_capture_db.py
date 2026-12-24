@@ -440,7 +440,7 @@ def test_the_commands_write_and_read_the_folder(laptop, folder, pc):
 
     (folder / FILE_NAME).unlink()
     (folder / "manifest.json").write_text('{"cameras": {}}', encoding="utf-8")
-    assert "Wrote" in cli(laptop, "write-folder", "--capture", 1)
+    assert "Wrote" in cli(laptop, "export", "--capture", 1)
     assert (folder / "capture.json").is_file()
     assert pc.sql("SELECT COUNT(*) FROM captures") == [(0,)]
     cli(pc, "import", folder, "--dry-run")
@@ -448,7 +448,7 @@ def test_the_commands_write_and_read_the_folder(laptop, folder, pc):
     cli(pc, "import", folder)
     laptop.sql("UPDATE trials SET name = 'Laptop'")
     pc.sql("UPDATE trials SET name = 'PC'")
-    cli(laptop, "write-folder", "--capture", 1)
+    cli(laptop, "export", "--capture", 1)
     assert "[--use-folder trial]" in cli(pc, "import", folder)
     cli(pc, "import", folder, "--use-folder", "trial")
     assert pc.sql("SELECT name FROM trials") == [("Laptop",)]

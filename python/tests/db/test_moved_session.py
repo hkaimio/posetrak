@@ -24,9 +24,9 @@ from posetrak.analysis.native_source import NativeSource
 from posetrak.cli.main import main
 from posetrak.db import moved_session
 from posetrak.db.camera_timings import read_cameras
-from posetrak.db.capture_db import take_charge
+from posetrak.db.capture_db import capture_db_id
 from posetrak.db.db import add_capture_video, create_session, open_session, video_id_for
-from posetrak.db.folder_writer import find_folder, in_charge, write_folder
+from posetrak.db.folder_writer import find_folder, write_folder
 from posetrak.db.moved_session import find_moved
 from posetrak.db.trial_export import open_source_readonly
 from posetrak.db.wand_analysis import list_wand_videos, load_wand_analysis, wand_qualification
@@ -276,19 +276,19 @@ def test_a_command_says_it_once_and_its_output_stays_json(tmp_path, caplog):
     assert [r.getMessage() for r in caplog.records] == ["This session was moved: 1 video found here."]
 
 
-def test_a_moved_session_knows_its_capture_folder_but_is_not_in_charge_of_it(tmp_path):
+def test_a_moved_session_knows_its_capture_folder_and_can_export_into_it(tmp_path):
     old = make(tmp_path / "day1", "capture-001/a.mp4")
     folder = old / "capture-001"
     with contextlib.closing(open_session(old / "session.db")) as conn:
         (folder / "manifest.json").write_text('{"cameras": {}}', encoding="utf-8")
-        take_charge(conn, "capture", folder)
-        conn.commit()
         write_folder(conn, "capture", folder)
     new = move(old, tmp_path / "new")
     (new / "capture-001/a.mp4").unlink()  # then only the noted folder tells
     with contextlib.closing(open_session(new / "session.db")) as conn:
         assert find_folder(conn, "capture") == new / "capture-001"
-        assert not in_charge(conn, "capture")
+        before = capture_db_id(new / "capture-001")
+        write_folder(conn, "capture", new / "capture-001")
+        assert capture_db_id(new / "capture-001") != before
 
 
 def test_a_timing_is_used_from_the_new_place_and_nothing_is_read_again(tmp_path, rig):  # noqa: F811

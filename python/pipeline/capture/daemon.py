@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import os
+import re
 import sqlite3
 import tempfile
 import uuid
@@ -27,6 +30,10 @@ from posetrak.db.db import (
     open_registry,
     open_session,
 )
+from posetrak.db.trial_export import open_source_readonly
+
+#: Stem of the copy that is made of a database before it is upgraded.
+_BACKUP_STEM = re.compile(r".+\.v\d+-backup(-\d+)?")
 
 
 def build_driver(
@@ -184,9 +191,81 @@ def resolve_camera_instances(registry: sqlite3.Connection, labels: list[str]) ->
     return ids
 
 
+_LATEST_SESSION = "SELECT id FROM mocap_sessions ORDER BY recorded_at DESC LIMIT 1"
+
+
 def latest_or_new_session(session: sqlite3.Connection) -> str:
-    row = session.execute("SELECT id FROM mocap_sessions ORDER BY recorded_at DESC LIMIT 1").fetchone()
+    row = session.execute(_LATEST_SESSION).fetchone()
     return row[0] if row else create_mocap_session(session, location="capture daemon")
+
+
+def _session_databases(directory: Path) -> list[Path]:
+    """The session databases directly in a directory, without the copies made before an upgrade."""
+    found = []
+    for path in sorted(directory.glob("*.db")):
+        with contextlib.suppress(sqlite3.Error), contextlib.closing(open_source_readonly(path)) as conn:
+            if not _BACKUP_STEM.fullmatch(path.stem) and conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name = 'mocap_sessions'").fetchone():
+                found.append(path)
+    return found
+
+
+def use_directory(cfg: CaptureConfig, directory: Path) -> tuple[CaptureConfig, bool]:
+    """Have the daemon record into a session directory, which is made with a session if there is none.
+
+    Everything of the session is then in that directory, so that copying it copies the session: the database, the
+    videos and the results of the timing analysis.
+
+    Args:
+        cfg: The configuration.
+        directory: The session directory.
+
+    Returns:
+        The configuration with the places of the directory instead of its own, and whether the session is new.
+
+    Raises:
+        ConfigError: If the directory cannot be used, or it is not clear which session to continue.
+    """
+    directory = Path(os.path.abspath(directory))
+    if directory.is_file():
+        raise ConfigError(f"{directory} is a file, not a directory")
+    if any((directory / name).is_file() for name in ("capture.json", "capture.db", "manifest.json")):
+        raise ConfigError(f"{directory} is the folder of one capture; name the directory of the session")
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        probe = directory / ".posetrak-write-test"
+        probe.touch()
+        probe.unlink()
+    except OSError as exc:
+        raise ConfigError(f"{directory} cannot be used: {exc.strerror or exc}") from exc
+    found = _session_databases(directory)
+    if len(found) > 1:
+        raise ConfigError(f"{directory} has several session databases: {', '.join(p.name for p in found)}. "
+                          "Keep one of them there and move the others to directories of their own")
+    path = found[0] if found else directory / "session.db"
+    if not found and path.exists():
+        raise ConfigError(f"{path} is not a session database")
+    try:
+        with contextlib.closing(open_session(path) if found else create_session(path)) as session:
+            latest_or_new_session(session)
+            session.execute("UPDATE mocap_sessions SET id = id")  # fails if the file cannot be written
+            session.rollback()
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise ConfigError(f"{path} cannot be used: {exc}") from exc
+    daemon = dataclasses.replace(cfg.daemon, session_db=path, offload_dir=directory / "videos", wand_output_dir=None)
+    return dataclasses.replace(cfg, daemon=daemon), not found
+
+
+def session_line(cfg: CaptureConfig, new: bool = False) -> str | None:
+    """Which session the daemon records into, for the person who starts it; None if it cannot be read."""
+    path = cfg.daemon.session_db
+    try:
+        with contextlib.closing(open_source_readonly(path)) as session:
+            count, = session.execute(f"SELECT COUNT(*) FROM captures WHERE session_id = ({_LATEST_SESSION})").fetchone()
+    except (AttributeError, sqlite3.Error):  # not configured, or refused with a reason when the daemon opens it
+        return None
+    return (f"{'new session' if new else 'continuing session'} {path} with {count} capture{'' if count == 1 else 's'}; "
+            f"videos go to {cfg.daemon.videos_dir}")
 
 
 def controller_factory(cfg: CaptureConfig, *, demo_cameras: int = 0) -> Callable[[], CaptureController]:
@@ -223,7 +302,7 @@ def controller_factory(cfg: CaptureConfig, *, demo_cameras: int = 0) -> Callable
             offload_dir = Path(tempfile.mkdtemp(prefix="posetrak-capture-demo-videos-"))
             registrar = demo_registrar
         else:
-            offload_dir = cfg.daemon.offload_dir or (cfg.daemon.session_db.parent / "videos" if cfg.daemon.session_db else None)
+            offload_dir = cfg.daemon.videos_dir
         return CaptureController(
             slots,
             session,

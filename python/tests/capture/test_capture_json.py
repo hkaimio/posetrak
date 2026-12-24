@@ -264,7 +264,7 @@ def _capture(session: Path, registry: Path, *args):
 
 def _write_folder(rig: Rig) -> None:
     session = Path(rig.session.execute("PRAGMA database_list").fetchone()[2])
-    result = _capture(session, rig.registry_path, "write-folder", "--capture", 1)
+    result = _capture(session, rig.registry_path, "export", "--capture", 1)
     assert result.exit_code == 0, result.output
 
 

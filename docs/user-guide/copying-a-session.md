@@ -21,6 +21,6 @@ valid; nothing is calculated again.
   some minutes: `posetrak -s session.db video relocate --by-hash`
 - **Videos outside the directory** do not come along. Copy them too, and give their new place with
   `posetrak -s session.db video relocate --from OLD --to NEW`.
-- **Capture folders in the copy are not kept up to date by themselves.** Use **Write now** on the capture, or
-  `posetrak capture write-folder`, once if you want that.
+- To take only **one capture** into another session, use **Export capture** on its page, copy its folder, and open that
+  folder in the other session.
 - Do not have the same session open on two computers at once.

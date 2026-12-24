@@ -423,12 +423,12 @@ const Destination = ({ offload }) =>
   !offload.available ? html`<p class="muted">Copying is not set up on the computer: the videos stay on the cameras.</p>`
     : offload.destination && html`<p class="muted">Capture directory on the computer:</p><${FolderPath} path=${offload.destination} />`;
 
-// Whether the capture's folder can be copied to another computer as it is.
-function FolderLine({ view, onWrite }) {
+// When the capture was last exported into its folder, and the button for it.
+function ExportLine({ view, onExport }) {
   return view && html`
     <div class="folder">
-      <span class=${view.state === "failed" ? "fault-text" : "muted"}>${view.text}</span>
-      ${view.state !== "current" && html`<button class="small" onClick=${onWrite}>${view.state === "failed" ? "Retry" : "Write now"}</button>`}
+      <span class=${view.problem && !view.running ? "fault-text" : "muted"}>${view.running ? "Exporting…" : view.text}</span>
+      <button class="small" disabled=${view.running} onClick=${onExport}>Export capture</button>
     </div>`;
 }
 
@@ -639,7 +639,7 @@ function CapturesPage(props) {
 function CapturePage(props) {
   const { state, id, perms, act, onNote } = props;
   const capture = captureList(state).find((c) => c.id === id);
-  const [{ videos, folder, target }, setDetails] = useState({ videos: [] });
+  const [{ videos, folder, target, export: exported }, setDetails] = useState({ videos: [] });
   const [marks, setMarks] = useState([]);
   const [edit, setEdit] = useState(null);
   useRead(state.connected ? `/captures/${encodeURIComponent(id)}` : null, setDetails, [state.captures, state.timing?.[id]?.word]);
@@ -659,7 +659,7 @@ function CapturePage(props) {
     <${CaptureInfo} info=${edit ?? capture} setInfo=${setEdit} canEdit=${perms.mine} />
     ${edit && html`<button class="primary small" disabled=${!perms.mine} onClick=${() => act.saveInfo(id, edit)}>Save</button>`}
     ${folder && html`<h2>Folder on the computer</h2><${FolderPath} path=${folder} />`}
-    <${FolderLine} view=${state.folders[id]} onWrite=${() => act.writeFolder(id, state.folders[id])} />
+    <${ExportLine} view=${exported} onExport=${() => act.exportCapture(id)} />
     <${NextBar} ...${props} arm=${true} />`;
 }
 
@@ -905,12 +905,9 @@ function App() {
     },
     target: (id) => run(() => call("PUT", "/timing-target", { id })),
     retryTiming: (id) => post(`/wand/${encodeURIComponent(id)}/retry`),
-    writeFolder: (id, view) => {
-      const write = () => post(`/folder/${encodeURIComponent(id)}/write`);
-      if (!view.keeper) return write();
-      return setAsk({ title: "Write this folder now?", yes: "Write now", run: write,
-        text: `${view.keeper} keeps this folder up to date. If you write it now, this session does that from now on and the other one no longer writes there.` });
-    },
+    // It can take minutes, so nothing else waits for it; without an answer the page of the capture tells how it ended.
+    exportCapture: (id) =>
+      call("POST", `/captures/${encodeURIComponent(id)}/export`).then(() => setError(null), (e) => e.status && setError(e.message)),
     saveInfo: (capture_id, info) => post("/capture/info", { ...info, capture_id }),
     pickPlan: (plan_id) => run(() => call("PUT", "/next-capture/plan", { plan_id })),
     // A press is queued first, so that it is kept with its monotonic time if the request cannot be made.

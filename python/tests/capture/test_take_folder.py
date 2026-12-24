@@ -19,7 +19,7 @@ from pipeline.capture.devices import LinkState
 from pipeline.capture.service import CaptureController
 from posetrak.db import capture_json
 from posetrak.db.db import create_mocap_session, open_session
-from posetrak.db.folder_writer import write_changed
+from posetrak.db.folder_writer import export_capture
 from tests.capture.test_capture_db_move import _path
 from tests.capture.test_offload_flow import Rig
 
@@ -111,7 +111,6 @@ def test_a_destination_that_comes_back_with_the_folder_is_not_mixed(make, monkey
     folder, away = old.videos / "capture-001", old.videos / "away"
     if old_folder == "videos only":
         (folder / capture_json.FILE_NAME).unlink()
-        (folder / "capture.db").unlink()
     before = _files(folder)
     release = threading.Event()
 
@@ -136,8 +135,8 @@ def test_a_destination_that_comes_back_with_the_folder_is_not_mixed(make, monkey
         [alert] = [a for a in new.ctl.alerts if a.kind == "offload_failed"]
         assert "capture-001 holds another capture. The videos are still on the cameras" in alert.message
         assert new.videos_in_session() == [] and new.ctl.snapshot()["offload"]["incomplete"] == []
-        state = (await asyncio.to_thread(write_changed, _path(new.session), large=True))[new.ctl.capture_id]
-        assert state["state"] == "failed" and "holds another capture" in state["reason"]
+        reason = await asyncio.to_thread(export_capture, _path(new.session), new.registry_path, new.ctl.capture_id)
+        assert "holds another capture" in reason or "not in a capture folder" in reason
         assert _files(folder) == before
 
         folder.rename(away)

@@ -97,20 +97,34 @@ def show_config(config_path: Path) -> None:
 
 
 @main.command("run")
+@click.argument("directory", required=False, type=click.Path(path_type=Path))
 @click.option("--demo", type=int, default=0, metavar="N", help="Serve N simulated cameras and a temporary database.")
 @click.option("--host", default=None, help="Address to listen on (default: from the configuration).")
 @click.option("--port", type=int, default=None, help="Port to listen on (default: from the configuration).")
 @click.option("-v", "--verbose", is_flag=True, help="Log debug messages.")
 @click.pass_obj
-def run(config_path: Path, demo: int, host: str | None, port: int | None, verbose: bool) -> None:
-    """Run the capture daemon and print the address of the web UI."""
+def run(config_path: Path, directory: Path | None, demo: int, host: str | None, port: int | None,
+        verbose: bool) -> None:
+    """Run the capture daemon and print the address of the web UI ('serve' is the same command).
+
+    DIRECTORY is the session's own directory: it holds session.db, and the videos in
+    videos/capture-NNN/. It is made if needed, and a session that is in it is continued. It is used
+    instead of session_db, offload_dir and wand_output_dir of the configuration; without it, those hold.
+
+    Example:
+
+        posetrak-capture serve D:/captures/dojo
+    """
     import uvicorn
 
     from pipeline.capture.api import create_app
     from pipeline.capture.config import new_token, parse_config
-    from pipeline.capture.daemon import controller_factory
+    from pipeline.capture.daemon import controller_factory, session_line, use_directory
     from pipeline.capture.network import access_url, lan_addresses, qr_text
 
+    if demo and directory:
+        raise click.UsageError("--demo records into a temporary session; leave out the directory")
+    new = False
     try:
         if demo and not config_path.exists():
             cfg: CaptureConfig = parse_config({"daemon": {"token": new_token()}})
@@ -118,6 +132,8 @@ def run(config_path: Path, demo: int, host: str | None, port: int | None, verbos
             cfg = load_config(config_path)
         if not cfg.daemon.token:
             raise ConfigError("daemon.token is empty (create a configuration with `posetrak-capture init-config`)")
+        if directory:
+            cfg, new = use_directory(cfg, directory)
         factory = controller_factory(cfg, demo_cameras=demo)
     except ConfigError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -126,6 +142,8 @@ def run(config_path: Path, demo: int, host: str | None, port: int | None, verbos
     listen_port = port or cfg.daemon.port
     log_path = setup_logging(DEFAULT_CONFIG_DIR, verbose=verbose)
     addresses = lan_addresses() if listen_host in ("0.0.0.0", "::") else [listen_host]
+    if not demo and (line := session_line(cfg, new)):
+        click.echo(line)
     click.echo(f"log file: {log_path}")
     for addr in addresses:
         click.echo(f"web UI:   {access_url(addr, listen_port, cfg.daemon.token)}")
@@ -137,6 +155,9 @@ def run(config_path: Path, demo: int, host: str | None, port: int | None, verbos
             click.echo(qr_text(url, ascii_only=True))
     app = create_app(factory, cfg.daemon.token)
     uvicorn.run(app, host=listen_host, port=listen_port, log_level="debug" if verbose else "info")
+
+
+main.add_command(run, "serve")
 
 
 def _load_optional_config(config_path: Path) -> CaptureConfig | None:

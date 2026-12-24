@@ -422,7 +422,7 @@ def test_captures_are_listed_and_an_earlier_one_can_be_named(client: TestClient)
     newest, first = client.get("/api/captures", headers=B).json()
     assert (newest["number"], newest["label"], first["label"]) == (2, "second", "first")
     assert first["cameras"] == 2 and first["no_video"] == ["cam0", "cam1"] and first["started_utc"]
-    assert client.get(f"/api/captures/{first['id']}", headers=B).json() == {"videos": [], "folder": None, "target": None}  # no copying
+    assert client.get(f"/api/captures/{first['id']}", headers=B).json() == {"videos": [], "folder": None, "target": None, "export": None}  # no copying
 
     with client.websocket_connect(f"/api/events?token={TOKEN}") as ws:
         ws.receive_json()

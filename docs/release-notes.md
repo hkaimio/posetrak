@@ -244,7 +244,7 @@ when neither the trial nor the capture has a default of its own.
 - Exporting a capture that uses a wand result of another capture also exports that capture.
   An export of everything carries every calibration, also those no capture uses.
 
-- **A capture moves between computers with all its work.** `posetrak capture write-folder --capture N`
+- **A capture moves between computers with all its work.** `posetrak capture export --capture N`
   writes everything about it (trials, calibrations, timings, detections, edits, tracking runs) to
   `capture.db` in its capture folder; `posetrak capture import FOLDER` takes it in, also again after
   work on both computers. What changed on both stays as it is here and is listed; `--use-folder ID`
@@ -262,12 +262,10 @@ when neither the trial nor the capture has a default of its own.
 - **Choose the beacon or wand on the phone**, in Settings, from those surveyed for the session. The page of the next
   capture shows it, and warns when there is none. Every capture keeps the one it was recorded with, also when its timing
   is retried later.
-- **The capture folder is kept up to date by itself**, so it can be copied to another computer at any
-  time: the capture program writes it after a capture, the application a minute after the last change and
-  before closing. A capture that takes more than about 10 seconds to write is written only on closing
-  and with **Write now**. The capture page and the capture's page on the phone show whether the folder is up to date.
-  A folder with work from another computer is not overwritten; import it first. For captures from
-  before this update, and in a copied or moved session file, use **Write now** once.
+- **Export capture** writes everything about a capture to `capture.db` in its folder, to open it in another session.
+  It is on the capture's page in the application and on the phone, and says when it was last done. No program writes
+  that file by itself. A file with work from another session is not overwritten; import it first. To move a whole
+  session, copy its directory ([Copying a session](user-guide/copying-a-session.md)).
 
 ## The application
 
@@ -426,6 +424,11 @@ kept beside the new ones: change scripts that use them.
   `camera-mode set`).
 - `posetrak video index` stores a verified frame list of video files.
 - `posetrak-capture` controls cameras during capture (install with `uv sync --group capture`).
+  - **`posetrak-capture serve DIRECTORY` keeps a session in one directory**: `session.db`, and the videos in
+    `videos/capture-NNN/`. The directory is made if needed, and a session that is in it is continued. It is used
+    instead of `session_db`, `offload_dir` and `wand_output_dir` of the configuration; without it those hold as
+    before. The first line printed says which session is used. See
+    [Recording a session](user-guide/recording-a-session.md).
   - A Hero11 is started and stopped over Bluetooth (`posetrak-capture pair LABEL` links it); its
     videos are copied by hand. An Insta360 Ace Pro 2 is started and stopped through an ESP32 board
     on USB that acts as its remote (`method = "insta360_ble"` and `serial_port` in the camera's

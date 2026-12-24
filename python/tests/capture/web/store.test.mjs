@@ -256,7 +256,6 @@ test("a capture's state: what needs a person first, and nothing is missing while
   assert.deepEqual(stateOf({}, row({ no_video: L })), { level: "need", word: "Videos of 2 cameras missing" });
   assert.deepEqual(stateOf({}), { level: "ok", word: "Videos copied" });
   assert.deepEqual(stateOf({}, row({ cameras: 0 })), { level: "quiet", word: "Not recorded here" });
-  assert.deepEqual(stateOf({ folders: { c: { state: "failed" } }, ...timing("Ready") }), { level: "need", word: "Folder not written" });
 });
 
 test("a further file of a camera that has a video is missing too", () => {

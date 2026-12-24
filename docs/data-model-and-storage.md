@@ -482,18 +482,16 @@ files are collected or added by hand afterwards.
 
 The controller mirrors each capture to `capture.json` in its capture folder, and
 `posetrak capture import` rebuilds the capture from it with the same ids on
-another computer (`docs/capture-folder-format.md`). `posetrak capture write-folder`
-writes everything about the capture to `capture.db` in the same folder: a session
+another computer (`docs/capture-folder-format.md`). `posetrak capture export`,
+or **Export capture**, writes everything about the capture to `capture.db` in the same folder: a session
 database with that one capture. Importing it compares each row with what it was when
 it last arrived, which `capture_import_rows` records as a hash per row, so that edits
 on both computers can be told apart (`posetrak/db/capture_db.py`).
 
-The daemon and the main application run `posetrak/db/folder_writer.py` in a process of its
-own to keep `capture.db` up to date. `capture_folder_writes` records per capture the hash
-of its rows at the last write and which file that was. A new table that belongs to a capture
-is part of the hash through the transfer plan. `kept_by` and `kept_on` name the session
-database in charge of the folder, so that a copy of it, which holds the same paths, does not
-write to the folder by itself.
+No program writes `capture.db` without being asked. `capture_folder_writes` records per capture which file this session
+last wrote or imported (`posetrak/db/folder_writer.py`); any other one has work from elsewhere and is not replaced.
+Its columns `kept_by`, `kept_on`, `content_sha256`, `written_at`, `duration_s` and `error` are unused; they stay so
+that sessions need no upgrade and earlier versions can open them.
 
 ### Paths follow a session directory that was moved
 `capture_videos.file_path`, `camera_timings.bundle`, the bundle named in `sync_wand_analyses.manifest_json` and

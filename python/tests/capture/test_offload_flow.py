@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import shutil
 from pathlib import Path
 
 import pytest
@@ -71,6 +72,8 @@ class Rig:
             register, "read_video_facts",
             lambda path: VideoFacts(path, 3840, 2160, 119.88, "GoPro", "HERO13 Black", SERIAL, lens, duration_s=1.0),
         )
+        which = shutil.which  # exiftool, whose readings these are, counts as installed on every computer
+        monkeypatch.setattr(shutil, "which", lambda name, *a, **k: name if name == "exiftool" else which(name, *a, **k))
 
     async def take(self) -> None:
         await self.ctl.connect()

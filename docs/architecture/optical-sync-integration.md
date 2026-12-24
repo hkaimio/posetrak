@@ -504,6 +504,9 @@ an item is and which columns make another version of it.
   of a subject that is refused, or that has another number in the session, as they would show
   someone else there. A row of `seg_quality_run_subjects` for the number or the subject makes the
   segmentation independent of the registered numbers.
+- **Paths make no difference** (of a video, or of a timing's evidence folder, also in the record of the
+  analysis), as a copied session has other ones. A new video of a source that was moved comes with the
+  path at which `moved_session.find_moved` finds it.
 - **A new timing or sequence that does not fit the videos of the session** (one was changed there) is
   refused, and the import repeated without it before anything is committed.
 - **An item that was deleted in the session** comes back, as no record of the deletion exists.

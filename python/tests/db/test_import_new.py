@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 
 import cv2
 import numpy as np
@@ -17,7 +18,9 @@ from posetrak.cli.main import main
 from posetrak.db.db import create_session, open_session
 from posetrak.db.sync_repository import SyncConfigRepository
 
+from .test_camera_timings import rig  # noqa: F401
 from .test_capture_db import Host
+from .test_moved_session import inside, make
 from .transfer_fixture import insert, make_fixture
 
 
@@ -345,3 +348,38 @@ def test_a_failure_undoes_everything(pair):
     person(source, "uke", "Uke")
     here.sql("CREATE TRIGGER stop BEFORE INSERT ON trials BEGIN SELECT RAISE(ROLLBACK,'stopped'); END")
     assert "stopped" in take(source, here, code=1)
+
+
+def test_a_copied_session_imports_into_its_original_without_differences(tmp_path, rig):  # noqa: F811
+    rig.make(3)
+    rig.run("v0 v1")
+    rig.conn.close()
+    copy, away = tmp_path / "copy", tmp_path / "away"
+    for name in ("media", "runs"):
+        shutil.copytree(tmp_path / name, copy / name)
+        shutil.move(tmp_path / name, away / name)  # so that the copy takes the paths of its own files
+    shutil.copy(tmp_path / "session.db", copy)
+    here, source = Host(tmp_path / "session.db", empty=False), Host(copy / "session.db", empty=False)
+    paths = ("SELECT bundle FROM camera_timings", "SELECT manifest_sha256 FROM sync_wand_analyses",
+             "SELECT file_path FROM capture_videos")
+    for video, path in source.sql("SELECT id, file_path FROM capture_videos"):  # only a person could confirm these
+        source.sql("UPDATE capture_videos SET file_path=? WHERE id=?", path.replace("media", "copy/media"), video)
+    before = dump(here)
+    for name in ("media", "runs"):
+        shutil.move(away / name, tmp_path / name)
+    for sql in paths:
+        assert set(source.sql(sql)).isdisjoint(here.sql(sql)), sql
+    for args in ([], ["--use-source", "all"]):
+        output = take(source, here, *args)
+        assert output.startswith("Done. 0 rows imported.") and "differences" not in output
+        assert dump(here) == before
+
+
+def test_a_new_video_of_a_moved_source_comes_with_its_present_path(tmp_path):
+    old = make(tmp_path / "day1", "videos/a.mp4")
+    new = shutil.move(old, tmp_path / "elsewhere")
+    here = Host(tmp_path / "here.db", empty=False)
+    create_session(here.path).close()
+    source = type("Closed", (), {"path": new / "session.db"})
+    assert "differences" not in take(source, here)
+    assert here.sql("SELECT file_path FROM capture_videos") == [(path,) for path in inside(new, "videos/a.mp4")]

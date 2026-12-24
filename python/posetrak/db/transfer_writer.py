@@ -583,6 +583,17 @@ def _unusable(conn, table, key):
     return None
 
 
+def _moved_videos(source):
+    """The present paths (video id -> path) of the videos of a source session that was moved and is opened read only."""
+    from .moved_session import find_moved
+
+    database = source.execute("PRAGMA database_list").fetchone()[2]
+    try:
+        return find_moved(source, database).videos if database else {}
+    except (OSError, sqlite3.Error):  # an older source, or a file that cannot be read: the stored paths are kept
+        return {}
+
+
 def import_new(conn, source, plan, write, *, use_source=(), dry_run=False):
     """Add what is new of a plan to a session in one transaction; an item that is here already stops nothing.
 
@@ -608,7 +619,7 @@ def import_new(conn, source, plan, write, *, use_source=(), dry_run=False):
         raise TransferError("An import needs a session without an open transaction", code="invalid_transaction")
     enforced = conn.execute("PRAGMA foreign_keys").fetchone()[0]
     checked = {} if plan.table_copy else {"sync_configs": plan.config_ids, "pose_observation_sequences": plan.sequence_ids}
-    unfit, retry = {}, True
+    unfit, retry, moved = {}, True, _moved_videos(source)
     conn.execute("PRAGMA foreign_keys=OFF")  # the writers check the references of the whole result
     try:
         while retry:
@@ -620,6 +631,8 @@ def import_new(conn, source, plan, write, *, use_source=(), dry_run=False):
             conn.executemany("DELETE FROM capture_subjects WHERE id=?",
                              [(key,) for table in _SUBJECTS.values() for key in ids.get(table, ())])
             result = write(new)
+            conn.executemany("UPDATE capture_videos SET file_path=? WHERE id=?",
+                             [(moved[key], key) for key in ids.get("capture_videos", set()) & moved.keys()])
             for table, row, columns in updates:
                 keys = _primary_keys()[table]
                 conn.execute(f"UPDATE {table} SET {','.join(f'{c}=?' for c in columns)} WHERE "

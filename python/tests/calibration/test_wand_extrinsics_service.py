@@ -197,3 +197,21 @@ def test_camera_seeing_only_coplanar_markers_is_initialised_from_several_stops()
     assert solved.R == pytest.approx(np.eye(3), abs=1e-5)
     assert solved.t.reshape(3) == pytest.approx(expected_t, abs=1e-4)
     assert primary["held_out"]["reprojection_px"]["cam-3"]["p95"] < 0.01
+
+
+@pytest.mark.parametrize("pixels, shape, good, words", [
+    ({"a": 1.0, "b": 5.0, "c": 2.0}, 0.010, True, "Good: largest error 5.0 px (b), wand shape 10.0 mm."),
+    ({"a": 1.0, "b": 9.0, "c": 2.0, "d": 1.0}, 0.004, False, "untick b"),
+    ({"a": 7.0, "b": 9.0, "c": 2.0}, 0.004, False, "chosen wand"),
+    ({"a": 1.0, "b": 2.0, "c": 2.0}, 0.020, False, "chosen wand"),
+    ({"a": 1.0, "b": None, "c": 2.0}, 0.004, False, "check b"),
+    ({"a": 1.0, "b": 2.0, "c": 2.0}, None, False, "Quality unknown"),
+])
+def test_quality_text_judges_the_held_out_positions(pixels, shape, good, words):
+    from posetrak.calibration.wand_extrinsics import quality_text
+
+    found, text = quality_text({"splits": [{"held_out": {
+        "reprojection_px": {k: {"p95": v} for k, v in pixels.items()},
+        "rigid_shape_rms_m": {"p95": shape}}}]})
+    assert found is good and words in text
+    assert quality_text({})[0] is False

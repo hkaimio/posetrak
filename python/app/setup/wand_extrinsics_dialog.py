@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -40,21 +41,28 @@ from posetrak.calibration.wand_extrinsics import (
     WandAnalysisCancelled,
     WandCalibrationRefusal,
     _validate_solve_range,
+    GOOD_HELD_OUT_PX,
     analyze_wand_capture,
+    quality_text,
 )
+from posetrak.analysis.wand_targets import same_wand
+from posetrak.calibration.fiducial_markers import load_marker_body_yaml
 from posetrak.calibration.wand_ground_frame import floor_check_coverage, validate_ground_reference
 from posetrak.calibration.wand_positions import analyze_wand_positions
 from posetrak.data.wand import BODY_PATH as STANDARD_WAND_BODY
 from app.setup.extrinsics_solver import write_extrinsics_to_db
-from posetrak.db.calibrations import CalibrationOrigin
-from posetrak.db.manage_marker_body import copy_marker_body_to_session, import_marker_body_str
+from posetrak.db.calibrations import CalibrationOrigin, local_time
+from posetrak.db.manage_marker_body import (
+    copy_marker_body_to_session, import_marker_body_str, read_marker_body_file)
 from posetrak.sync.qualification_text import SUPPORT_WORDS, support_word
 from app.ui.calibration_panel import use_with_question
 from posetrak.db.calibrations import replaces_another
 from posetrak.db.wand_candidates import ApplyRefused, apply_wand_candidate, store_wand_candidate
 from posetrak.db.db import resolve_path
+from posetrak.db.wand_analysis import timing_target
 
 
+_USED = "The capture uses these camera positions now."
 _SYNC_FORMAT_LABELS = {
     "legacy-anchors": "Anchor-based sync",
     "policy-time-map-v2": "Optical sync",
@@ -144,11 +152,12 @@ class WandExtrinsicsWorker(QThread):
 
     def __init__(self, session_path, registry_path, capture_id, sync_config_id,
                  body_id, tape_baselines, excluded_stops, ground_stop, parent=None, *,
-                 camera_labels=None, start_s=None, end_s=None):
+                 camera_labels=None, start_s=None, end_s=None, scan_cache=None):
         super().__init__(parent)
         self._args = (session_path, registry_path, capture_id, sync_config_id,
                       body_id, tape_baselines, excluded_stops, ground_stop)
-        self._scope = dict(camera_labels=camera_labels, start_s=start_s, end_s=end_s)
+        self._scope = dict(camera_labels=camera_labels, start_s=start_s, end_s=end_s,
+                           scan_cache=scan_cache)
         self._cancel_event = threading.Event()
 
     def cancel(self):
@@ -243,6 +252,19 @@ def _positions_text(solve) -> str:
             lines.append("  Warning: this position and the floor position disagree. Check that "
                          "the wand lay flat on a level floor in both.")
     return "\n".join(lines)
+
+
+def _positions_quality(solve) -> tuple[bool, str]:
+    """As :func:`quality_text`, for a solve from a few positions, which holds none of them out."""
+    worst = max(solve.fit_px, key=solve.fit_px.get)
+    numbers = f"largest mean error {solve.fit_px[worst]:.1f} px ({worst})"
+    if solve.fit_px[worst] > GOOD_HELD_OUT_PX:
+        return False, (f"Not good enough: {numbers}. Check that the chosen wand is the one in the videos, "
+                       f"then try another range, or untick {worst}.")
+    if any(tilt > 2 or abs(height) > 0.02 for _, tilt, height in solve.floor_check):
+        return False, (f"Not good enough: {numbers}, but the wand positions disagree about the floor. "
+                       "Give a range in which the wand lies flat on the floor.")
+    return True, f"Good: {numbers}" + ("." if solve.floor_check else "; the floor could not be checked.")
 
 
 class _PreviewWorker(QThread):
@@ -404,6 +426,7 @@ class WandExtrinsicsDialog(QDialog):
         self._ground_stop: str | None = None
         self._source_videos = {}
         self._camera_checks: list[QCheckBox] = []
+        self._scans = {}  # what was read from the videos, for solving again with other stops
         self._run_scope = None  # capture, cameras and range of the latest run
         self._close_requested = False  # close once the cancelled analysis has ended
 
@@ -421,8 +444,18 @@ class WandExtrinsicsDialog(QDialog):
         self._save_positions_button.clicked.connect(self._save_positions)
         self._save_positions_button.setEnabled(False)
         self._positions = None  # (solve, label -> camera instance, capture id, (start, end))
-        self._body_status = QLabel("Choose a marker-body revision.")
+        self._body_status = QLabel("Choose a wand.")
         self._body_status.setWordWrap(True)
+        self._body_note = QLabel()
+        self._body_note.setWordWrap(True)
+        self._body_file_button = QPushButton("Open wand file…")
+        self._body_file_button.setToolTip(
+            "Adds a wand from its marker body file (.yaml) to the wands this computer knows.")
+        self._body_file_button.clicked.connect(self._open_body_file)
+        self._body_file_button.setEnabled(registry_conn is not None)
+        body_row = QHBoxLayout()
+        body_row.addWidget(self._body, 1)
+        body_row.addWidget(self._body_file_button)
         self._tape = QLineEdit()
         self._tape.setPlaceholderText("Optional: camera-a/camera-b=2.50; camera-a/camera-c=3.10")
         self._start_edit, self._end_edit = NumericLineEdit(), NumericLineEdit()
@@ -449,7 +482,8 @@ class WandExtrinsicsDialog(QDialog):
         form.addRow("Selected timing", self._sync)
         form.addRow("Solve range (shared s)", range_row)
         form.addRow("Cameras", self._camera_row)
-        form.addRow("Wand body revision", self._body)
+        form.addRow("Wand", body_row)
+        form.addRow("", self._body_note)
         form.addRow("Floor reference", self._body_status)
         form.addRow("Tape baselines", self._tape)
 
@@ -457,8 +491,10 @@ class WandExtrinsicsDialog(QDialog):
         self._cancel_button = QPushButton("Cancel")
         self._cancel_button.clicked.connect(self._cancel_analysis)
         self._cancel_button.setEnabled(False)
-        self._status = QLabel("Select the capture’s selected timing and a wand body revision.")
+        self._status = QLabel("Select the capture’s selected timing and a wand.")
         self._status.setWordWrap(True)
+        self._quality = QLabel()
+        self._quality.setWordWrap(True)
         self._load_bodies()
         self._refresh_capture_inputs()
         self._busy = QProgressBar()
@@ -510,10 +546,10 @@ class WandExtrinsicsDialog(QDialog):
         self._summary.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         self._summary.setMinimumHeight(150)
 
-        self._store_button = QPushButton("Store detached candidate")
+        self._store_button = QPushButton("Save result")
         self._store_button.clicked.connect(self._store_candidate)
         self._store_button.setEnabled(False)
-        self._apply_button = QPushButton("Apply stored candidate…")
+        self._apply_button = QPushButton("Use for this capture…")
         self._apply_button.clicked.connect(self._apply_candidate)
         self._apply_button.setEnabled(False)
         close_button = QPushButton("Close")
@@ -542,6 +578,7 @@ class WandExtrinsicsDialog(QDialog):
         layout.addWidget(self._support)
         layout.addLayout(action_row)
         layout.addWidget(self._busy)
+        layout.addWidget(self._quality)
         layout.addWidget(self._status)
         layout.addWidget(QLabel("Floor-reference proposals, earliest first (confirmation is required)"))
         layout.addLayout(proposal_row)
@@ -566,7 +603,7 @@ class WandExtrinsicsDialog(QDialog):
                      for edit in (self._start_edit, self._end_edit))
 
     def _chosen_cameras(self):
-        return tuple(check.text() for check in self._camera_checks if check.isChecked())
+        return tuple(check.property("camera") for check in self._camera_checks if check.isChecked())
 
     def _scope(self):
         return self._capture.currentData(), self._chosen_cameras(), self._solve_range()
@@ -580,7 +617,8 @@ class WandExtrinsicsDialog(QDialog):
         self._support.show_config(self._sync.currentData(), selection)
 
     def _load_cameras(self):
-        """One box per camera; those the sync config has a clock for start ticked."""
+        """One box per camera; those the sync config has a clock for start ticked. A clock from the
+        wand's code alone is too loose for the solve, and the camera would stop it after the scan."""
         while self._camera_row.count():
             widget = self._camera_row.takeAt(0).widget()
             if widget is not None:
@@ -590,47 +628,89 @@ class WandExtrinsicsDialog(QDialog):
         self._camera_checks = []
         for label, source in sorted(self._source_videos.items()):
             check = QCheckBox(label)
+            check.setProperty("camera", label)
             # An unreadable config ticks everything, so that a run shows the service refusal.
-            check.setChecked(not isinstance(timing, dict) or source["video_id"] in timing)
+            camera = timing.get(source["video_id"]) if isinstance(timing, dict) else None
+            coarse = camera is not None and camera.level == "coarse"
+            check.setChecked(not isinstance(timing, dict) or (camera is not None and not coarse))
+            if coarse:
+                check.setEnabled(False)
+                check.setText(f"{label} (wand code only)")
+                check.setToolTip("The timing of this camera is too loose to place it from the wand.")
             check.toggled.connect(self._update_run_enabled)
             self._camera_row.addWidget(check)
             self._camera_checks.append(check)
         self._camera_row.addStretch()
 
+    def _open_body_file(self):
+        path = QFileDialog.getOpenFileName(self, "Open wand file", "", "Wand (*.yaml *.yml)")[0]
+        if not path:
+            return
+        try:
+            body = read_marker_body_file(Path(path))
+            if not load_marker_body_yaml(body.yaml_content, rig_id=None).marker_corners:
+                raise ValueError("The file describes no ArUco markers.")
+            import_marker_body_str(
+                self._registry_conn, body.yaml_content, name=body.name, source=Path(path).name)
+        except Exception as error:  # noqa: BLE001 -- whatever a file that is no wand raises
+            self._status.setText(f"{Path(path).name} was not added: {error}")
+            return
+        self._load_bodies()
+        self._body.setCurrentIndex(self._body.findData(body.id))
+        self._status.setText(f"{body.name} was added to the wands of this computer.")
+
+    def _timed_with(self, text, target) -> bool:
+        try:
+            return same_wand(load_marker_body_yaml(text, rig_id=None).marker_corners, target)
+        except Exception:  # noqa: BLE001 -- a revision that cannot be read is listed, never chosen
+            return False
+
     def _load_bodies(self):
+        """List the wands of the session, the registry and the application, newest first. The one the
+        capture was timed with is chosen, else the first that has a floor height."""
+        self._body.clear()
         old_factory = self._conn.row_factory
         self._conn.row_factory = sqlite3.Row
         try:
             rows = self._conn.execute(
-                "SELECT id,name,yaml_content FROM marker_body_definitions ORDER BY name,id"
+                "SELECT id,name,yaml_content,created_at FROM marker_body_definitions ORDER BY created_at DESC,id"
             ).fetchall()
         finally:
             self._conn.row_factory = old_factory
         have = {row["id"] for row in rows}
-        offered = [(row["id"], row["name"], row["yaml_content"], "") for row in rows]
+        offered = [tuple(row) for row in rows]
         if self._registry_conn is not None:
             offered += [
-                (key, name, text, ", from the registry") for key, name, text in
-                self._registry_conn.execute(
-                    "SELECT id,name,yaml_content FROM marker_body_definitions ORDER BY name,id")
-                if key not in have]
+                tuple(row) for row in self._registry_conn.execute(
+                    "SELECT id,name,yaml_content,created_at FROM marker_body_definitions "
+                    "ORDER BY created_at DESC,id") if row[0] not in have]
         standard = STANDARD_WAND_BODY.read_text(encoding="utf-8")
         key = hashlib.sha256(standard.encode("utf-8")).hexdigest()
         if key not in {row[0] for row in offered}:
-            offered.append((key, "Standard T-wand", standard, ", built in"))
-        preferred = None
-        for key, name, text, origin in offered:
+            offered.append((key, "Standard T-wand", standard, None))
+        capture_id = self._capture.currentData()
+        target = timing_target(self._conn, capture_id) if capture_id else None
+        best = None  # (timed with it, has a floor height), index
+        for body_id, name, text, created in offered:
             try:
                 validate_ground_reference((yaml.safe_load(text) or {}).get("ground_reference"))
-                floor_label = "measured floor offset"
-                if preferred is None:
-                    preferred = self._body.count()
+                floor = True
             except Exception:  # display revisions with missing or incomplete metadata too
-                floor_label = "no validated floor offset"
-            self._body.addItem(f"{name or key[:12]} — {floor_label}{origin}", key)
+                floor = False
+            rank = (target is not None and self._timed_with(text, target), floor)
+            if best is None or rank > best[0]:
+                best = rank, self._body.count()
+            added = "built in" if body_id == key else local_time(created)[:10]
+            self._body.addItem(f"{name or body_id[:12]} · {added} · "
+                               f"{'floor height known' if floor else 'no floor height'}"
+                               f"{' · used for the timing' if rank[0] else ''}", body_id)
             self._body.setItemData(self._body.count() - 1, text, Qt.ItemDataRole.UserRole + 1)
-        if preferred is not None:
-            self._body.setCurrentIndex(preferred)
+        self._body.setCurrentIndex(best[1])
+        unknown = target is not None and not target.get("static") and not best[0][0]
+        self._body_note.setText(
+            f"The timing was made with the wand {target.get('id')}, which is not in this list. "
+            "Add it with “Open wand file…”." if unknown else "")
+        self._body_note.setVisible(unknown)
         self._refresh_body_status()
 
     def _refresh_capture_inputs(self, *_):
@@ -678,7 +758,7 @@ class WandExtrinsicsDialog(QDialog):
     def _refresh_body_status(self, *_):
         payload_text = self._body.currentData(Qt.ItemDataRole.UserRole + 1)
         if not payload_text:
-            self._body_status.setText("Choose a marker-body revision.")
+            self._body_status.setText("Choose a wand.")
             return
         try:
             import yaml
@@ -743,6 +823,7 @@ class WandExtrinsicsDialog(QDialog):
         self._keep_body_in_session()
         self._positions = None
         self._save_positions_button.setEnabled(False)
+        self._quality.clear()
         self._summary.clear()
         self._worker = _PositionsWorker(
             _db_path(self._conn), _db_path(self._registry_conn), self,
@@ -768,6 +849,7 @@ class WandExtrinsicsDialog(QDialog):
             return
         self._positions = (solve, instances, capture_id, span)
         self._summary.setPlainText(_positions_text(solve))
+        self._show_quality(*_positions_quality(solve))
         self._status.setText(
             "Camera positions solved; review the summary. Intrinsics are provisional. "
             "Nothing written.")
@@ -826,6 +908,7 @@ class WandExtrinsicsDialog(QDialog):
         self._analysis = None
         self._candidate_id = None
         self._ground_stop = ground_stop
+        self._quality.clear()
         self._store_button.setEnabled(False)
         self._apply_button.setEnabled(False)
         self._run_button.setEnabled(False)
@@ -837,7 +920,7 @@ class WandExtrinsicsDialog(QDialog):
         self._worker = WandExtrinsicsWorker(
             _db_path(self._conn), _db_path(self._registry_conn), capture_id, sync_id,
             body_id, tape, dict(self._excluded_stops), ground_stop, self,
-            camera_labels=cameras, start_s=start_s, end_s=end_s,
+            camera_labels=cameras, start_s=start_s, end_s=end_s, scan_cache=self._scans,
         )
         self._worker.progress.connect(self._status.setText)
         self._worker.completed.connect(self._on_analysis)
@@ -885,7 +968,7 @@ class WandExtrinsicsDialog(QDialog):
         self._candidate_id = None
         self._render_analysis(analysis)
         self._store_button.setEnabled(True)
-        self._apply_button.setEnabled(False)
+        self._apply_button.setEnabled(True)
 
     def _proposal_changed(self, *_):
         index = self._proposals.currentIndex()
@@ -967,6 +1050,11 @@ class WandExtrinsicsDialog(QDialog):
             self._confirm_ground_button.setEnabled(False)
             self._clear_previews()
         self._fill_stop_table(analysis)
+        good, text = quality_text(analysis.selected.diagnostics)
+        if diagnostics.get("coordinate_frame") != "wand-ground":
+            text += (" The floor is not set yet: confirm below when the wand lay flat on it."
+                     if proposal.get("proposals") and self._floor_offset_recorded() else " The floor is not set.")
+        self._show_quality(good, text)
         self._summary.setPlainText(self._format_summary(analysis))
         frame = diagnostics.get("coordinate_frame", "camera-origin")
         coordinate_label = "Ground-aligned coordinates" if frame == "wand-ground" else "Camera-origin coordinates"
@@ -991,6 +1079,10 @@ class WandExtrinsicsDialog(QDialog):
             "The timing guard is a 15 ms engineering assumption; its physical accuracy "
             "has not been independently measured."
         )
+
+    def _show_quality(self, good, text):
+        self._quality.setText(text)
+        self._quality.setStyleSheet(f"font-weight: bold; color: {'#17692f' if good else '#8a5300'}")
 
     def _fill_stop_table(self, analysis):
         diag = analysis.selected.diagnostics
@@ -1116,14 +1208,16 @@ class WandExtrinsicsDialog(QDialog):
                 start_s=self._analysis.start_s, end_s=self._analysis.end_s,
             )
         except (ValueError, sqlite3.Error) as exc:
-            self._status.setText(f"Candidate storage failed atomically: {exc}")
+            self._status.setText(f"The result was not saved: {exc}")
             return
-        self._status.setText(f"Stored detached candidate {self._candidate_id}; not applied.")
+        self._status.setText("Saved in the session. The capture does not use it yet.")
         self._store_button.setEnabled(False)
         self._apply_button.setEnabled(True)
         self._summary.setPlainText(self._format_summary(self._analysis))
 
     def _apply_candidate(self):
+        if self._candidate_id is None:
+            self._store_candidate()
         if self._candidate_id is None or self._analysis is None:
             return
         guard = self._analysis.diagnostics.get("guard_source", "unknown")
@@ -1131,8 +1225,7 @@ class WandExtrinsicsDialog(QDialog):
         if replaces_another(self._conn, capture_id, self._candidate_id):
             if use_with_question(self, self._conn, capture_id, self._candidate_id,
                                  note=TIMING_NOTE if "provisional" in guard.lower() else ""):
-                self._status.setText(
-                    f"Applied candidate {self._candidate_id} to capture {capture_id}.")
+                self._status.setText(_USED)
                 self._apply_button.setEnabled(False)
             return
         dialog = WandApplyConfirmationDialog(
@@ -1148,7 +1241,7 @@ class WandExtrinsicsDialog(QDialog):
         except (ValueError, sqlite3.Error) as exc:
             self._status.setText(apply_refusal_text(exc))
             return
-        self._status.setText(f"Applied candidate {self._candidate_id} to capture {capture_id}.")
+        self._status.setText(_USED)
         self._apply_button.setEnabled(False)
 
     def done(self, result):

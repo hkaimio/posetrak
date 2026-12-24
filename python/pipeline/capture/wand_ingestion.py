@@ -25,6 +25,7 @@ import sqlite3
 import time
 import threading
 
+from pipeline.capture.timing_targets import TimingTargets
 from posetrak.analysis import wand_demonstrator as demo
 from posetrak.analysis.wand_targets import keep_daemon_target
 from posetrak.db.camera_timings import camera_input, register
@@ -173,7 +174,7 @@ def _expected_cameras(conn, capture_id, requested, missing, labels, static):
         if not found:
             code, reason = "no_video", missing.get(cam) or "its video is not on this computer"
         elif len(found) > 1:
-            reason = f"it has {len(found)} video files; a take in several files is not supported"
+            reason = f"it has {len(found)} video files; a recording in several files is not supported"
         else:
             code, reason = _video_problem(*found[0], requested.get(cam), static,
                                           number[0] if number else "CAPTURE") or (None, None)
@@ -221,8 +222,9 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25, *, mi
     """
     if target_path is None or not Path(target_path).is_file():
         raise NotAnalyzed(
-            "no beacon or wand target. Set wand_request in the [daemon] section of the capture daemon's "
-            "configuration to its measured target request, and restart the daemon", code="no_target")
+            "no beacon or wand target. Choose one in the Settings of the capture page, or set wand_request in the "
+            "[daemon] section of the capture daemon's configuration to its measured target request and restart the "
+            "daemon", code="no_target")
     template = demo.read_json(target_path)
     target = template.get("target", {})
     if (
@@ -501,7 +503,8 @@ class WandIngestion:
         Args:
             database: The session database the results are published to.
             bus: Event bus the operational state is published on.
-            target: The measured target request; None leaves captures not analysed.
+            target: The measured target request of the configuration; without one, and without one chosen by a
+                person (:class:`TimingTargets`), captures are not analysed.
             root: Folder of the operational sidecars; None for ``<session>.wand-ingestion``.
             workers: Camera workers of one analysis.
             resource_cap: CPU budget of one analysis; None for the machine's.
@@ -513,8 +516,8 @@ class WandIngestion:
         """
         self.database = Path(database).resolve()
         self.bus = bus
-        self.target = Path(target) if target else None
         self.root = Path(root) if root else default_root(database)
+        self.targets = TimingTargets(self.database, target, self.root / "targets")
         self.workers = workers
         self.resource_cap = resource_cap
         self._runner = runner or self._process
@@ -531,7 +534,8 @@ class WandIngestion:
 
     def view(self):
         return dict(
-            target_configured=self.target is not None,
+            target_configured=self.targets.current is not None,
+            target=self.targets.view(),
             captures={
                 k: dict(r, view=self._timing_view(r)) for k, r in self.records.items()
             },
@@ -644,9 +648,28 @@ class WandIngestion:
     def _share_target(self):
         """Keep the daemon's target beside the session, where an analysis made by hand finds it."""
         try:
-            keep_daemon_target(self.database, self.target)
+            keep_daemon_target(self.database, self.targets.current)
         except (OSError, ValueError) as error:  # the captures' own state tells of a bad target
             _log.warning("The timing target is not kept beside the session: %s", error)
+
+    def bind_target(self, capture):
+        """Have a capture that has started keep the present target; a failure is no reason not to record."""
+        try:
+            self.targets.bind(capture)
+        except OSError:
+            _log.exception("The timing target of capture %s could not be noted", capture)
+
+    def choose_target(self, target_id):
+        """Use another target for the captures that start from now on; earlier ones keep theirs.
+
+        Raises:
+            KeyError: If there is no such target.
+            OSError: If the choice cannot be written down.
+        """
+        self.targets.bind(*self.records)  # also those recorded before captures were bound at START
+        self.targets.choose(target_id)
+        self._share_target()
+        self.bus.publish("timing_target", target=self.targets.view())
 
     def enqueue(self, capture, requested, *, missing=None, labels=None, copying=None):
         """Analyse the cameras of a capture whose videos have arrived.
@@ -847,7 +870,7 @@ class WandIngestion:
             self.database,
             capture,
             self.records[capture]["requested"],
-            self.target,
+            self.targets.of(capture),
             self.settling_s,
             only={v["camera_id"] for v in prepared["sources"].values()},
         )
@@ -877,7 +900,7 @@ class WandIngestion:
                             verify_sources=False,
                         )
                         != prepared["bindings"]
-                        or _hash(self.target) != prepared["target_sha256"]
+                        or _hash(self.targets.of(capture)) != prepared["target_sha256"]
                     ):
                         raise demo.StaleInputs(
                             "Finalized registration/target changed before publication"
@@ -1001,7 +1024,7 @@ class WandIngestion:
                 self.database,
                 capture,
                 record["requested"],
-                self.target,
+                self.targets.of(capture),
                 self.settling_s,
                 missing=record.get("missing"),
                 labels=record.get("labels"),

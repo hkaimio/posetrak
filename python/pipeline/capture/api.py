@@ -17,7 +17,10 @@
                                          ``topic_id`` for a topic button of the capture's plan)
 ``PATCH /api/bookmarks/{id}``            change a bookmark's note, or undo it
 ``GET /api/captures``                    the captures of the daemon's session, newest first
-``GET /api/captures/{id}/videos``        whether the video of each camera of a capture is there, else why not
+``GET /api/captures/{id}``               the videos of a capture's cameras, its folder and what it was timed with
+``POST /api/captures/{id}/skip-camera``  no video of a camera (``camera_id``) will come; ``skipped`` false: undo
+``GET /api/timing-targets``              the beacons and wands that captures can be timed with
+``PUT /api/timing-target``               choose the one (``id``) for the captures that start from now on
 ``POST /api/capture/info``               name and comments of the current (or ``capture_id``) capture
 ``GET /api/bookmarks``                   the bookmarks of the current (or ``capture_id``) capture
 ``GET /api/plans``                       the plans that can be chosen for a capture
@@ -133,6 +136,18 @@ class BookmarkRequest(BaseModel):
 class NextPlanRequest(BaseModel):
     #: capture_plans.id; None: the next capture has no plan
     plan_id: str | None = None
+
+
+class SkipCameraRequest(BaseModel):
+    #: camera_instances.id
+    camera_id: str
+    #: False: a video may come after all
+    skipped: bool = True
+
+
+class TimingTargetRequest(BaseModel):
+    #: id of one of GET /api/timing-targets; never a path
+    id: str
 
 
 class BookmarkChange(BaseModel):
@@ -252,9 +267,6 @@ def create_app(
     async def captures(request: Request) -> list[dict[str, Any]]:
         return controller_of(request).captures()
 
-    @api.get("/captures/{capture_id}/videos")
-    async def capture_videos(capture_id: str, request: Request) -> list[dict[str, Any]]:
-        return await controller_of(request).capture_videos(capture_id)
 
     @api.get("/plans")
     async def plans(request: Request) -> list[dict[str, Any]]:
@@ -275,6 +287,27 @@ def create_app(
                 raise HTTPException(404, f"unknown {exc}") from exc
 
         return run
+
+    @api.get("/captures/{capture_id}")
+    @_guard
+    async def capture_details(capture_id: str, request: Request) -> dict[str, Any]:
+        return await controller_of(request).capture_details(capture_id)
+
+    @api.get("/timing-targets")
+    async def timing_targets(request: Request) -> list[dict[str, Any]]:
+        return controller_of(request).timing_targets()
+
+    @commands.put("/timing-target")
+    @_guard
+    async def choose_timing_target(body: TimingTargetRequest, request: Request) -> dict[str, Any]:
+        controller_of(request).choose_timing_target(body.id)
+        return {"id": body.id}
+
+    @commands.post("/captures/{capture_id}/skip-camera")
+    @_guard
+    async def skip_camera(capture_id: str, body: SkipCameraRequest, request: Request) -> dict[str, Any]:
+        await controller_of(request).skip_camera(capture_id, body.camera_id, body.skipped)
+        return {"ok": True}
 
     @commands.post("/capture/arm")
     @_guard

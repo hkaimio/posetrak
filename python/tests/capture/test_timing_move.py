@@ -112,7 +112,7 @@ def _laptop(tmp_path: Path, monkeypatch, *, contradictory: bool = False, decoder
         conn.execute("UPDATE capture_videos SET intrinsics_calibration_id = 'lens-a'")
         conn.commit()
         wand = rig.ctl._wand
-        wand.target, wand._runner, wand.settling_s = target, _runner(fixture, decoder), 0
+        wand.targets.configured, wand._runner, wand.settling_s = target, _runner(fixture, decoder), 0
         rig.ctl.retry_wand(rig.ctl.capture_id)
         await wand.wait()
         return wand.records[rig.ctl.capture_id]

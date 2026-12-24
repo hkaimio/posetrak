@@ -192,6 +192,7 @@ class CaptureOffloader:
     def view(self) -> dict[str, Any]:
         return {
             "available": self.available,
+            "destination": str(self.destination) if self.destination else None,
             "auto": self.auto,
             "delete_after": self.delete_after,
             "busy": self.busy,
@@ -235,6 +236,11 @@ class CaptureOffloader:
                             "cameras": [c.view() for c in cameras]} if cameras else None
         except (OSError, sqlite3.Error):
             logger.exception("could not look for incomplete captures")
+
+    def look_again(self) -> None:
+        """Look for missing files again after a change made elsewhere, and tell the clients."""
+        self.refresh_incomplete()
+        self._publish()
 
     def set_auto(self, enabled: bool) -> None:
         if enabled and not self.available:

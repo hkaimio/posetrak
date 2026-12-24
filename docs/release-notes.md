@@ -36,6 +36,20 @@ or registry.
   `--sync-registry`) in the same way. A dry run upgrades nothing, and does not compare the
   rows against an older destination.
 
+## Importing a session
+
+- **`posetrak import` adds only what is new.** An item that is in the session already no longer stops
+  the import, also for captures timed by a wand or a beacon. New trials, persons, runs and timings
+  under it are added, and importing the same file twice adds nothing.
+- **An item that differs is listed by name** and stays as it is in your session. `--use-source ID`
+  takes the version of the source, `--use-source all` every one.
+- A detection run, tracking run or timing that differs is never replaced or mixed. It is left out and
+  named, with what depends on it, and the rest is imported. So is a new person whose mask number
+  another person of the session has, and the segmentations that show that person.
+- An item that you deleted comes back if the source has it.
+- A dry run now does the import and undoes it, so it needs write access to the session.
+- `posetrak capture import` takes a capture folder with a video that its `capture.json` does not list.
+
 ## Tracking
 
 ### Marked props

@@ -680,8 +680,11 @@ def cmd_export(
               help="Also mirror camera/skeleton/config data in a separate registry transaction.")
 @click.option("--skip-tables", default="", metavar="TABLE,...",
               help="Comma-separated table names to skip.")
+@click.option("--use-source", multiple=True, metavar="ID",
+              help="Take the source's version of a listed difference, by the ID in the list; 'all' for every "
+                   "one. Repeatable.")
 @click.option("--dry-run", is_flag=True, default=False,
-              help="Count rows that would be imported without writing anything.")
+              help="Show what would be imported without writing anything.")
 @click.pass_context
 def cmd_import(
     ctx: click.Context,
@@ -691,13 +694,25 @@ def cmd_import(
     detection_ids: tuple[str, ...],
     sync_registry: bool,
     skip_tables: str,
+    use_source: tuple[str, ...],
     dry_run: bool,
 ) -> None:
-    """Import data from SOURCE.db into the current session.
+    """Import what is new in SOURCE.db into the current session.
 
     SOURCE.db is typically a file produced by 'export'. All data in SOURCE.db
     is imported (full scope) unless anchor flags narrow the selection.
     Anchor IDs accept a unique prefix (first 8 characters suffice).
+
+    An item that is here already (the same id) is not added again, and new
+    items under it are. If it differs, the version here stays and it is listed
+    with an ID; --use-source ID takes the source's version instead. Which side
+    was changed is not known. A detection run, tracking run or timing never
+    changes: another version of one is not taken, nor is anything that depends
+    on it, and the rest is imported. The same goes for a new item with a name
+    or number that another one here has, such as a person that was added on both
+    sides, and for masks that show it. An item that was deleted here comes back.
+
+    A dry run makes the import and undoes it, so it needs write access.
 
     A session (and, with --sync-registry, a registry) made by an older version
     is upgraded first, after a copy of it is saved beside it. A dry run
@@ -726,7 +741,7 @@ def cmd_import(
     try:
         anchor = _resolve_anchors(src, trial_ids, capture_ids, detection_ids, ())
         dst_session = _open_import_destination(
-            session_path, open_session, SESSION_SCHEMA_VERSION, dry_run=dry_run)
+            session_path, open_session, SESSION_SCHEMA_VERSION, dry_run=dry_run, writable=True)
         if sync_registry:
             dst_registry = _open_import_destination(
                 registry_path, open_registry, REGISTRY_SCHEMA_VERSION, dry_run=dry_run)
@@ -738,7 +753,7 @@ def cmd_import(
             click.echo("Mode:    dry-run (no files written)", err=True)
         if skip_set:
             click.echo(f"Skipped: {', '.join(sorted(skip_set))}", err=True)
-        result = import_trials(src, dst_session, dst_registry, anchor, skip_tables=skip_set,
+        result = import_trials(src, dst_session, dst_registry, anchor, skip_tables=skip_set, use_source=use_source,
                                dry_run=dry_run, on_progress=lambda msg: click.echo(msg, err=True))
     except (ValueError, OSError, sqlite3.DatabaseError) as exc:
         fail(str(exc))
@@ -758,6 +773,10 @@ def cmd_import(
     else:
         click.echo(f"Done. {result.total_rows} rows {'would be ' if dry_run else ''}imported.", err=True)
     _echo_notes(result)
+    if result.differences:
+        click.echo(f"{len(result.differences)} differences:")
+    for d in result.differences:
+        click.echo(f"  {d.text}" + (f" [--use-source {d.key}]" if d.can_use_folder else ""))
 
     sys.exit(0 if result.success else 1)
 
@@ -769,15 +788,16 @@ def _echo_notes(result) -> None:
             click.echo(f"  {note}", err=True)
 
 
-def _open_import_destination(path, upgrading_open, current_version, *, dry_run):
+def _open_import_destination(path, upgrading_open, current_version, *, dry_run, writable=False):
     """Open an existing database to import into, upgrading an older one first.
 
-    A database that needs no upgrade keeps its journal mode. A dry run writes
+    A database that needs no upgrade keeps its journal mode. A dry run upgrades
     nothing, so for an older database it returns None: the rows are then only
-    counted.
+    counted. *writable* opens it for writing in a dry run as well, which makes
+    the import and undoes it.
     """
     import sqlite3
-    uri = Path(path).resolve().as_uri() + ("?mode=ro" if dry_run else "?mode=rw")
+    uri = Path(path).resolve().as_uri() + ("?mode=ro" if dry_run and not writable else "?mode=rw")
 
     def connect():
         connection = sqlite3.connect(uri, uri=True)

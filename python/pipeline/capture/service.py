@@ -466,6 +466,10 @@ class CaptureController:
             if not participants:
                 raise CaptureStateError("no armed camera to start")
             self._set_phase(CapturePhase.STARTING)
+            # A camera answers no START while it sends a file, and a copy still running at STOP would keep the
+            # new videos from being copied. What is copied stays; the rest is listed as missing.
+            self._offloader.cancel()
+            await self._offloader.wait()
             own = self._session.execute(
                 "SELECT MAX(capture_number) FROM captures WHERE session_id = ?", (self._session_id,)).fetchone()[0]
             self.capture_id = create_capture(

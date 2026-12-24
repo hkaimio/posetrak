@@ -68,8 +68,10 @@ class CameraTiming:
     times_s: np.ndarray  # per ordinal; NaN where the map gives no time
     kinds: np.ndarray  # per ordinal: index into SUPPORT_ORDER, -1 where no time
 
-    def counts(self, range_s=None):
+    def counts(self, range_s=None, kinds_shown=len(SUPPORT_ORDER)):
         """Return (frames per SUPPORT_ORDER entry, frames without a time).
+
+        *kinds_shown* is larger for a window that has kinds of its own after those of SUPPORT_ORDER.
 
         With a half-open shared-time range only frames timed inside it are
         counted, and the second value is None: a frame without a time cannot be
@@ -79,7 +81,7 @@ class CameraTiming:
         if range_s is not None:
             kinds = kinds[(self.times_s >= range_s[0]) & (self.times_s < range_s[1])]
             untimed = None
-        return tuple(int((kinds == i).sum()) for i in range(len(SUPPORT_ORDER))), untimed
+        return tuple(int((kinds == i).sum()) for i in range(kinds_shown)), untimed
 
     @property
     def level(self):

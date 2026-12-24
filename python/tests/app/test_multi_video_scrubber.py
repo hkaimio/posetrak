@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
+from PySide6.QtWidgets import QAbstractSlider
 
 from app.setup.db_context import SyncPoint, SyncTable
 from app.setup.frame_cache import FrameCache
@@ -208,3 +209,12 @@ def test_set_overlays_delegates_to_cell(scrubber) -> None:
     ov = ROIDrawOverlay()
     scrubber.set_overlays(0, [ov])
     assert scrubber._cells[0]._overlays == [ov]
+
+
+def test_a_click_beside_the_handle_of_the_time_bar_moves_the_pictures_too(scrubber) -> None:
+    scrubber.reload_sync(_two_anchor_sync())
+    bar = scrubber._global_slider
+    bar.setPageStep(2000)
+    bar.triggerAction(QAbstractSlider.SliderAction.SliderPageStepAdd)  # what a click beside the handle does
+    assert scrubber.current_timestamp == pytest.approx(2.0)
+    assert scrubber.current_frames == [60, 60]

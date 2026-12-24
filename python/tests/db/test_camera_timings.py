@@ -560,6 +560,34 @@ def test_the_command_line_uses_the_daemons_target(rig, tmp_path, monkeypatch):
     assert "Target: the capture daemon's target theirs" in out and seen[0].name == wand_targets.DAEMON_TARGET
 
 
+def test_the_command_line_keeps_to_the_survey_of_the_captures_timing(rig, monkeypatch):
+    from posetrak.analysis import wand_targets
+    from posetrak.data.wand import TARGET_PATH
+
+    rig.make(2)
+    monkeypatch.setattr(service, "is_static", lambda target: False)
+    command = ["--session", str(rig.db), "sync", "analyze", "--capture", "capture"]
+    real = service.analyze
+
+    def unread(*args, **kwargs):
+        result = real(*args, **kwargs)
+        return dict(result, cameras={c: dict(v, level="none") for c, v in result["cameras"].items()})
+
+    timed = rig.run("v0 v1")
+    out = CliRunner().invoke(main, command).output
+    assert "which the capture was timed with" in out and "Ready" in out
+
+    # Without a beacon to look for, a capture that cannot be read is no reason to look at the beacon.
+    monkeypatch.setattr(service, "analyze", unread)
+    choice = wand_targets.TargetChoice(TARGET_PATH, "bundled T-wand target")
+    monkeypatch.setattr(wand_targets, "choose_for_capture", lambda *args: choice)
+    monkeypatch.setattr(service, "default_inputs", lambda *a, **kw: (
+        json.loads((Path(wand_qualification(rig.conn, timed["sync_config_id"]).bundle) / "request.json").read_text()),
+        json.loads((Path(wand_qualification(rig.conn, timed["sync_config_id"]).bundle) / "sources.json").read_text())))
+    out = CliRunner().invoke(main, command).output
+    assert "What to do: Nothing says which beacon" in out and "check that the beacon is on" not in out
+
+
 def test_stored_timings_survive_the_table_that_takes_quick_ones(rig):
     rig.make(2).run("v0 v1")
     before = rig.conn.execute("SELECT * FROM camera_timings ORDER BY id").fetchall()

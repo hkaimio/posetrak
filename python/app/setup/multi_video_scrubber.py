@@ -255,7 +255,7 @@ class MultiVideoScrubber(QWidget):
         self._global_slider.setMinimum(0)
         self._global_slider.setMaximum(0)
         self._global_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._global_slider.sliderMoved.connect(self._on_global_slider_moved)
+        self._global_slider.valueChanged.connect(self._on_global_slider_moved)
         global_row_layout.addWidget(self._global_slider, stretch=1)
         self._global_time_label = QLabel("0.000 s")
         self._global_time_label.setStyleSheet("font-family: monospace; font-size: 10px;")

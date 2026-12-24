@@ -12,6 +12,9 @@ its tags seen and then the newest; otherwise the bundled T-wand target. A beacon
 over the T-wand even when the wand's tags are seen too, because a beacon is surveyed
 while the wand rests in view.
 
+A capture that is timed already, such as an imported one, keeps the survey it was timed with, unless a newer
+stored one is seen.
+
 The capture daemon keeps a copy of its own target (``wand_request``) in the same folder. It is the one used
 when no stored target's tags are seen, so that an analysis made by hand uses the beacon the daemon uses.
 """
@@ -182,13 +185,15 @@ class TargetChoice:
     reason: str
 
 
-def choose_target(session_path, seen_ids):
-    """The stored target with at least two of its tags seen (all if fewer), else the capture daemon's target, else
-    the bundled T-wand target.
+def choose_target(session_path, seen_ids, own=None):
+    """The stored target with at least two of its tags seen (all if fewer), else the one the capture was timed with,
+    else the capture daemon's target, else the bundled T-wand target.
 
     Args:
         session_path: The session database.
         seen_ids: Tag ids seen in the capture (``capture_tag_ids``).
+        own: The request of the capture's timing (:func:`posetrak.db.wand_analysis.timing_request`), or None. Only
+            a stored target that is not known to be an older survey goes before its target.
 
     Returns:
         A ``TargetChoice``.
@@ -203,6 +208,12 @@ def choose_target(session_path, seen_ids):
         hits = len(ids & set(seen_ids))
         if hits >= min(2, len(ids)) and hits and (best is None or hits > best[0]):
             best = (hits, path, target, ids)
+    if own is not None:
+        target = json.loads(Path(own).read_text(encoding="utf-8"))["target"]
+        surveyed = describe_target(session_path, target)["surveyed"] or ""
+        if best is None or best[1].name == DAEMON_TARGET or (
+                describe_target(session_path, best[2])["surveyed"] or surveyed) < surveyed:
+            return TargetChoice(Path(own), f"target {target.get('id')}, which the capture was timed with")
     if best is not None:
         hits, path, target, ids = best
         kind = "the capture daemon's" if path.name == DAEMON_TARGET else "stored"
@@ -217,12 +228,13 @@ def choose_target(session_path, seen_ids):
                                            f"markers seen (markers seen: {shown})")
 
 
-def choose_for_capture(session_path, videos):
+def choose_for_capture(session_path, videos, own=None):
     """The target for a capture's videos, searching them for tags only when it matters.
 
     Args:
         session_path: The session database.
         videos: The capture's ``WandVideo`` objects.
+        own: As in :func:`choose_target`.
 
     Returns:
         A ``TargetChoice``.
@@ -230,8 +242,10 @@ def choose_for_capture(session_path, videos):
     from posetrak.data.wand import TARGET_PATH
 
     stored = stored_targets(session_path)
+    if not stored and own is not None:
+        return choose_target(session_path, (), own)
     if not stored:
         return TargetChoice(Path(TARGET_PATH), "bundled T-wand target: the session has no "
                                                "surveyed beacon target")
     seen = capture_tag_ids([v.path for v in videos], {t.get("dictionary") for _, t in stored})
-    return choose_target(session_path, seen)
+    return choose_target(session_path, seen, own)

@@ -941,6 +941,23 @@ def timing_target(session, capture_id, config_id=None):
         return None
 
 
+def timing_request(session, capture_id):
+    """The analysis request, with the beacon's survey, of the timing a capture has.
+
+    Args:
+        session: The session database.
+        capture_id: ``captures.id``.
+
+    Returns:
+        The path of the ``request.json`` of its selected timing, else of its newest usable one; None when it has
+        none or the file is not on this computer.
+    """
+    usable = [t for t in stored_timings(session, capture_id) if t.bundle and (
+        t.selected or t.status in ("ready", "partial"))]
+    paths = [Path(t.bundle) / "request.json" for t in sorted(usable, key=lambda t: t.selected)]
+    return paths[-1] if paths and paths[-1].is_file() else None
+
+
 def delete_wand_analysis(session, config_id, *, clear_selection=False):
     """Remove an unused configuration; retain externally owned artifacts/shared indexes."""
     load_wand_analysis(session, config_id)

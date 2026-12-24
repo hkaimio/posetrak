@@ -16,6 +16,9 @@ from posetrak.analysis.wand_first_pass import first_pass_dir
 from posetrak.cli._camera import resolve_camera_instance
 from posetrak.cli.session import sync_group
 
+NO_BEACON = ("Nothing says which beacon this capture was recorded with, so the T-wand was looked for. If it was a "
+             "beacon, name its survey with --target FILE.")
+
 
 def guarded(function):
     @wraps(function)
@@ -69,7 +72,8 @@ def session_database(function):
 @click.option("--sources", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--target", type=click.Path(exists=True, dir_okay=False, path_type=Path),
               help="Without --request: the wand target file (default: a stored beacon target whose markers are "
-                   "seen in the capture, else the capture daemon's target, else the bundled T-wand target).")
+                   "seen in the capture, else the one the capture was timed with, else the capture daemon's, "
+                   "else the bundled T-wand target).")
 @click.option("--check-windows", type=click.IntRange(1), default=None,
               help="Without --request: held-out check windows per camera (default: automatic).")
 @click.option("--whole", is_flag=True,
@@ -115,8 +119,9 @@ def analyze(
     analyzed as the "Create wand sync" dialog does by default: every video with
     a camera mode, lens and file, automatic check windows, and without --target
     the target chosen from the markers seen in the capture: a beacon target stored
-    with the session (beacon calibrate) whose markers are seen, else the target of the
-    capture daemon that records this session, else the bundled T-wand target.
+    with the session (beacon calibrate) whose markers are seen, else the target the capture
+    was timed with before, else that of the capture daemon that records this session, else the
+    bundled T-wand target.
     A video without a recorded file hash is hashed first.
     Use --bundle to reuse retained numeric artifacts instead of decoding videos.
     A capture without a selected timing gets this one if it is Ready, by the capture daemon's
@@ -131,6 +136,7 @@ def analyze(
     sources = service.read_json(sources) if sources else None
     output = output or service.default_output(database)
     reread = kept = frozenset()
+    guessed = False  # whether the T-wand is looked for only because no beacon is known
     with service.connect(database) as conn:
         from posetrak.db.db import resolve_id_prefix
         from posetrak.db.wand_analysis import (
@@ -141,10 +147,13 @@ def analyze(
         if bundle is None and request is None and sources is None:
             if target is None:
                 from posetrak.analysis.wand_targets import choose_for_capture
-                from posetrak.db.wand_analysis import list_wand_videos
+                from posetrak.data.wand import TARGET_PATH
+                from posetrak.db.wand_analysis import list_wand_videos, timing_request
 
-                choice = choose_for_capture(database, list_wand_videos(conn, capture_id))
+                choice = choose_for_capture(database, list_wand_videos(conn, capture_id),
+                                            timing_request(conn, capture_id))
                 target = choice.path
+                guessed = Path(target) == Path(TARGET_PATH)
                 click.echo(f"Target: {choice.reason} ({target})", err=True)
             else:
                 click.echo(f"Target: given with --target ({target})", err=True)
@@ -188,7 +197,8 @@ def analyze(
             result["selection_error"] = str(error)
         result["selected_sync_config_id"] = selected_wand_config_id(conn, capture_id)
         result["selected_by_itself"] = result["selected_sync_config_id"] == key != before
-        result["advice"] = service.summary_advice(conn, result)
+        unread = all(v.get("level") == "none" for v in result["cameras"].values())
+        result["advice"] = NO_BEACON if guessed and unread else service.summary_advice(conn, result)
     click.echo(
         json.dumps(result)
         if ctx.obj.get("json_mode")
@@ -352,6 +362,7 @@ def summary(ctx, database, config_id, capture_id, state_root):
             from posetrak.analysis.fine_timing import fine_stretches
             from posetrak.db.db import resolve_id_prefix
             from posetrak.db.wand_analysis import stored_timings
+            from posetrak.sync.qualification_text import advice
 
             capture_id = resolve_id_prefix(conn, "captures", capture_id)
             stored = stored_timings(conn, capture_id)
@@ -381,6 +392,9 @@ def summary(ctx, database, config_id, capture_id, state_root):
                     click.echo(f"    fine from {a:.1f} to {b:.1f} s")
             if analysed_here or not stored:
                 view = timing_view(state)
+                if view["advice"] == advice(["retry"], {}):  # it says to run this command
+                    view["advice"] = ("Time it here: posetrak --session DB sync analyze --capture "
+                                      f"{state.get('number') or capture_id}")
                 click.echo(f"Ingestion analysis: {view_line(view)}")
                 if view["advice"]:
                     click.echo(f"  What to do: {view['advice']}")

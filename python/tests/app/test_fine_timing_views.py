@@ -297,7 +297,7 @@ def capture_view(beacon, qapp):
 def _colours(band, time_s):
     """What the band shows at a time, per camera."""
     image = band.lanes.grab().toImage()
-    names = {(0x40, 0xb0, 0x70): "fine", (0xc4, 0xc4, 0xc4): "quick"}
+    names = {(0x40, 0xb0, 0x70): "fine", (0xc4, 0xc4, 0xc4): "quick", (0xaf, 0xd7, 0xb9): "whole"}
     x = round(band.lanes._x(time_s))
     pixels = [image.pixelColor(x, n * 4 + 1) for n in range(len(band.cameras))]
     return {c: names.get(p.getRgb()[:3]) for c, p in zip(band.cameras, pixels)}
@@ -326,6 +326,45 @@ def test_the_band_shows_each_camera_and_times_the_trial_under_the_pointer(beacon
     assert shown is not view and shown.config_id == fine.range_timing(conn, "capture", 40, 44).sync_config_id != quick
     assert shown.current_timestamp == pytest.approx(41.5, abs=0.02)
     assert capture_view._config_box.currentData() == quick
+
+
+def test_a_quick_timing_is_normal_and_a_finely_timed_range_says_so(beacon, qapp):
+    from app.setup.solutions_dialog import SupportView
+    from posetrak.db.capture_status import capture_status
+
+    conn, _, quick = beacon
+    shares = capture_status(conn, "capture").timing.support
+    assert shares.unqualified == 0 and 0.3 < shares.quick < 0.9
+    fine.refine_range(conn, "capture", 40, 44)
+    view = SupportView(conn, {f"{c}-video": c for c in ("left", "middle", "right")}, brief=True)
+
+    def shown(start, end):
+        view.show_config(quick, lambda timing: (start, end))
+        table = view.camera_table
+        return [[table.item(r, c).text().split(" ")[0] if c > 1 else table.item(r, c).text() for c in range(7)]
+                for r in range(table.rowCount())]
+
+    assert shown(40.5, 43.5) == [[c, "fine", "100.00", "0.00", "0.00", "0.00", "0.00"] for c in ("left", "middle", "right")]
+    assert shown(60, 62) == [[c, "quick", "0.00", "0.00", "0.00", "0.00", "100.00"] for c in ("left", "middle", "right")]
+    assert shown(40, 48)[0][1] == "fine for 4.0 of 8.0 s"
+    assert view.timeline.column_counts(100)[:, 3].sum() == 0  # nothing is red
+
+
+def test_a_camera_read_whole_is_shown_as_such(beacon, capture_view):
+    from app.setup.solutions_dialog import SupportView
+
+    conn, _, quick = beacon
+    band = capture_view._timing_band
+    conn.execute("UPDATE camera_timings SET mode = 'whole' WHERE video_id = 'left-video'")
+    band.refresh()
+    assert _colours(band, 42) == dict(left="whole", middle="quick", right="quick")
+    assert band.words_at(42).splitlines()[1:] == ["left: whole video", "middle: quick", "right: quick"]
+    assert fine.range_timing(conn, "capture", 40, 44).words == "Timing: quick"
+    view = SupportView(conn, {"left-video": "left"})
+    view.show_config(quick, lambda timing: (40, 44))
+    assert "whole video" in [view.camera_table.item(r, 1).text() for r in range(3)]
+    conn.execute("UPDATE camera_timings SET mode = 'whole'")
+    assert fine.range_timing(conn, "capture", 40, 44).words == "Timing: whole video"
 
 
 def test_the_band_shows_a_range_partly_fine_and_a_camera_that_cannot_be(beacon, capture_view):

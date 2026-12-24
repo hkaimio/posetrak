@@ -258,6 +258,14 @@ test("a capture's state: what needs a person first, and nothing is missing while
   assert.deepEqual(stateOf({}, row({ cameras: 0 })), { level: "quiet", word: "Not recorded here" });
 });
 
+test("the timing an imported capture came with is shown, also without a beacon chosen here", () => {
+  const come = timing("Ready").wand_analysis.captures.c.view;
+  const none = { wand_analysis: { target_configured: false, captures: {} } };
+  assert.deepEqual(stateOf(none, row({ timing: come })), { level: "ok", word: "All ready" });
+  assert.deepEqual(stateOf(none, row({ timing: { ...come, word: "Needs a look", attention: true } })), { level: "need", word: "Timing: Needs a look" });
+  assert.equal(stateOf(timing("Timing…", { active: true, percent: 40 }), row({ timing: come })).word, "Timing… 40 %");
+});
+
 test("a further file of a camera that has a video is missing too", () => {
   const incomplete = [{ capture_id: "c", number: 3, cameras: { a: { files: ["100GOPRO/GX020001.MP4"], partial: {} } } }];
   assert.equal(stateOf(copying({ busy: false, incomplete })).word, "Video of a missing");
@@ -293,6 +301,14 @@ test("alerts about copying belong to the capture copied last, and to no camera t
   assert.equal(generalAlerts({ alerts: [{ kind: "other", camera: null, message: "m" }] }).length, 1);
 });
 
+test("a missing exiftool is told on the first page and in the settings only", () => {
+  const s = { ...initialState(), alerts: [{ kind: "exiftool_missing", camera: null, message: "m" }] };
+  assert.equal(generalAlerts(s, "captures").length, 1);
+  assert.equal(generalAlerts(s, "settings").length, 1);
+  assert.deepEqual(generalAlerts(s, "next"), []);
+  assert.deepEqual(generalAlerts({ ...s, phase: "recording" }, "captures"), []);
+});
+
 test("the list has the capture on the page before it is read again, with its newest name", () => {
   let s = reduce(initialState(), snapshot({ phase: "stopped", capture_id: "d", capture: { number: 4, label: "new", notes: "", started_utc: null, plan_id: null } }));
   assert.deepEqual(captureList(s).map((c) => [c.number, c.label]), [[4, "new"]]);
@@ -308,6 +324,13 @@ test("changes to an earlier capture make the page read it again", () => {
   s = reduce(s, event(12, "bookmark", { ...mark("x", 3), capture_id: "c" }));
   assert.equal(s.changed, 2);
   assert.equal(reduce(s, event(13, "bookmark", { ...mark("y", 3), capture_id: "d" })).changed, 2);
+});
+
+test("a camera that is switched off after a take is off, not stopped", () => {
+  const s = reduce(initialState(), snapshot({ phase: "stopped" }));
+  assert.equal(tileView(s, cam("a", { state: "stopped", link: "up" })).word, "stopped");
+  assert.deepEqual([tileView(s, cam("a", { state: "stopped", link: "down" }))].map((t) => [t.cls, t.word]), [["offline", "off"]]);
+  assert.equal(tileView(s, cam("a", { state: "stopped", link: "down", link_on_demand: true })).word, "stopped"); // closed by the computer
 });
 
 test("a camera's tile names its problems, and one that does not record is a fault", () => {

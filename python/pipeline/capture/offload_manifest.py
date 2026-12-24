@@ -151,6 +151,9 @@ def find_incomplete(destination: Path, session: sqlite3.Connection, session_id: 
                 "SELECT camera_instance_id, source_path FROM capture_videos WHERE shot_id = ?", (capture_id,)
             )
         }
+        # A video that was imported can lack its path on the camera; its file has that path below the camera's folder.
+        paths = {Path(r[0]) for r in session.execute(
+            "SELECT file_path FROM capture_videos WHERE shot_id = ?", (capture_id,))}
         skipped = {r[0] for r in session.execute(
             "SELECT camera_instance_id FROM capture_events WHERE capture_id = ? AND skipped_at IS NOT NULL",
             (capture_id,))}
@@ -158,7 +161,8 @@ def find_incomplete(destination: Path, session: sqlite3.Connection, session_id: 
         manifest = load(root)
         modes = {label: e.mode_id for label, e in manifest.items()}
         for label, entry in manifest.items():
-            missing = [f for f in entry.files if (entry.camera_instance_id, f) not in registered]
+            missing = [f for f in entry.files
+                       if (entry.camera_instance_id, f) not in registered and root / label / f not in paths]
             unlisted = entry.before is not None and entry.camera_instance_id not in {key for key, _ in registered}
             if missing or unlisted:
                 cameras[label] = IncompleteCamera(missing, before=entry.before if unlisted else None)

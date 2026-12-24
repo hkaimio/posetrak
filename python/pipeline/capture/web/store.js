@@ -208,11 +208,15 @@ const COPY_ALERTS = ["offload_failed", "video_mode"];
 export const copyAlerts = (state, id) =>
   id === state.offload.capture_id ? state.alerts.filter((a) => COPY_ALERTS.includes(a.kind)) : [];
 
+// The timing of a capture: the computer's own work on it, else one that the session has, such as an imported one.
+export const timingOf = (state, c) => state.timing?.[c.id] ?? c.timing ?? null;
+
 // The state of a capture in a few words: { level, word }. "need": a person has to do something; "busy": it goes
 // on by itself; "ok"; "quiet": nothing to do, and nothing to come. What needs a person comes first, except that
 // nothing is called missing while videos are being copied.
 export function captureState(state, c) {
-  const view = state.timing?.[c.id];
+  const view = timingOf(state, c);
+  const canTime = state.canTime || !state.timing?.[c.id]; // a timing made elsewhere needs no beacon here
   const { offload } = state;
   const copied = offload.capture_id === c.id;
   if (copied && offload.busy) return { level: "busy", word: `Copying videos · ${Math.round(offloadSummary(offload).fraction * 100)} %` };
@@ -224,9 +228,9 @@ export function captureState(state, c) {
     return { level: "need", word: missing.length === 1 ? `Video of ${missing[0]} missing` : `Videos of ${missing.length} cameras missing` };
   }
   if (copyAlerts(state, c.id).length) return { level: "need", word: "Check the videos" };
-  if (view?.attention && state.canTime) return { level: "need", word: `Timing: ${view.word}` };
+  if (view?.attention && canTime) return { level: "need", word: `Timing: ${view.word}` };
   if (view?.active) return { level: "busy", word: view.percent == null ? view.word : `${view.word} ${view.percent} %` };
-  if (view && state.canTime) return { level: "ok", word: view.cameras.every((x) => x.state.startsWith("timed")) ? "All ready" : `${view.word} · ${view.count}` };
+  if (view && canTime) return { level: "ok", word: view.cameras.every((x) => x.state.startsWith("timed")) ? "All ready" : `${view.word} · ${view.count}` };
   return c.cameras ? { level: "ok", word: "Videos copied" } : { level: "quiet", word: "Not recorded here" };
 }
 
@@ -310,7 +314,9 @@ export function tileView(state, cam) {
   if (!cam.enabled) return { cls: "disabled", icon: "–", word: "left out", problems: [], low: [] };
   const ended = state.alerts.some((a) => a.camera === cam.label && a.kind === "stopped_by_itself");
   const idle = state.phase === "recording" && (ended || !["recording", "fault"].includes(cam.state));
-  const [icon, word] = idle ? ["✗", "not recording"] : CAMERA_STATE[cam.state] ?? ["", cam.state];
+  // Switched off after the take, unless the computer itself closes the link of such a camera then.
+  const now = cam.state === "stopped" && cam.link !== "up" && !cam.link_on_demand ? "offline" : cam.state;
+  const [icon, word] = idle ? ["✗", "not recording"] : CAMERA_STATE[now] ?? ["", now];
   const problems = state.alerts
     .filter((a) => a.camera === cam.label && !NOT_IN_TILE.includes(a.kind))
     .map((a) => a.message.replace(`${cam.label}: `, ""));
@@ -319,11 +325,14 @@ export function tileView(state, cam) {
   if (cam.battery_pct != null && cam.battery_pct < 15) low.push(`battery ${cam.battery_pct} %`);
   if (cam.storage_remaining_s != null && cam.storage_remaining_s < 300) low.push(`storage ${formatStorage(cam.storage_remaining_s)}`);
   if (cam.overheating) low.push("hot");
-  return { cls: idle ? "fault" : cam.state, icon, word, problems, low };
+  return { cls: idle ? "fault" : now, icon, word, problems, low };
 }
 
 // Alerts that belong to no camera and no capture.
-export const generalAlerts = (state) => state.alerts.filter((a) => !a.camera && !COPY_ALERTS.includes(a.kind));
+// What is missing on the computer is shown where there is time to read it: with the list and the settings.
+export const generalAlerts = (state, page) =>
+  state.alerts.filter((a) => !a.camera && !COPY_ALERTS.includes(a.kind)
+    && (a.kind !== "exiftool_missing" || (!isTaking(state) && ["captures", "settings"].includes(page))));
 
 const byLabel = (a, b) => a.label.localeCompare(b.label);
 export const allCameras = (state) => Object.values(state.cameras).sort(byLabel);

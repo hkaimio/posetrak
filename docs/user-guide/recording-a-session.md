@@ -6,6 +6,9 @@ The capture daemon `posetrak-capture` controls the cameras from a phone. Give it
 posetrak-capture serve D:/captures/dojo
 ```
 
+The computer needs [exiftool](https://exiftool.org) on its PATH: it tells in which mode a video was recorded, and without
+it no capture is timed. The daemon warns when it is missing.
+
 The first line it prints says which session is used:
 
 ```text

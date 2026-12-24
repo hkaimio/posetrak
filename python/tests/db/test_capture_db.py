@@ -258,6 +258,17 @@ def test_results_are_only_added_and_one_problem_stops_nothing_else(laptop, folde
     assert pc.sql("SELECT id FROM capture_segmentation_hints") == [("hint",)]
 
 
+@pytest.mark.parametrize(("here", "theirs", "after"), [("", "Left", "Left"), ("Left", "", "Left"), (None, "Left", "Left")])
+def test_a_camera_without_a_label_is_no_difference(laptop, folder, pc, here, theirs, after):
+    pc.take(folder)
+    pc.sql("UPDATE session_cameras SET label = ? WHERE camera_instance_id = 'camera0'", here)
+    laptop.sql("UPDATE session_cameras SET label = ? WHERE camera_instance_id = 'camera0'", theirs)
+    laptop.write(folder)
+    pc.sql("DELETE FROM capture_import_rows WHERE table_name = 'session_cameras'")
+    assert not pc.take(folder).differences
+    assert pc.sql("SELECT label FROM session_cameras WHERE camera_instance_id = 'camera0'") == [(after,)]
+
+
 def test_an_edit_of_something_deleted_here_is_listed_and_the_rest_comes(laptop, folder, pc):
     pc.take(folder)
     from posetrak.db.deletion import Kind, delete

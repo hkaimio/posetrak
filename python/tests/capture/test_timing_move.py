@@ -11,14 +11,19 @@ import hashlib
 import json
 import shutil
 import sqlite3
+import uuid
 from copy import deepcopy
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
+from click.testing import CliRunner
 
 from pipeline.capture import wand_ingestion
+from pipeline.capture.offload_manifest import find_incomplete
+from pipeline.capture.service import CaptureController
+from posetrak.cli.main import main
 from posetrak.db import capture_json
 from posetrak.sync.from_analysis import fingerprint
 from posetrak.sync.from_wand_analysis import camera_model, compile_wand_candidate
@@ -316,3 +321,39 @@ def test_a_bundle_altered_after_it_was_listed_is_not_imported(tmp_path, monkeypa
     assert out.exit_code == 0, out.output
     assert "not imported: its files differ from the ones capture.json lists" in out.output
     assert _rows(session_path, "SELECT COUNT(*) FROM sync_wand_analyses") == [(0,)]
+
+
+def test_the_timing_comes_along_once_a_missing_video_was_added_by_hand(tmp_path, monkeypatch, cleanup) -> None:
+    with monkeypatch.context() as older:  # captures whose video ids do not follow from the files
+        older.setattr("posetrak.db.db.video_id_for", lambda *args: str(uuid.uuid4()))
+        rig, folder = _laptop(tmp_path, monkeypatch)
+    cleanup(rig)
+    video, found = folder / "cam0" / "100GOPRO" / "GX010000.MP4", tmp_path / "found.mp4"
+    video.rename(found)
+    session_path, registry_path = _workstation(tmp_path)
+    result = _import(session_path, registry_path, folder)
+    assert "cam0/100GOPRO/GX010000.MP4 is missing" in result.output
+    result = CliRunner().invoke(main, [
+        "--session", str(session_path), "--registry", str(registry_path), "capture", "add-video", "--capture", "1",
+        "--camera", "cam0", "--file", str(found), "--force"])
+    assert result.exit_code == 0, result.output
+    result = _import(session_path, registry_path, folder)
+    assert "selected as on the capture computer" in result.output, result.output
+    assert len(_rows(session_path, "SELECT * FROM capture_sync_selections")) == 1
+
+
+def test_the_phone_shows_the_timing_and_the_videos_of_an_imported_capture(tmp_path, monkeypatch, cleanup) -> None:
+    rig, folder = _laptop(tmp_path, monkeypatch)
+    cleanup(rig)
+    session_path, registry_path = _workstation(tmp_path)
+    assert _import(session_path, registry_path, folder).exit_code == 0
+    with sqlite3.connect(session_path) as conn:  # a folder without the videos' paths on the cameras
+        conn.execute("UPDATE capture_videos SET source_path = NULL, verify_status = NULL")
+        session_id, = conn.execute("SELECT session_id FROM captures").fetchone()
+        assert find_incomplete(folder.parent, conn, session_id) == []
+        conn.row_factory = sqlite3.Row
+        ctl = CaptureController([], conn, session_id)
+        [capture] = ctl.captures()
+    assert (capture["timing"]["word"], capture["timing"]["count"]) == ("Ready", "3 of 3 cameras")
+    assert [c["state"] for c in capture["timing"]["cameras"]] == ["timed"] * 3
+    assert not capture["timing"]["can_retry"] and not capture["timing"]["attention"]

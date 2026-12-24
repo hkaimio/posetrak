@@ -17,6 +17,7 @@ from click.testing import CliRunner
 
 from posetrak.cli.main import main
 from posetrak.db import missing_videos as mv
+from posetrak.db.capture_json import SCHEMA_ID
 from posetrak.db.db import create_session, open_session, video_id_for
 from posetrak.db.video_origin import VideoOrigin
 
@@ -248,6 +249,18 @@ def test_a_video_is_copied_checked_and_added(cap):
     assert cap.states()["cam_b"] == "video" and not cap.cameras()["cam_b"].files
     code, output = cap.add("cam_b", cap.lost)
     assert code == 1 and "already" in output and len(cap.videos()) == 2
+
+
+@pytest.mark.parametrize("capture, same", [("cap", True), ("other", True), ("cap", False)])
+def test_a_video_that_the_folder_lists_gets_the_folders_id(cap, capture, same):
+    sha256 = hashlib.sha256(cap.lost.read_bytes()).hexdigest() if same else "0" * 64
+    (cap.folder / "capture.json").write_text(json.dumps({
+        "schema": SCHEMA_ID, "capture": {"id": capture}, "videos": {"cam_b": [
+            {"id": "of-the-folder", "camera_instance_id": "inst-b", "file": "100CAM/B1.MP4", "sha256": sha256}]}}))
+    code, output = cap.add("cam_b", cap.lost, *(() if capture == "cap" else ("--in-place",)))
+    assert code == 0, output
+    expected = "of-the-folder" if capture == "cap" and same else video_id_for("cap", cap.lost)
+    assert cap.videos("id")[1] == (expected,)
 
 
 def test_a_camera_that_was_never_armed_and_is_found_by_its_serial_number(cap):

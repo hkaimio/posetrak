@@ -762,12 +762,13 @@ class _Import:
         elif (ours := content_sha256(table, here)) != theirs:
             mine, folder = _content(table, here), _content(table, row)
             columns = sorted(c for c in mine.keys() | folder.keys() if mine.get(c) != folder.get(c))
-            if ours == common or self._named(key) or (theirs != common and "all" in self.use_folder):
+            unlabelled = table == "session_cameras" and not (here["label"] and row["label"])  # not a different label
+            if ours == common or self._named(key) or (unlabelled and row["label"]) or (theirs != common and "all" in self.use_folder):
                 extra = ["updated_at"] if "updated_at" in row else []
                 self._write(table, self._adapted(table, row), columns + extra)
                 self._count(self.merge.updated, table)
                 self.videos_changed |= table == "capture_videos"
-            elif theirs != common:
+            elif theirs != common and not unlabelled:
                 values = [f"{c.replace('_', ' ')} differs" + (f" ('{mine.get(c, '')}' here, '{folder.get(c, '')}' in "
                           "the folder)" if not {type(mine.get(c)), type(folder.get(c))} & {bytes} else "")
                           for c in columns]

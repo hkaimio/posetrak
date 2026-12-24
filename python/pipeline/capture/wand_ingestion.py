@@ -292,6 +292,33 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25, *, mi
     )
 
 
+def stored_record(session, capture_id):
+    """A record for :func:`timing_view` of a timing the session has but this daemon did not make.
+
+    Args:
+        session: The session database.
+        capture_id: ``captures.id``.
+
+    Returns:
+        The record of its selected timing, else of its newest one; None when it has none.
+    """
+    row = session.execute(
+        "SELECT a.sync_config_id, a.qualification_json FROM sync_wand_analyses a LEFT JOIN capture_sync_selections s "
+        "ON s.sync_config_id = a.sync_config_id AND s.capture_id = ?1 "
+        "WHERE json_extract(a.manifest_json, '$.capture_id') = ?1 ORDER BY s.capture_id IS NULL, a.rowid DESC",
+        (capture_id,)).fetchone()
+    if row is None:
+        return None
+    found = json.loads(row[1])
+    cameras = session.execute("SELECT DISTINCT i.id, i.label FROM capture_videos v JOIN camera_instances i "
+                              "ON i.id = v.camera_instance_id WHERE v.shot_id = ? ORDER BY i.label", (capture_id,))
+    return dict(
+        capture_id=capture_id, state="stored", config_id=row[0], outcome=found["status"],
+        cameras=[dict(camera_id=key, camera=label, video=True, reason=None) for key, label in cameras],
+        summary=dict(cameras={c: dict(v, level=v.get("level", "fine")) for c, v in found["cameras"].items()},
+                     qualification=dict(reasons=found.get("reasons", [])), target_note=found.get("target_note")))
+
+
 def timing_view(record, paused=False, waits_for=None, whole=None):
     """The timing state of a capture as it is shown, in the same words everywhere.
 
@@ -363,9 +390,10 @@ def timing_view(record, paused=False, waits_for=None, whole=None):
                          f"--sync-config {record.get('config_id')}")
     else:
         waiting = record.get("waiting") or copying
-        word, reason = "Waiting for videos" if waiting else "Not timed", record.get("reason")
+        word = "Waiting for videos" if waiting else "Failed" if record.get("code") == "failed" else "Not timed"
+        reason = record.get("reason")
         if not waiting:
-            todo = advice([record["code"]] if record.get("code") else left_out or ["retry"], names)
+            todo = advice([record["code"]] if record.get("code") else left_out or ["retry"], names, timed=False)
     if copying and not analysing:
         step, todo = f"{len(copying)} more video{'s are' if len(copying) > 1 else ' is'} being copied", None
     elif whole and not analysing:
@@ -553,6 +581,11 @@ class WandIngestion:
             camera_workers=self.workers,
             resource_cap=self.resource_cap,
         )
+
+    def stored_view(self, session, capture):
+        """The :func:`timing_view` of a timing made elsewhere; None without one, or when the capture has a record."""
+        stored = None if capture in self.records else stored_record(session, capture)
+        return stored and timing_view(stored)
 
     def _record(self, capture, **values):
         record = self.records.setdefault(capture, dict(capture_id=capture, attempts=0))
@@ -1145,6 +1178,7 @@ class WandIngestion:
             self._record(
                 capture,
                 state="not_analyzed",
+                code="failed",
                 reason=(f"the analysis failed {record['attempts']} times: {record['last_error']}"
                         if record.get("last_error")
                         else f"the analysis was interrupted {record['attempts']} times"),

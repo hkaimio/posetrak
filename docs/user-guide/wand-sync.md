@@ -30,7 +30,8 @@ hardware sync signal. The same video also gives camera positions (see
 - **How a frame's time is known,** as the screens show it: *wand seen* (the wand's LEDs were decoded
   nearby in time), *estimated* (the clock is carried across a gap within tested limits), *wand code
   only* (the camera's clock comes from the wand's code alone, to about ±5–10 ms), *estimated, long
-  gap* (outside every tested limit; shown, never hidden). A new trial only says whether its range can
+  gap* (outside every tested limit; shown, never hidden), *quick* (between the short stretches that a
+  quick timing reads, which is normal). A new trial only says whether its range can
   be used and which cameras have no timing in it; these shares are behind **Details**.
 - **Timing level per camera:** *fine* (the wand's LED phases give the clock, within 1 ms where
   observed), *wand code only* (about ±5 ms near the code readings,
@@ -95,7 +96,7 @@ hardware sync signal. The same video also gives camera positions (see
   timing** (**Go on with quick timing** in the other windows) ends the wait and uses what was measured so
   far. What has been read is kept and never read again.
 - **Where the timing is fine:** the band under the time bar of the capture page has a line per camera, green
-  where it is timed finely. Point at it for the state of each camera in the trial there. Right-click it for
+  where it is timed finely, and light green elsewhere if its whole video was read. Point at it for the state of each camera in the trial there. Right-click it for
   **Fine timing for this range**, which takes the marked range, or else the trial under the pointer. The band
   is not shown for a timing that cannot be made fine in ranges, such as one from a moving wand.
 - **Which timing a run was made with:** the *Timing* line of a tracking run. *Made with quick timing* with
@@ -113,7 +114,8 @@ stays in one place for the whole capture, each row of 14 LEDs (a *bank*) with it
 the cameras. Its target file says `"static": true`. A beacon that is not built to a drawing is
 surveyed in each session, from the capture itself (see [Setting up a static
 beacon](#setting-up-a-static-beacon)). The survey stores the target with the session, and an
-analysis started without a target uses it when the capture shows its markers. Otherwise it uses the target of the
+analysis started without a target uses it when the capture shows its markers. Otherwise it uses the target the capture
+was timed with before, also on another computer; for a capture that was never timed, the target of the
 capture computer (`wand_request`, or the one chosen in the Settings of the phone page), which the capture daemon keeps beside the session, and without one the T-wand. Any other target file can
 be chosen as the wand target (the dialog's **Wand target** field, or `--target` of
 `posetrak sync analyze`).

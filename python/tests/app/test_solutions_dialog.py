@@ -77,8 +77,8 @@ def test_support_shares_cover_all_frames_or_the_range(solutions):
     row = _rows(dialog.camera_table)[2]
     assert row[0] == "cam 2"
     assert row[1] == "fine (within 1 ms)"
-    assert row[2:7] == [f"{100 * n / total:.2f} % ({n})" for n in (*counts, untimed)]
-    assert "ppm" in row[7]
+    assert row[2:8] == [f"{100 * n / total:.2f} % ({n})" for n in (*counts, 0, untimed)]  # 0: none is "quick"
+    assert "ppm" in row[8]
     times = timing.times_s[np.isfinite(timing.times_s)]
     assert "Shared time range: " in dialog.detail_label.text()
     assert "unknown" not in dialog.detail_label.text()
@@ -91,13 +91,13 @@ def test_support_shares_cover_all_frames_or_the_range(solutions):
     counts, _ = timing.counts((start, end))
     row = _rows(dialog.camera_table)[2]
     assert row[2] == f"{100 * counts[0] / sum(counts):.2f} % ({counts[0]})"
-    assert row[6] == "unknown"
+    assert row[7] == "unknown"
     columns = dialog.timeline.column_counts(600)
-    assert tuple(columns[2].sum(axis=1)) == counts
+    assert tuple(columns[2].sum(axis=1)) == (*counts, 0)
     dialog.timeline.grab()  # paints without error
 
     _set_range(dialog, 1000, 1001)
-    assert _rows(dialog.camera_table)[2][2:7] == ["unknown"] * 5
+    assert _rows(dialog.camera_table)[2][2:8] == ["unknown"] * 6
 
     _set_range(dialog, 5, 4)
     assert "From must be earlier than To" in dialog.detail_label.text()

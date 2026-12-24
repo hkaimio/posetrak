@@ -84,7 +84,12 @@ tables.
 
 - **Cutie panel**: SAM object id = `subject.label`, not sorted position. A
   subject added later cannot shift anyone. Old runs keep their own mapping
-  via `seg_quality_run_subjects`.
+  via `seg_quality_run_subjects`: a segmentation that is continued is painted
+  with its own numbers. A subject whose registry label means somebody else
+  there gets a free number, recorded when the first mask is written.
+- **Imports**: a subject may have another registry label in each session, so
+  a segmentation that is imported gets an exception row for every label that
+  means another subject in the destination.
 - **Tracker CLI**: `--seg-mask-label` is resolved from
   `(seg_run, subject)` through `seg_quality_run_subjects`, or is simply
   `subject.label` for new runs; C++ stays a plain integer compare. A

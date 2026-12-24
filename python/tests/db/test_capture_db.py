@@ -11,6 +11,8 @@ import shutil
 import sqlite3
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pytest
 from click.testing import CliRunner
 
@@ -20,6 +22,7 @@ from posetrak.db.capture_db import FILE_NAME, import_capture_db, write_capture_d
 from posetrak.db.db import (
     SESSION_SCHEMA_VERSION, add_capture_video, create_mocap_session, create_session, open_session, video_id_for,
 )
+from posetrak.db.manage_subject import subject_for_label_in_run
 
 from .test_transfer_roundtrip import fill, full_session, leave_candidate_unapplied, rows, tables_of  # noqa: F401
 from .transfer_fixture import insert, make_fixture
@@ -317,6 +320,127 @@ def test_labels_of_persons_added_on_both_sides(laptop, folder, pc):
     assert pc.sql("SELECT id, label, name FROM capture_subjects ORDER BY label") == [
         ("person", 1, "rigid"), ("b", 2, "Uke"), ("a", 3, "Uke (2)")]
     assert len(merge.differences) == 2
+
+
+def _segmentation(host, key, *revisions, first=0):
+    """Write a segmentation, or more revisions of it: each is one mask that shows the given numbers."""
+    conn = open_session(host.path)
+    if not first:
+        insert(conn, "seg_quality_runs", id=key, shot_id="capture", trial_id="trial", created_at="r0",
+               time_start_s=0.0, time_end_s=0.1)
+    for revision, numbers in enumerate(revisions, first):
+        if revision:
+            insert(conn, "seg_mask_revisions", seg_quality_run_id=key, revision=revision, created_at=f"r{revision}",
+                   closed_at=f"r{revision}")
+        mask = np.zeros((20, 30), np.uint8)
+        for row, number in enumerate(numbers):
+            mask[row, 5:9] = number
+        insert(conn, "seg_masks", seg_quality_run_id=key, shot_video_id="video0", frame_idx=revision,
+               revision=revision, mask_blob=cv2.imencode(".png", mask)[1].tobytes())
+    conn.commit()
+    conn.close()
+
+
+def _person(host, key, name):
+    host.sql("INSERT INTO capture_persons (id, capture_id, name, created_at) VALUES (?, 'capture', ?, 'now')", key, name)
+
+
+def _shown(host, key, *numbers):
+    """The names of the subjects that *numbers* mean in a segmentation."""
+    conn = open_session(host.path)
+    try:
+        found = [subject_for_label_in_run(conn, key, n, include_deleted=True) for n in numbers]
+        return [s and s["name"] for s in found]
+    finally:
+        conn.close()
+
+
+def test_imported_masks_keep_their_person_when_the_number_is_taken(laptop, folder, pc):
+    pc.take(folder)
+    _person(laptop, "uke", "Uke")
+    _person(pc, "tori", "Tori")
+    number, = laptop.sql("SELECT label FROM capture_subjects WHERE id = 'uke'")[0]
+    _segmentation(laptop, "seg", [number])
+    laptop.write(folder)
+    pc.take(folder)
+    assert pc.sql("SELECT id FROM capture_subjects WHERE label = ?", number) == [("tori",)]
+    assert _shown(laptop, "seg", number) == _shown(pc, "seg", number) == ["Uke"]
+
+
+def test_imported_masks_and_deleted_or_known_persons(laptop, folder, pc):
+    """Uke is known on both sides under two numbers, Nage was deleted on the laptop, Tori on the pc."""
+    pc.take(folder)
+    _person(laptop, "uke", "Uke")
+    _person(laptop, "nage", "Nage")
+    _person(pc, "tori", "Tori")
+    pc.sql("DELETE FROM capture_persons WHERE id = 'tori'")
+    laptop.write(folder)
+    pc.take(folder)
+    laptop.sql("DELETE FROM capture_persons WHERE id = 'nage'")
+    _segmentation(laptop, "seg", [2, 3])  # nobody is renumbered by the import that brings it
+    _segmentation(laptop, "own", [7])
+    laptop.sql("INSERT INTO seg_quality_run_subjects VALUES ('own', 7, 'uke')")
+    laptop.write(folder)
+    pc.take(folder)
+    assert dict(pc.sql("SELECT name, label FROM capture_subjects")) == {"rigid": 1, "Tori": 2, "Uke": 3, "Nage": 4}
+    assert _shown(pc, "seg", 1, 2, 3) == ["rigid", "Uke", "Nage"]
+    assert _shown(pc, "own", 7, 2, 3) == ["Uke", None, "Nage"]
+    again = pc.take(folder)
+    assert (again.added, again.updated, [d.key for d in again.differences]) == ({}, {}, ["nage"])  # deleted there
+
+
+def test_a_new_revision_brings_the_number_of_a_new_person(laptop, folder, pc):
+    _segmentation(laptop, "seg", [1])
+    laptop.write(folder)
+    pc.take(folder)
+    _person(pc, "tori", "Tori")
+    _person(laptop, "uke", "Uke")
+    _segmentation(laptop, "seg", [1, 2], first=1)
+    laptop.write(folder)
+    assert not [d for d in pc.take(folder).differences if d.table == "seg_quality_run_subjects"]
+    assert _shown(pc, "seg", 1, 2) == ["rigid", "Uke"]
+    # Back on the laptop, where Tori gets another number, nothing changes.
+    pc.write(folder)
+    laptop.take(folder)
+    assert _shown(laptop, "seg", 1, 2) == ["rigid", "Uke"]
+    laptop.write(folder)
+    pc.take(folder)
+    assert _shown(pc, "seg", 1, 2) == ["rigid", "Uke"]
+
+
+@pytest.mark.parametrize("choice", ["seg:2", "all"])
+def test_masks_that_are_here_change_their_person_only_when_asked(laptop, folder, pc, choice):
+    """As after an import that did not look at the numbers: which side is right cannot be told."""
+    pc.take(folder)
+    _person(laptop, "uke", "Uke")
+    _person(pc, "tori", "Tori")
+    for host in (laptop, pc):
+        _segmentation(host, "seg", [2])
+    laptop.write(folder)
+    if choice != "all":
+        listed = [d for d in pc.take(folder).differences if d.table == "seg_quality_run_subjects"]
+        assert [(d.key, d.can_use_folder) for d in listed] == [("seg:2", True)]
+        assert "mask number 2 is 'Tori' here and 'Uke' in the folder" in listed[0].text
+        assert _shown(pc, "seg", 2) == ["Tori"]
+        assert not pc.take(folder).differences  # listed once
+    pc.take(folder, use_folder=[choice])
+    assert _shown(pc, "seg", 2) == ["Uke"]
+    pc.sql("DELETE FROM seg_quality_run_subjects")  # as when a person gives the number to Tori again
+    pc.take(folder)
+    assert _shown(pc, "seg", 2) == ["Tori"]
+
+
+def test_a_number_given_in_the_folder_does_not_rename_masks_made_here(laptop, folder, pc):
+    _person(laptop, "uke", "Uke")
+    _segmentation(laptop, "seg", [1])
+    laptop.write(folder)
+    pc.take(folder)
+    _person(pc, "tori", "Tori")
+    _segmentation(pc, "seg", [1, 3], first=1)
+    laptop.sql("INSERT INTO seg_quality_run_subjects VALUES ('seg', 3, 'uke')")
+    laptop.write(folder)
+    assert "seg:3" in [d.key for d in pc.take(folder).differences]
+    assert _shown(pc, "seg", 3) == ["Tori"]
 
 
 def test_a_moved_folder_works_and_missing_or_damaged_videos_stop_nothing(laptop, folder, pc, tmp_path):

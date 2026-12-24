@@ -136,6 +136,10 @@ Each item keeps its id. The import remembers what each item looked like when it 
 - Results (timings, detections, tracking runs) never change after they are made: they are only added, and of
   their own rows only the name and notes are compared. A mask revision is added when the ones before it are
   the same here; masks edited on both computers are listed, and those here stay.
+- Masks keep their person. A pixel holds a number, and a person or prop may have another number in each
+  session. A segmentation that comes along gets a row in `seg_quality_run_subjects` for each number that
+  means somebody else here. If masks that were here before show such a number, it cannot be told which side
+  is right: it is listed, and `--use-folder` takes the folder's person.
 - An item that cannot be added, because it refers to something deleted here or its name is taken, never
   stops the others: it is listed, or added under a numbered name.
 - A timing a person selected in the folder is selected here too, unless a person selected another one here.

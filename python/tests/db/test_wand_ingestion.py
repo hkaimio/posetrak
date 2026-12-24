@@ -1273,3 +1273,44 @@ def test_a_copied_session_directory_goes_on_with_its_captures_and_beacon(
     assert set(again) <= {"v2"} if before == "a camera left out" else not again, again
     if original == "gone":
         assert not tmp_path.exists()
+
+
+def test_a_camera_read_whole_is_shown_and_put_together_with_the_others(rig, monkeypatch):
+    from posetrak.analysis.whole_fallback import held
+
+    db, target, requested, bundle = rig
+    calls = []
+
+    async def go():
+        async def worker(c, p, f, cancel, progress):
+            calls.append(held())
+            return bundle(p, f, c)
+
+        job = hook.WandIngestion(db, EventBus(), target=target, runner=worker, settling_s=0)
+        job.start()
+        job.enqueue("capture", requested)
+        await job.wait()
+        view = lambda: job.view()["captures"]["capture"]["view"]
+        before = view()
+        job._show_whole("capture", "camera0: reading the whole video, 40 %", False)
+        # The state stays; one line tells what goes on, in place of the advice to do it by hand.
+        assert view() == dict(before, step="camera0: reading the whole video, 40 %", advice=None)
+        assert job.records["capture"]["state"] == "stored" and held() == ""
+        stopped = []
+        monkeypatch.setattr(job._whole, "capture_id", "capture")
+        monkeypatch.setattr(job._whole, "stop", lambda: stopped.append(1))
+        job.cancel("capture")
+        assert stopped and job.records["capture"]["state"] == "stored"
+        job.set_recording(True)
+        assert "recorded" in held()
+        job.set_recording(False)
+        assert held() == ""
+        job._show_whole("capture", "", True)
+        assert "timed" in held()
+        await job.wait()
+        assert len(calls) == 2 and all(calls)  # analysed again although nothing of it changed
+        assert view() == before and held() == ""
+        job._show_whole("another", "camera0: reading the whole video, 40 %", False)  # not of this daemon
+        await job.close()
+
+    run(go())

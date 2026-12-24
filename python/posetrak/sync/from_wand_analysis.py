@@ -948,9 +948,12 @@ def coarse_clock(domain, video):
     for c in domain.get("coarse_candidates", ()):
         start, end = c["response_window_s"]
         attempts = domain["banks"].get(str(c["bank"]), {}).get("attempts", [])
-        # A candidate counts only as the record of its own training attempt.
+        # A candidate counts only as the record of its own training attempt. That starts at the first frame of its
+        # window, which itself may start between two frames.
         require(any(a["start_s"] == start and a["end_s"] == end and a.get("coarse") == c["acquisition"]
-                    for a in attempts) and (start, end) in train,
+                    for a in attempts) and any(
+                        first - 1e-9 <= start < last and math.isclose(end - start, last - first, abs_tol=1e-6)
+                        for first, last in train),
                 "Coarse candidate without its training attempt")
         acquisition = c["acquisition"]
         if not confident_lock(acquisition):

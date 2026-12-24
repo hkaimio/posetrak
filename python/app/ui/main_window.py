@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 
 from posetrak.db.db import (
     DEFAULT_REGISTRY_PATH,
@@ -105,6 +105,8 @@ class MainWindow(QMainWindow):
     Left pane: SessionTreeWidget. Right pane: QStackedWidget (filled by T3.4).
     """
 
+    _whole_shown = Signal(str, str, bool)  # as WholeFallback shows it, from its thread
+
     def __init__(self, registry_conn: sqlite3.Connection, registry_source: str = "") -> None:
         """*registry_source* names what set the registry, "" for the user's own choice."""
         super().__init__()
@@ -116,6 +118,7 @@ class MainWindow(QMainWindow):
         self._session_conn: Optional[sqlite3.Connection] = None
         self._session_path: Optional[Path] = None
         self._session_id: Optional[str] = None
+        self._whole = None  # the WholeFallback of the open session
 
         self._settings = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
         self._recent: list[str] = self._load_recent()
@@ -339,6 +342,13 @@ class MainWindow(QMainWindow):
         self.setStatusBar(bar)
         self._status_label = QLabel("No session open")
         bar.addWidget(self._status_label)
+        self._whole_label, self._whole_stop = QLabel(), QPushButton("Stop")
+        self._whole_stop.setToolTip("Stop reading this video; it is read when the session is opened again")
+        self._whole_stop.clicked.connect(lambda: self._whole and self._whole.stop())
+        for widget in (self._whole_label, self._whole_stop):
+            widget.hide()
+            bar.addPermanentWidget(widget)
+        self._whole_shown.connect(self._show_whole)
         self._registry_label = QLabel()
         bar.addPermanentWidget(self._registry_label)
         self._show_registry()
@@ -449,6 +459,25 @@ class MainWindow(QMainWindow):
         if path:
             self.open_session_file(Path(path))
 
+    def _read_whole_videos(self, path: Path | None) -> None:
+        """Read the whole videos that the timing of a session needs, in the background; None ends it."""
+        from posetrak.analysis.whole_fallback import WholeFallback
+
+        if self._whole is not None:
+            self._whole.close()
+        self._whole = WholeFallback(path, self._whole_shown.emit) if path else None
+        if self._whole is not None:
+            self._whole.start()
+
+    def _show_whole(self, capture_id: str, line: str, read: bool) -> None:
+        """Show which video is being read whole, and the finished timing on the page of its capture."""
+        self._whole_label.setText(line)
+        for widget in (self._whole_label, self._whole_stop):
+            widget.setVisible(bool(line))
+        page = self._content.widget(1)
+        if read and getattr(page, "capture_id", None) == capture_id:
+            page.take_new_timing()
+
     def _set_session(self, conn: sqlite3.Connection, path: Path) -> None:
         if self._session_conn is not None:
             self._close_content()
@@ -474,6 +503,7 @@ class MainWindow(QMainWindow):
         # Restoring the selection shows its panel, so it comes after the empty pane.
         self._show_placeholder()
         self._restore_tree_selection(path)
+        self._read_whole_videos(path)
 
     def auto_open_last_session(self) -> None:
         """Open the most-recently-used session DB on startup if one exists."""
@@ -790,6 +820,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self._read_whole_videos(None)
         # Panels own decoder threads, which must end before the widgets are destroyed.
         self._remove_content()
         self._tree.unload()

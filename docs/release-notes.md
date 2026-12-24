@@ -330,6 +330,10 @@ With a static timing beacon, timing is quick: three stretches of 6 seconds are r
 timing made by `sync analyze` or the application now takes the place of one that was selected automatically. This
 needs a `sync-device` version with the quick analysis; with an older one whole videos are read as before.
 
+When a quick timing fails for a camera, or fine timing contradicts it, the whole video of that camera is read by itself:
+in the background, by the application or the capture daemon that has the session open, one video at a time, not on battery and not while a
+capture is recorded. The status bar and the phone show how far it is; **Stop** in the status bar ends it until the session is opened again.
+
 A timing now says in one sentence what to do about it, for example to survey the beacon again when its LEDs are
 no longer where the survey put them. `sync analyze` without `--target` uses the capture computer's beacon
 instead of the T-wand when no survey stored with the session fits, and selects a *Ready* result when the capture has no selected

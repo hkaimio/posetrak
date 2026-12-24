@@ -581,10 +581,12 @@ def _time_cameras(session, capture_id, request, sources, *, camera_dir, output, 
         # A camera timed whole keeps that timing when a quick one is asked for.
         stored = None if key in again else camera_timings.stored_camera(
             session, key, digest, 0 if either else windows[key] or 0)
-        if either and not stored:
+        if either and not (stored and camera_timings.sound(stored, capture_id)):
             short = dict(one, options=camera_timings.own_options(options, True))
             other = camera_timings.camera_input(short, sources[key], key)
-            stored = None if key in again else camera_timings.stored_camera(session, key, other, 0)
+            fast = None if key in again else camera_timings.stored_camera(session, key, other, 0)
+            if not stored or (fast and camera_timings.sound(fast, capture_id)):
+                stored = fast
             if quick and not stored:
                 why = quick_problem(video["path"], options)
                 if why is None:
@@ -713,7 +715,8 @@ def analyze(
     *camera_dir* holds the cameras' own bundles; None for ``cameras`` beside *output*.
 
     A request with the option ``quick`` reads a few stretches of each video (:mod:`posetrak.analysis.quick_wand`);
-    a camera timed whole before keeps that timing, and a video too short for it is read whole. *again* names
+    a camera timed whole before keeps that timing, unless only its quick one passes its own checks, and a video too
+    short for it is read whole. *again* names
     videos to read although they have a timing, and *keep* those whose stored timing, quick or whole, will do
     for a request of the whole videos.
 
@@ -794,8 +797,11 @@ def analyze(
     else:
         output.mkdir(parents=True)
         if bundle is None:
+            commits = not session.in_transaction
             for earlier in readable.values():
                 _register_earlier(session, capture_id, earlier["manifest"])
+            if commits:
+                session.commit()  # reading the videos takes minutes, in which others write to the session
             progress(dict(stage="decode"))
             stage = time.monotonic()
             cameras, errors = _time_cameras(

@@ -73,5 +73,13 @@ def own_settings():
 
 
 @pytest.fixture(autouse=True)
+def _own_computer_locks(monkeypatch):
+    """Locks that hold for the whole computer hold for one test only."""
+    path = _STORES / f"locks-{next(_numbers)}"
+    path.mkdir()
+    monkeypatch.setattr("posetrak.db.file_lock.COMPUTER", path)
+
+
+@pytest.fixture(autouse=True)
 def _own_verified_files(monkeypatch):
     monkeypatch.setenv("POSETRAK_VERIFIED_FILES", str(_STORES / f"{next(_numbers)}.db"))

@@ -32,6 +32,7 @@ ARRAYS = ("index", "traces", "evidence", "clock-validation-evidence")
 #: How far the logged start of a recording may be from its start on the beacon's clock, relative to the other
 #: cameras. A confirmed start is good to a few tenths of a second, an unconfirmed one to a few seconds.
 START_TOLERANCE_S = 10.0
+OTHER_TAKE = "so it is of another capture"  # how the reason of a camera left out for that ends
 
 
 @dataclass(frozen=True)
@@ -175,6 +176,12 @@ def register(session, capture_id, bundle, content=None):
         session.execute(f"INSERT INTO camera_timings ({','.join(values)}) VALUES ({','.join('?' * len(values))})",
                         tuple(values.values()))
     return cameras
+
+
+def sound(camera, capture_id):
+    """Whether a ``CameraTiming`` has a fine clock that passes its own checks."""
+    row = combine([camera], capture_id).qualification["cameras"][camera.camera_id]
+    return row["level"] == "fine" and not any(d["reasons"] for d in row["domains"])
 
 
 def stored_camera(session, video_id, input_sha256, check_windows):
@@ -385,13 +392,13 @@ def _other_takes(spans, trusted, started):
             groups.append([key])
     take = max(groups, key=lambda g: (len(trusted & set(g)), len(g)), default=[])
     middle = statistics.median(spans[k][0] for k in take) if take else 0
-    out = {k: f"its video starts {_apart(spans[k][0] - middle)} the others, so it is of another capture"
+    out = {k: f"its video starts {_apart(spans[k][0] - middle)} the others, {OTHER_TAKE}"
            for k in spans if k not in take}
     lead = {k: spans[k][0] - started[k] for k in take if k in started}
     # A member's own value, so that of two cameras one stays.
     usual = statistics.median_low([lead[k] for k in lead if k in trusted] or lead.values()) if lead else 0
     out.update((k, f"by the beacon its video starts {_apart(v - usual)} the time logged for it, "
-                "compared with the others, so it is of another capture")
+                f"compared with the others, {OTHER_TAKE}")
                for k, v in lead.items() if abs(v - usual) > START_TOLERANCE_S)
     return out
 

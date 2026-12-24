@@ -52,7 +52,9 @@ hardware sync signal. The same video also gives camera positions (see
   wand. In camera modes that have not been checked for jumping inside the video, the file is read once from start
   to end, with the same result.
 - **When a quick timing is not enough:** the notes say *beacon not seen long enough for a quick timing* or name
-  another problem. Read that camera's whole video with
+  another problem. The whole video of that camera is then read by itself, while the session is open in the application
+  or on the capture computer: *13_02: reading the whole video, 40 %* in the status bar and on the phone. You can go on working;
+  it waits while a capture is recorded and while the computer runs on battery. Each video is tried once. To read it at once or once more:
   `posetrak -s DB sync analyze --capture 40 --whole --camera LABEL`, or all cameras with **Find again from wand…**
   in the Timing step. A camera timed whole keeps that timing; a later quick analysis never replaces it. A whole
   timing takes the place of a quick one that was selected by itself, never of one you selected.

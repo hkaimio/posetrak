@@ -3,14 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Operator UI of the capture daemon. See api.py for the protocol. The pages, by the address after "#/":
-// the next take (none), the list of captures (captures), one capture (capture/<id>), the cameras (cameras) and
-// the settings (settings). While a take is recorded the recording screen stands in for all of them.
+// the list of captures (captures), one capture (capture/<id>), the next capture, which has no number yet (next),
+// and the settings (settings, settings/<section>). While a capture is recorded the recording screen stands in for
+// all of them; `landing` in store.js says where an address without a page and the end of a recording lead.
 
 import { html, render, useCallback, useEffect, useReducer, useRef, useState } from "./vendor/htm-preact-standalone.js";
 import {
   allCameras, armedCount, blockers, bookmarkOffset, bookmarkRows, captureList, capturePlan, captureState, chosenSetup, copyAlerts,
-  doneTopics, findPlan, formatDuration, formatStorage, generalAlerts, initialState, isTaking, leftOut, offloadSummary, parseRoute,
-  permissions, pressBody, reduce, tileView, topicLabel, uuid4,
+  doneTopics, findPlan, formatDuration, formatStorage, generalAlerts, initialState, isTaking, landing, leftOut, nextIsOpen, offloadSummary,
+  parseRoute, permissions, pressBody, reduce, tileView, topicLabel, uuid4,
 } from "./store.js";
 
 const LEASE_REFRESH_MS = 10_000;
@@ -265,14 +266,18 @@ function CameraTile({ state, cam, children }) {
     </div>`;
 }
 
+// Shows a section of the settings; its address may be the present one already, which is no change for the browser.
+const showSection = (id) => document.getElementById(id)?.scrollIntoView();
+
 // The status of all cameras, on every page. While recording a tap on it does not leave the screen.
 function CameraWall({ state, link }) {
   const tiles = allCameras(state).map((cam) => html`<${CameraTile} key=${cam.label} state=${state} cam=${cam} />`);
   if (!tiles.length) return html`<p class="muted">No cameras configured.</p>`;
-  return link ? html`<a class="wall short" href="#/cameras" aria-label="Cameras">${tiles}</a>` : html`<div class="wall short">${tiles}</div>`;
+  return link ? html`<a class="wall short" href="#/settings/cameras" aria-label="Cameras" onClick=${() => showSection("cameras")}>${tiles}</a>` : html`<div class="wall short">${tiles}</div>`;
 }
 
-function CamerasPage({ state, perms, overrides, act }) {
+// All there is to know of each camera, its mode, and what can be done with it.
+function Cameras({ state, perms, overrides, act }) {
   return html`
     <div class="wall">
       ${allCameras(state).map((cam) => {
@@ -290,7 +295,7 @@ function CamerasPage({ state, perms, overrides, act }) {
               <div class="actions">
                 ${cam.enabled && cam.state === "fault" && html`<button class="small" onClick=${() => act.camera(cam.label, "override", { recording: true })}>It is recording</button>`}
                 ${cam.enabled && html`<button class="small" onClick=${() => act.camera(cam.label, "manual")}>By hand</button>`}
-                <button class="small" onClick=${() => act.camera(cam.label, "enabled", { enabled: !cam.enabled })}>${cam.enabled ? "Leave out" : "Take in"}</button>
+                <button class="small" onClick=${() => act.camera(cam.label, "enabled", { enabled: !cam.enabled })}>${cam.enabled ? "Leave out" : "Use again"}</button>
               </div>`}
           <//>`;
       })}
@@ -309,6 +314,7 @@ function Videos({ state, capture, cameras, perms, act }) {
   const left = offload.incomplete?.find((c) => c.capture_id === capture.id)?.cameras ?? {};
   const labels = [...new Set([...cameras.map((c) => c.camera), ...Object.keys(copy?.cameras ?? {})])].sort();
   const free = perms.mine && !offload.busy;
+  const fresh = !copy && state.captureId === capture.id && state.phase === "stopped"; // nothing was copied yet
   return html`
     <h2>Videos</h2>
     ${copyAlerts(state, capture.id).filter((a) => !a.camera).map((a) => html`<div class="banner bad">${a.message}</div>`)}
@@ -321,12 +327,13 @@ function Videos({ state, capture, cameras, perms, act }) {
       ${labels.map((label) => {
         const cam = cameras.find((c) => c.camera === label);
         const now = copy?.cameras[label];
-        const coming = now && !["done", "failed", "skipped"].includes(now.state);
+        const away = now?.state === "away"; // it goes on when the camera is back, which nobody can promise
+        const coming = now && !away && !["done", "failed", "skipped"].includes(now.state);
         const bad = !coming && cam && !["video", "skipped"].includes(cam.state);
         const why = coming || cam?.state === "skipped" ? null : now?.error ?? cam?.reason;
         return html`
           <div key=${label} class=${`offload-cam ${bad ? "failed" : ""}`}>
-            <strong>${label}</strong> ${bad && "✗ "}${!bad && cam?.state === "video" && !coming && "✓ "}${coming || !cam ? OFFLOAD_STATE[now.state] : cam.state === "video" ? "copied" : cam.word}
+            <strong>${label}</strong> ${bad && "✗ "}${!bad && cam?.state === "video" && !coming && "✓ "}${coming || away || !cam ? OFFLOAD_STATE[now.state] : { video: "copied", skipped: "no video will come" }[cam.state] ?? cam.word}
             ${now?.state === "copying" && html`<span class="muted"> ${MB(now.bytes_done)} of ${MB(now.bytes_total)}</span>`}
             ${why && html`<div class=${bad ? "fault-text" : "muted"}>${why}</div>`}
             ${Object.entries(left[label]?.partial ?? {}).map(([f, n]) => html`<div class="muted">${f.split("/").pop()}: ${MB(n)} copied</div>`)}
@@ -336,18 +343,54 @@ function Videos({ state, capture, cameras, perms, act }) {
                 ${v.file}: ${v.mode ?? "no mode"}${v.status === "ok" ? "" : ` (${v.status.replaceAll("_", " ")})`}${v.deleted ? " – deleted from the camera" : ""}${v.notes ? ` – ${v.notes}` : ""}
               </div>`;
             })}
+            ${!coming && cam?.state === "skipped" && html`<button class="small" disabled=${!perms.mine} onClick=${() => act.skipCamera(capture, cam, false)}>Undo</button>`}
+            ${bad && !fresh && html`<button class="small" disabled=${!perms.mine} onClick=${() => act.skipCamera(capture, cam, true)}>No video will come</button>`}
           </div>`;
       })}
     </div>
     ${free && Object.keys(left).length > 0
       ? html`<p>Make sure that ${Object.keys(left).join(", ")} is on, then copy.</p><button class="primary" onClick=${() => act.resumeCopy(capture.id)}>Copy the missing videos</button>`
-      : free && !copy && !offload.auto && state.captureId === capture.id && state.phase === "stopped"
+      : free && fresh && !offload.auto
         ? html`<button class="primary" onClick=${act.copyNow}>Copy the videos now</button>`
         : !offload.busy && cameras.some((c) => ["missing", "copy_failed"].includes(c.state)) && !Object.keys(left).length &&
           html`<p>Add the missing videos on the computer.</p>`}`;
 }
 
-function Timing({ state, id, onRetry }) {
+// When a beacon or wand was surveyed: a local time, or only a date.
+const surveyedAt = (t) => t.surveyed && (t.surveyed.includes("T") ? new Date(t.surveyed).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })
+  : new Date(`${t.surveyed}T12:00`).toLocaleDateString([], { dateStyle: "medium" }));
+
+// What there is to know of a beacon or wand beside its name.
+const targetFacts = (t) => [t.beacon ? "beacon" : "wand", t.markers.length > 0 && `markers ${t.markers.join(", ")}`,
+  t.surveyed && `surveyed ${surveyedAt(t)}`, t.led_error != null && `largest LED error ${t.led_error.toFixed(2)} of the LED spacing`].filter(Boolean).join(" · ");
+
+// What the next capture will be timed with. None is a warning only: the capture can be recorded all the same.
+function TimingSource({ target }) {
+  return target
+    ? html`<p>Timing from ${target.beacon ? "beacon" : "wand"} <b>${target.id}</b></p>`
+    : html`
+        <div class="banner warn"><strong>⚠ No beacon or wand is chosen</strong>
+          The cameras will not be timed. You can record all the same. <a href="#/settings/timing">Choose one</a></div>`;
+}
+
+// The choice of the beacon or wand, from those the computer knows.
+function TargetPick({ state, perms, act }) {
+  const [targets, setTargets] = useState(null);
+  useRead(state.connected ? "/timing-targets" : null, setTargets, [state.target?.id]);
+  return html`
+    ${!state.target && html`<p class="fault-text">⚠ None is chosen: captures will not be timed.</p>`}
+    <div role="radiogroup" aria-label="Beacon or wand">
+      ${(targets ?? []).map(
+        (t) => html`
+          <button key=${t.id} class="choice" role="radio" aria-checked=${t.chosen} disabled=${!perms.mine || t.chosen} onClick=${() => act.target(t.id)}>
+            <b>${t.chosen ? "✓ " : ""}${t.id}</b><div class="muted">${targetFacts(t)}</div>${t.note && html`<div>⚠ ${t.note}</div>`}
+          </button>`,
+      )}
+    </div>
+    <p class="muted">${targets?.length === 0 ? "The computer knows no beacon or wand. Survey one there first." : "The choice is for captures started from now on. Earlier captures keep theirs."}</p>`;
+}
+
+function Timing({ state, id, target, onRetry }) {
   const view = state.timing?.[id];
   if (!view) return null;
   return html`
@@ -357,10 +400,28 @@ function Timing({ state, id, onRetry }) {
       ${view.step && html`<div class="muted">${view.step}</div>`}
       ${view.percent != null && html`<div class="progress"><div style=${`width:${view.percent}%`}></div></div>`}
       ${view.advice && html`<div class="advice">${view.advice}</div>`}
+      ${target && html`<div>Timed with <b>${target.id}</b> <span class="muted">${targetFacts(target)}</span></div>`}
       ${view.cameras.map((c) => html`<div key=${c.camera}>${c.camera} <span class="muted">${c.state}</span></div>`)}
     </div>
     ${view.can_retry && html`<button class="small" onClick=${() => onRetry(id)}>Retry</button>`}`;
 }
+
+// The path of a folder on the computer: a tap selects all of it. Copying goes through the selection, as the
+// browser's clipboard is closed to a page served over plain http.
+function FolderPath({ path }) {
+  const text = useRef(null);
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    getSelection().selectAllChildren(text.current);
+    setCopied(document.execCommand("copy"));
+  };
+  return html`<div class="path"><code ref=${text}>${path}</code><button class="small" onClick=${copy}>${copied ? "✓ Copied" : "Copy"}</button></div>`;
+}
+
+// Where the videos of the coming captures go.
+const Destination = ({ offload }) =>
+  !offload.available ? html`<p class="muted">Copying is not set up on the computer: the videos stay on the cameras.</p>`
+    : offload.destination && html`<p class="muted">Captures go to this folder on the computer${offload.auto ? "" : ", when you copy them"}:</p><${FolderPath} path=${offload.destination} />`;
 
 // Whether the capture's folder can be copied to another computer as it is.
 function FolderLine({ view, onWrite }) {
@@ -383,12 +444,12 @@ function bookmarkName(state, b) {
   return topic && b.note ? `${topic} – ${b.note}` : topic || b.note || "Bookmark";
 }
 
-// The bookmarks of the take, newest first, in a box that scrolls by itself.
+// The bookmarks of the capture, newest first, in a box that scrolls by itself.
 function LiveBookmarks({ state, canPress, onUndo, onNote }) {
   const rows = bookmarkRows(state);
   return html`
     <div class="live-bookmarks">
-      ${!rows.length && html`<div class="muted">No bookmarks in this take yet</div>`}
+      ${!rows.length && html`<div class="muted">No bookmarks yet</div>`}
       ${rows.map(
         (b, i) => html`
           <div key=${b.id} class="bookmark-row">
@@ -432,7 +493,7 @@ function PlanButtons({ state, canPress, onPress }) {
     </div>`;
 }
 
-// Between takes: the plan the next capture gets, one or none. It holds for one capture only.
+// Before START: the plan the next capture gets, one or none. It holds for one capture only.
 function PlanPick({ state, canEdit, onPick }) {
   if (!state.plans.length) return null;
   return html`
@@ -488,16 +549,17 @@ function NoteSheet({ bookmark, onSave, onClose }) {
     </div>`;
 }
 
+// The cameras whose mode a person has to set, each ticked when it is done. Arming asks for them.
 function Checklist({ items, canControl, onTick }) {
   if (!items.length) return null;
   return html`
-    <h2>Checklist</h2>
+    <h2>${items.some((i) => !i.done) && "⚠ "}Set by hand, then tick</h2>
     <div class="checklist">
       ${items.map(
         (i) => html`
           <label key=${i.id}>
             <input type="checkbox" checked=${i.done} disabled=${!canControl} onChange=${(e) => onTick(i.id, e.target.checked)} />
-            <span>${i.label}${i.camera ? html` <span class="muted">(${i.camera})</span>` : ""}</span>
+            <span>${i.label}</span>
           </label>`,
       )}
     </div>`;
@@ -517,19 +579,32 @@ const Connection = ({ state }) =>
 
 const toDo = (state) => captureList(state).filter((c) => captureState(state, c).level === "need").length;
 
-const PHASE = { idle: "Not armed", arming: "Arming…", armed: "Armed", stopped: "Stopped" };
-const TITLE = { captures: "Captures", capture: "Capture", cameras: "Cameras", settings: "Settings" };
+const PHASE = { arming: "arming…", armed: "armed" };
 
-function PageTop({ state, route }) {
+// The same on every page, with the page one is on marked.
+function PageTop({ state, page }) {
   const count = toDo(state);
-  const number = route.page === "capture" && captureList(state).find((c) => c.id === route.id)?.number;
+  const here = (name) => (page === name ? "page" : null);
   return html`
     <nav class="top">
-      ${route.page !== "take" && html`<a class="nav" href="#/">‹ Take</a>`}
-      <h1>${route.page === "take" ? PHASE[state.phase] ?? state.phase : TITLE[route.page]}${number && ` ${number}`}</h1>
-      ${route.page !== "captures" && html`<a class=${`nav ${count ? "need" : ""}`} href="#/captures">${count ? `⚠ ${count} to do` : "Captures"}</a>`}
-      ${route.page === "take" && html`<a class="nav" href="#/settings">Settings</a>`}
+      <a class=${`nav ${count ? "need" : ""}`} href="#/captures" aria-current=${here("captures")}>Captures${count > 0 && ` · ⚠ ${count} to do`}</a>
+      <a class="nav" href="#/settings" aria-current=${here("settings")}>Settings</a>
     </nav>`;
+}
+
+// At the bottom of the pages other than the next capture's: the way to that page. It arms the cameras, and once
+// they are being armed it only leads there, also for those who are not in control.
+function NextBar({ state, perms, busy, act, arm }) {
+  if (nextIsOpen(state)) return html`<div class="bottom"><a class="nav open" href="#/next">Go to the next capture · ${PHASE[state.phase]}</a></div>`;
+  if (!arm) return null;
+  return html`
+    <div class="bottom">
+      ${!perms.mine
+        ? html`<${LeaseBar} state=${state} onTake=${act.takeLease} />`
+        : html`
+            ${state.offload.busy && html`<span class="muted">The cameras can be armed when the videos are copied.</span>`}
+            <button class="primary main" disabled=${busy || !perms.canArm} onClick=${act.armNext}>Arm for next capture</button>`}
+    </div>`;
 }
 
 // The time of day a capture started, with the date when that is not today.
@@ -549,38 +624,42 @@ function CaptureRow({ state, capture }) {
     </a>`;
 }
 
-function CapturesPage({ state }) {
+function CapturesPage(props) {
+  const { state } = props;
   const list = captureList(state);
   const n = toDo(state);
   return html`
     <p class="muted">${!state.captures ? "Reading…" : !list.length ? "No captures yet." : n ? `${n} of ${list.length} need you.` : "Nothing to do."}</p>
     <div class="capture-list">${list.map((c) => html`<${CaptureRow} key=${c.id} state=${state} capture=${c} />`)}</div>
-    <p class="muted">These are the captures of the session the computer records into now. Those of other sessions are not listed.</p>`;
+    <p class="muted">These are the captures of the session the computer records into now. Those of other sessions are not listed.</p>
+    <${NextBar} ...${props} arm=${true} />`;
 }
 
-function CapturePage({ state, id, perms, act, onNote }) {
+function CapturePage(props) {
+  const { state, id, perms, act, onNote } = props;
   const capture = captureList(state).find((c) => c.id === id);
-  const [cameras, setCameras] = useState([]);
+  const [{ videos, folder, target }, setDetails] = useState({ videos: [] });
   const [marks, setMarks] = useState([]);
   const [edit, setEdit] = useState(null);
-  useRead(state.connected ? `/captures/${encodeURIComponent(id)}/videos` : null, setCameras, [state.captures]);
+  useRead(state.connected ? `/captures/${encodeURIComponent(id)}` : null, setDetails, [state.captures, state.timing?.[id]?.word]);
   const live = state.bookmarks.captureId === id;
   useRead(state.connected && !live ? `/bookmarks?capture_id=${encodeURIComponent(id)}` : null, setMarks, [state.changed]);
   // The text being typed is given up once it is stored.
   useEffect(() => setEdit((e) => (e && e.label.trim() === capture?.label && e.notes.trim() === capture?.notes ? null : e)), [capture?.label, capture?.notes]);
-  if (!capture) return html`<p class="muted">${state.captures ? "This capture is not in the computer's session." : "Reading…"}</p><a class="nav" href="#/captures">All captures</a>`;
+  if (!capture) return html`<p class="muted">${state.captures ? "This capture is not in the computer's session." : "Reading…"}</p>`;
   const plan = findPlan(state.plans, capture.plan_id);
   return html`
-    <div class="muted">${[captureTime(capture), capture.label, plan?.name].filter(Boolean).join(" · ")}</div>
+    <h1>Capture ${capture.number} <span class="muted">${[captureTime(capture), capture.label, plan?.name].filter(Boolean).join(" · ")}</span></h1>
     <div class="now"><${StateWord} state=${captureState(state, capture)} /></div>
-    <${Videos} state=${state} capture=${capture} cameras=${cameras} perms=${perms} act=${act} />
-    <${Timing} state=${state} id=${id} onRetry=${act.retryTiming} />
+    <${Videos} state=${state} capture=${capture} cameras=${videos} perms=${perms} act=${act} />
+    <${Timing} state=${state} id=${id} target=${target} onRetry=${act.retryTiming} />
     <${BookmarkList} state=${state} capture=${capture} list=${live ? state.bookmarks.list : marks} canEdit=${perms.mine} onNote=${onNote} />
     <h2>Name and comments</h2>
     <${CaptureInfo} info=${edit ?? capture} setInfo=${setEdit} canEdit=${perms.mine} />
     ${edit && html`<button class="primary small" disabled=${!perms.mine} onClick=${() => act.saveInfo(id, edit)}>Save</button>`}
+    ${folder && html`<h2>Folder on the computer</h2><${FolderPath} path=${folder} />`}
     <${FolderLine} view=${state.folders[id]} onWrite=${() => act.writeFolder(id, state.folders[id])} />
-    <a class="nav" href="#/captures">All captures</a>`;
+    <${NextBar} ...${props} arm=${true} />`;
 }
 
 function CaptureInfo({ info, setInfo, canEdit }) {
@@ -592,8 +671,10 @@ function CaptureInfo({ info, setInfo, canEdit }) {
     </div>`;
 }
 
-function SettingsPage({ state, perms, setup, act }) {
+function SettingsPage(props) {
+  const { state, perms, setup, act, section } = props;
   const { offload, modes } = state;
+  useEffect(() => section && showSection(section), [section]);
   return html`
     <h2>Control</h2>
     ${perms.mine ? html`<p>✓ This device is in control.</p>` : html`<${LeaseBar} state=${state} onTake=${act.takeLease} />`}
@@ -605,10 +686,13 @@ function SettingsPage({ state, perms, setup, act }) {
           ${modes.setups.map((s) => html`<option key=${s} value=${s}>${s}</option>`)}
         </select>
       </label>`}
-    <${Checklist} items=${state.checklist} canControl=${perms.mine} onTick=${act.tick} />
+    <h2 id="cameras">Cameras</h2>
+    <${Cameras} ...${props} />
+    <h2 id="timing">Beacon or wand for the timing</h2>
+    <${TargetPick} state=${state} perms=${perms} act=${act} />
+    <h2>Copying</h2>
     ${offload.available &&
     html`
-      <h2>Copying</h2>
       <label class="auto-offload">
         <input type="checkbox" checked=${offload.auto} disabled=${!perms.mine || offload.busy} onChange=${(e) => act.auto(e.target.checked)} />
         <span>Copy the videos to this computer after stopping</span>
@@ -617,22 +701,22 @@ function SettingsPage({ state, perms, setup, act }) {
         <input type="checkbox" checked=${offload.delete_after} disabled=${!perms.mine || offload.busy} onChange=${(e) => act.deleteAfter(e)} />
         <span>Delete a video from its camera once its copy has been checked</span>
       </label>`}
-    <a class="nav" href="#/cameras">Cameras and their modes</a>`;
+    <${Destination} offload=${offload} />
+    <${NextBar} ...${props} />`;
 }
 
-// Between takes: the cameras, what keeps them from being ready, the next take's name, and one main button.
-function TakePage({ state, perms, busy, setup, next, setNext, act }) {
+// The capture to come: what keeps the cameras from being ready, its name, and one main button.
+function NextPage({ state, perms, busy, setup, next, setNext, act }) {
   const armed = state.phase === "armed";
   const problems = blockers(state);
-  const open = state.checklist.filter((i) => !i.done).length;
-  const last = captureList(state)[0];
   const n = armedCount(state);
   const can = perms.mine && !busy;
   return html`
+    <h1>Next capture <span class="muted">${PHASE[state.phase] ?? "not armed"}${state.modes.setups.length > 1 && ` · ${setup}`}</span></h1>
     ${problems.length > 0 &&
     html`
       <div class="banner bad">
-        <strong>${armed ? "These will not record" : state.phase === "stopped" ? "Look at these cameras" : "Not ready"}</strong>
+        <strong>${armed ? "These will not record" : "Not ready"}</strong>
         ${problems.map(
           (p) => html`
             <div key=${p.label} class="problem">${p.label}: ${p.why}
@@ -643,27 +727,25 @@ function TakePage({ state, perms, busy, setup, next, setNext, act }) {
     ${leftOut(state).map(
       (c) => html`
         <div key=${c.label} class="left-out"><span>– ${c.label} is left out</span>
-          <button class="small" disabled=${!can} onClick=${() => act.takeIn(c.label)}>Take ${c.label} in</button></div>`,
+          <button class="small" disabled=${!can} onClick=${() => act.takeIn(c.label)}>Use ${c.label} again</button></div>`,
     )}
-    ${open > 0 && html`<a class="nav need" href="#/settings">⚠ Checklist: ${open} open</a>`}
-    <h2>Next capture${state.modes.setups.length > 1 ? ` · ${setup}` : ""}</h2>
+    <${Checklist} items=${state.checklist} canControl=${perms.mine} onTick=${act.tick} />
+    <${TimingSource} target=${state.target} />
     <${CaptureInfo} info=${next} setInfo=${setNext} canEdit=${perms.mine} />
     <${PlanPick} state=${state} canEdit=${perms.mine} onPick=${act.pickPlan} />
-    ${last && html`<h2>Last capture</h2><${CaptureRow} state=${state} capture=${last} />`}
+    <${Destination} offload=${state.offload} />
     <div class="bottom">
       ${!perms.mine
         ? html`<${LeaseBar} state=${state} onTake=${act.takeLease} />`
         : armed
           ? html`
-              <button class="small" disabled=${busy} onClick=${act.arm}>Re-check cameras</button>
+              <button class="small" disabled=${busy} onClick=${act.arm}>Check the cameras again</button>
               <button class="go" disabled=${busy || !n} onClick=${act.start}>START ${n} camera${n === 1 ? "" : "s"}</button>`
-          : html`
-              ${state.offload.busy && html`<span class="muted">The cameras can be armed when the videos are copied.</span>`}
-              <button class="primary main" disabled=${busy || !perms.canArm} onClick=${act.arm}>${state.phase === "stopped" ? "Arm for next take" : "Arm cameras"}</button>`}
+          : html`<button class="primary main" disabled=${busy || !perms.canArm} onClick=${act.arm}>${state.phase === "arming" ? "Arming…" : "Arm cameras"}</button>`}
     </div>`;
 }
 
-// From START to the end of STOP: this take and nothing else. It fills the screen; the topics and the bookmarks
+// From START to the end of STOP: this capture and nothing else. It fills the screen; the topics and the bookmarks
 // scroll in boxes of their own, so that BOOKMARK and STOP stay where they are.
 function RecordingScreen({ state, perms, busy, elapsed, asked, act, onNote, dispatch }) {
   const recording = state.phase === "recording";
@@ -686,6 +768,28 @@ function RecordingScreen({ state, perms, busy, elapsed, asked, act, onNote, disp
     </div>`;
 }
 
+const NO_INFO = { label: "", notes: "" };
+
+// Name and comments typed for the next capture, kept over a reload of the page until START.
+function useNextInfo() {
+  const [info, setInfo] = useState(() => {
+    try {
+      return { ...NO_INFO, ...JSON.parse(sessionStorage.getItem("posetrak.next")) };
+    } catch {
+      return NO_INFO;
+    }
+  });
+  const change = useCallback((value) => {
+    setInfo(value);
+    try {
+      sessionStorage.setItem("posetrak.next", JSON.stringify(value));
+    } catch {
+      // without storage it lasts as long as the page
+    }
+  }, []);
+  return [info, change];
+}
+
 function App() {
   const { state, dispatch, error, setError, refresh } = useDaemon();
   const route = useRoute();
@@ -695,7 +799,7 @@ function App() {
   const [overrides, setOverrides] = useState({});
   const [noteFor, setNoteFor] = useState(null);
   const [ask, setAsk] = useState(null);
-  const [next, setNext] = useState({ label: "", notes: "" }); // name and comments of the next capture
+  const [next, setNext] = useNextInfo();
   const taking = isTaking(state);
   const elapsed = useRecordingTimer(state.phase, state.recordingS);
   usePressQueue(state, dispatch, setError);
@@ -703,7 +807,14 @@ function App() {
   useWakeLock(state.phase === "recording");
   useRead(state.connected && !taking ? "/captures" : null, (captures) => dispatch({ type: "captures", captures }),
     [state.phase, state.changed, state.offload.busy, JSON.stringify(state.offload.videos), state.capture]);
-  // A question or note opened between takes does not stay over a take that another phone starts, nor the other way.
+  const phaseBefore = useRef(null);
+  useEffect(() => {
+    if (!state.loaded) return;
+    const to = landing(phaseBefore.current, state, route.page);
+    phaseBefore.current = state.phase;
+    if (to) location.replace(to);
+  }, [state.loaded, state.phase, state.captureId, route.page]);
+  // A question or note does not stay over the recording screen when another phone starts, nor the other way.
   useEffect(() => (setAsk(null), setNoteFor(null)), [taking]);
 
   const run = useCallback(
@@ -728,7 +839,7 @@ function App() {
     const picked = Object.fromEntries(Object.entries(overrides).filter(([, m]) => m));
     const r = await call("POST", "/capture/arm", { setup: chosen, modes: picked });
     // What the cameras and the checklist lack is shown from the daemon's state, on every phone.
-    if (!r.ready && !Object.keys(r.problems).length && !r.open_checklist.length) throw new Error("Not ready. Is a camera taken in?");
+    if (!r.ready && !Object.keys(r.problems).length && !r.open_checklist.length) throw new Error("Not ready. Is every camera left out?");
   };
   const enable = (label, enabled) => call("POST", `/cameras/${encodeURIComponent(label)}/enabled`, { enabled });
   const lease = (takeover) => post("/lease", { label: clientLabel, takeover });
@@ -743,6 +854,10 @@ function App() {
     takeLease: (takeover) =>
       takeover ? setAsk({ title: `Take control from ${state.lease.label ?? "the other device"}?`, yes: "Take control", run: () => lease(true) }) : lease(false),
     arm: () => run(armNow),
+    armNext: () => {
+      location.hash = "#/next";
+      run(armNow);
+    },
     // One tap leaves the camera out, and arms the others when it was the only one in the way.
     without: (label, last) =>
       run(async () => {
@@ -757,7 +872,7 @@ function App() {
     start: () =>
       run(async () => {
         await call("POST", "/capture/start", next); // what failed is shown by the cameras
-        setNext({ label: "", notes: "" });
+        setNext(NO_INFO);
       }),
     stop: () =>
       run(async () => {
@@ -781,6 +896,13 @@ function App() {
     copyNow: () => post("/capture/offload"),
     cancelCopy: () => post("/offload/cancel"),
     resumeCopy: (capture_id) => post("/offload/resume", { capture_id }),
+    skipCamera: ({ id, number }, { camera, camera_id }, skipped) => {
+      const send = () => post(`/captures/${encodeURIComponent(id)}/skip-camera`, { camera_id, skipped });
+      if (!skipped) return send();
+      return setAsk({ title: `No video of ${camera} will come?`, yes: "No video will come", run: send,
+        text: `Capture ${number} is then complete without it. You can undo this on the same page.` });
+    },
+    target: (id) => run(() => call("PUT", "/timing-target", { id })),
     retryTiming: (id) => post(`/wand/${encodeURIComponent(id)}/retry`),
     writeFolder: (id, view) => {
       const write = () => post(`/folder/${encodeURIComponent(id)}/write`);
@@ -809,20 +931,20 @@ function App() {
   const common = { state, perms, busy, act };
   const page = taking
     ? html`<${RecordingScreen} ...${common} elapsed=${elapsed} asked=${stopAsked} onNote=${setNoteFor} dispatch=${dispatch} />`
-    : route.page === "captures" ? html`<${CapturesPage} state=${state} />`
+    : !state.loaded || !route.page ? null
+    : route.page === "captures" ? html`<${CapturesPage} ...${common} />`
     : route.page === "capture" ? html`<${CapturePage} key=${route.id} ...${common} id=${route.id} onNote=${setNoteFor} />`
-    : route.page === "cameras" ? html`<${CamerasPage} ...${common} overrides=${overrides} />`
-    : route.page === "settings" ? html`<${SettingsPage} ...${common} setup=${chosen} />`
-    : html`<${TakePage} ...${common} setup=${chosen} next=${next} setNext=${setNext} />`;
+    : route.page === "settings" ? html`<${SettingsPage} ...${common} setup=${chosen} overrides=${overrides} section=${route.id} />`
+    : html`<${NextPage} ...${common} setup=${chosen} next=${next} setNext=${setNext} />`;
   return html`
     <main class=${taking ? "recording" : "page"}>
       ${!taking && !state.connected && html`<${Connection} state=${state} />`}
       ${error &&
       html`<div class="banner bad"><div class="row"><span>${error}</span><button class="small" onClick=${() => setError(null)}>OK</button></div></div>`}
       ${generalAlerts(state).map((a) => html`<div class="banner bad" key=${a.kind}><strong>⚠ ${a.kind.replaceAll("_", " ")}</strong>${a.message}</div>`)}
-      ${!taking && html`<${PageTop} state=${state} route=${route} />`}
-      ${!taking && route.page !== "cameras" && html`<${CameraWall} state=${state} link=${true} />`}
-      ${page}
+      ${!taking && html`<${PageTop} state=${state} page=${route.page} />`}
+      ${!taking && html`<${CameraWall} state=${state} link=${true} />`}
+      ${taking ? page : html`<div class="content" key=${route.page}>${page}</div>`}
     </main>
     ${noteFor && html`<${NoteSheet} bookmark=${noteFor} onSave=${saveNote} onClose=${() => setNoteFor(null)} />`}
     ${ask && html`<${AskSheet} ask=${ask} onClose=${() => setAsk(null)} />`}`;

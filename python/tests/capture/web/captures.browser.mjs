@@ -2,7 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// After a take: just stopped, copying, a camera missing, timing, all ready, the list, and every page after a reload.
+// After STOP: copying, a camera missing or given up, timing, all ready, the list, the settings with the beacon, and every
+// page after a reload.
 
 import assert from "node:assert/strict";
 import { camera, main, phone, sleep } from "./harness.mjs";
@@ -10,11 +11,10 @@ import { camera, main, phone, sleep } from "./harness.mjs";
 main(async () => {
   const a = await phone();
   await a.tap("Take control");
-  await a.go("#/captures");
-  await a.see("No captures yet");
-  await a.go("#/");
   for (const label of ["cam0", "cam1"]) await camera(label, { delay: 2 });
-  await a.tap("Arm cameras");
+  await a.tap("Arm for next capture");
+  await a.see("No beacon or wand is chosen"); // a warning that stops nobody
+  await a.wait(`[...document.querySelectorAll(".path code")].some((c) => c.textContent.endsWith("videos"))`);
   await a.tap("START 3 cameras");
   await a.tap("BOOKMARK");
 
@@ -26,11 +26,12 @@ main(async () => {
   await a.tap("STOP");
   await a.tap("Yes, stop");
 
-  // Just stopped, then copying: the capture is one tap from the page.
-  await a.see("LAST CAPTURE");
-  await a.see("Copying videos");
-  await a.js(`document.querySelector(".capture-row").click()`);
+  // Just stopped, then copying: the capture's page, with the path of its folder.
   await a.see("Capture 1");
+  await a.see("Copying videos");
+  await a.wait(`document.querySelector(".path code")?.textContent.endsWith("capture-001")`);
+  await a.tap("Copy"); // selects it, whether or not the browser lets the page copy
+  assert.match(await a.js("getSelection().toString()"), /capture-001$/);
   await a.see("copying");
   await a.see("Cancel copying");
   const page = await a.js("location.hash");
@@ -44,6 +45,18 @@ main(async () => {
   await a.see("✓ copied");
   assert.equal(await a.js(`document.querySelector(".now .mark").textContent`), "⚠ To do");
   await a.see("⚠ 1 to do");
+
+  // No video will come: asked in the page, no longer to do, and undone.
+  await a.tap("No video will come");
+  await a.see("No video of cam2 will come?");
+  await a.tap("Cancel");
+  await a.tap("No video will come");
+  await a.js(`document.querySelector(".sheet .primary").click()`);
+  await a.see("✓ Videos copied");
+  await a.missing("to do");
+  await a.reload();
+  await a.tap("Undo");
+  await a.see("Video of cam2 missing");
   await a.js(`[...document.querySelectorAll("a.nav")].find((l) => l.textContent.includes("to do")).click()`);
   await a.see("1 of 1 need you");
   await a.see("⚠ To do");
@@ -53,21 +66,20 @@ main(async () => {
   await a.see("Capture 1");
   assert.equal(await a.js("location.hash"), page);
 
-  // The name, on two phones, and a note on a bookmark of a capture that is no longer the newest take.
+  // The name, on two phones, and a note on a bookmark of a capture that is no longer the newest.
   const b = await phone();
   await b.go(page);
-  await a.go("#/");
-  await a.tap("Arm for next take");
+  await a.tap("Arm for next capture");
   await a.see("Record without cam2");
   await a.tap("Record without cam2");
   await a.see("START 2 cameras");
   await a.go(page);
-  await a.js(`(() => { const i = document.querySelector("input[type=text]"); i.value = "Walk"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await a.type("[aria-label=Name]", "Walk");
   await a.tap("Save");
-  await b.wait(`document.querySelector("input[type=text]")?.value === "Walk"`);
+  await b.wait(`document.querySelector("[aria-label=Name]")?.value === "Walk"`);
   await a.wait(`![...document.querySelectorAll("button")].some((x) => x.textContent === "Save")`);
   await a.tap("00:0");
-  await a.js(`(() => { const i = document.querySelector(".note-input"); i.value = "grip"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await a.type(".note-input", "grip");
   await a.js(`[...document.querySelectorAll(".sheet button")].find((x) => x.textContent === "Save").click()`);
   for (const p of [a, b]) await p.see("grip");
 
@@ -96,15 +108,37 @@ main(async () => {
   await a.see("✓ All ready");
   assert.doesNotMatch(await a.text(), /internal_reason|domain0|none_timing|null|undefined/);
 
-  // Cameras and settings: each on its own page after a reload; the page asks by itself before deleting.
-  await a.go("#/cameras");
+  // The cameras are a section of the settings, which a tap on the tiles shows, also from the settings themselves.
+  const shown = (section) => a.wait(`(({ top }) => top >= -1 && top < innerHeight)(document.getElementById("${section}").getBoundingClientRect())`);
+  await a.js(`document.querySelector("a.wall").click()`);
+  await a.at("#/settings/cameras$");
+  await shown("cameras");
   await a.reload();
+  await shown("cameras");
+  await a.js(`scrollTo(0, 0); document.querySelector("a.wall").click()`);
+  await shown("cameras");
   await a.see("By hand");
-  await a.tap("Take in");
+  await a.tap("Use again");
   await a.wait(`!document.body.innerText.includes("left out")`);
-  await a.go("#/settings");
-  await a.reload();
   await a.see("This device is in control");
+  await a.missing("Checklist");
+
+  // A beacon is chosen by the phone in control; both phones and the next capture's page show it.
+  await b.go("#/settings/timing");
+  await b.see("beacon-58-59-20261221-081807");
+  await b.wait("scrollY > 0");
+  await b.open("#/settings/timing"); // the section stays in view when the list of beacons has been read
+  await b.see("beacon-58-59-20261221-081807");
+  await b.wait("scrollY > 0");
+  assert.equal(await b.count(".choice:not(:disabled)"), 0);
+  await a.see("beacon · markers 58, 59 · surveyed ");
+  await a.see("largest LED error 0.14 of the LED spacing");
+  await a.tap("beacon-58-59-20261221-081807");
+  for (const p of [a, b]) await p.see("✓ beacon-58-59-20261221-081807");
+  await a.reload();
+  await a.see("✓ beacon-58-59-20261221-081807");
+  await b.go("#/next");
+  await b.see("Timing from beacon beacon-58-59-20261221-081807");
   const box = `document.querySelectorAll(".auto-offload input")[1]`;
   await a.js(`${box}.click()`);
   await a.see("Delete videos from the cameras?");
@@ -113,6 +147,12 @@ main(async () => {
   await a.js(`${box}.click()`);
   await a.tap("Delete after copying");
   await a.wait(`${box}.checked`);
+
+  // A camera whose mode is set by hand is asked for on the next capture's page.
+  await a.go("#/next");
+  await a.inject(`state.checklist = [{ id: "mode:cam1", label: "cam1: set the camera to 4K 120", camera: "cam1", done: false }];`);
+  await a.see("cam1: set the camera to 4K 120");
+  assert.equal(await a.count(".checklist input:not(:disabled)"), 1);
   await a.js("history.back()");
   await a.see("By hand");
 

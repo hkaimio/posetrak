@@ -2,7 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// Taking: a camera that is off, ready, recording with and without a plan, the stop question, two phones, reload.
+// From arming to STOP: a camera that is off, the name, recording with and without a plan, the stop question, and
+// the capture's page after it, on two phones and over reloads.
 
 import assert from "node:assert/strict";
 import { camera, main, phone, sleep } from "./harness.mjs";
@@ -12,25 +13,29 @@ const asking = ".stop-ask";
 
 main(async () => {
   const a = await phone();
-  await a.see("Not armed");
+  await a.at("#/captures$"); // nothing is armed: an address without a page is the list
+  await a.see("No captures yet");
   await a.tap("Take control");
 
   // A camera that is off: named where it can be left out, never left out by itself, and taken in again as easily.
   await camera("cam2", { on: false });
   await a.see("○ off");
-  await a.tap("Arm cameras");
+  await a.tap("Arm for next capture");
+  await a.at("#/next$");
   await a.see("Not ready");
   await a.see("cam2: link down");
   assert.match(await a.js(`document.querySelector(".problem button").textContent`), /^Record without cam2$/);
   await a.reload();
+  await a.at("#/next$");
   await a.see("cam2: link down");
   await a.tap("Record without cam2");
   await a.see("START 2 cameras");
   const b = await phone();
+  await b.at("#/next$"); // armed: an address without a page is the next capture
   for (const p of [a, b]) await p.see("cam2 is left out");
   await b.reload();
   await b.see("cam2 is left out");
-  await a.tap("Take cam2 in");
+  await a.tap("Use cam2 again");
   await a.see("cam2: link down"); // still off
   await camera("cam2", { on: true });
   await a.tap("Arm cameras");
@@ -44,11 +49,29 @@ main(async () => {
   await a.see("cam2 is left out");
   await a.missing("These will not record");
 
+  // While armed the other pages lead back in one way, and Back does, too. What was typed outlives a reload.
+  await a.type("[aria-label=Name]", "Walk");
+  for (const page of ["Captures", "Settings"]) {
+    await a.js(`[...document.querySelectorAll("nav.top a")].find((l) => l.textContent.startsWith("${page}")).click()`);
+    await a.see("Go to the next capture · armed");
+    assert.equal(await a.js(`document.querySelector("nav.top [aria-current]").textContent`), page);
+    assert.equal(await a.count(".bottom > *"), 1);
+    await a.reload();
+    await a.see("Go to the next capture · armed");
+  }
+  await a.js("history.back()");
+  await a.at("#/captures$");
+  await a.js(`document.querySelector("a.open").click()`);
+  await a.at("#/next$");
+  await a.reload();
+  await a.wait(`document.querySelector("[aria-label=Name]")?.value === "Walk"`);
+
   // Start: one tap, with the name typed before.
-  await a.js(`(() => { const i = document.querySelector("input[type=text]"); i.value = "Walk"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   await a.tap("START 2 cameras");
   await a.see("● recording");
   assert.equal(await a.count(".sheet"), 0);
+  assert.equal(await a.js(`getComputedStyle(document.querySelector(".tile.recording")).borderColor`),
+    await a.js(`getComputedStyle(document.querySelector(".tile.disabled")).borderColor`)); // red is for trouble only
   for (const text of ["Captures", "to do", "Settings", "Started", "armed"]) await a.missing(text);
   await b.see("BOOKMARK"); // also on the phone that only looks
 
@@ -70,7 +93,7 @@ main(async () => {
   await a.tap("KEEP RECORDING");
   assert.equal(await a.count(asking), 0);
 
-  // A reload goes on with the same take, its time and its bookmarks, whatever page the address names.
+  // A reload goes on with the same recording, its time and its bookmarks, whatever page the address names.
   const seconds = () => a.js(`(([m, s]) => 60 * m + +s)(document.querySelector(".timer").textContent.replace("● ", "").split(":"))`);
   await sleep(1000);
   const recorded = await seconds();
@@ -80,7 +103,7 @@ main(async () => {
   await a.see("BOOKMARK");
   assert.ok((await seconds()) >= recorded);
   assert.equal(await a.count(".bookmark-row"), 13);
-  await a.go("#/");
+  await a.go("#/next");
 
   // A plan with 12 topics: BOOKMARK and STOP are on the screen without scrolling, also with the question open.
   await a.inject(`state.plans = [{ id: "p", name: "Long", kind: "shot_list", topics: Array.from({ length: 12 }, (_, i) => ({ id: "t" + i, label: "Topic " + i })) }];
@@ -128,19 +151,39 @@ main(async () => {
   await a.wait(`!document.querySelector(".stop-ask") && !document.querySelector(${JSON.stringify(STOP)})`);
   await b.tap("STOP");
   await b.tap("Yes, stop");
+
+  // After STOP both phones are on the page of that capture, also after a reload.
   for (const p of [a, b]) {
-    await p.see("Stopped");
+    await p.at("#/capture/");
+    await p.see("Capture 1");
     await p.see("Walk");
   }
   assert.equal(await b.stops(), 1);
+  const first = await b.js("location.hash");
+  await b.reload();
+  await b.see("Capture 1");
 
-  // Arming the next take clears the old take's bookmarks from the recording screen; its own page keeps them.
-  await b.wait(`!document.body.innerText.includes("Copying")`);
-  await b.tap("Arm for next take");
+  // Arming from there: the next capture has no name yet, and none of the old bookmarks. The phone that looks stays
+  // where it is and is shown the way.
+  await b.tap("Arm for next capture");
+  await b.at("#/next$");
+  await a.see("Go to the next capture");
+  assert.equal(await a.js("location.hash"), first);
+  await b.type("[aria-label=Name]", "Turn");
   await b.tap("START 2 cameras");
-  await a.see("No bookmarks in this take yet");
+  await a.see("No bookmarks yet");
   await b.tap("STOP");
   await b.tap("Yes, stop");
-  await b.see("Stopped");
+  for (const p of [a, b]) {
+    await p.see("Capture 2");
+    await p.see("Turn");
+  }
+  await b.js("history.back()"); // the recording left no page of its own behind
+  await b.at(`${first}$`);
+  await b.see("Capture 1");
+  await b.go("#/next"); // nothing is armed: the page offers to arm, and a reload shows the last capture
+  await b.see("not armed");
+  await b.reload();
+  await b.see("Capture 2");
   for (const p of [a, b]) assert.equal(await p.js("window.__dialogs"), 0);
 });

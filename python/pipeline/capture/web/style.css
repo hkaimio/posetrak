@@ -51,10 +51,13 @@ body {
 }
 
 nav.top { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-nav.top h1 { flex: 1; font-size: 1.15rem; margin: 0; }
+h1 { font-size: 1.15rem; margin: 4px 0; overflow-wrap: anywhere; }
+h1 .muted { font-weight: 400; font-size: 1rem; }
 a { color: inherit; }
 a.nav { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); text-decoration: none; white-space: nowrap; }
 a.nav.need { color: var(--warn); border-color: var(--warn); font-weight: 700; }
+a.nav[aria-current] { border-color: var(--accent); box-shadow: inset 0 -4px var(--accent); font-weight: 700; }
+a.nav.open { justify-content: center; min-height: 72px; border: 2px solid var(--ok); font-weight: 700; }
 
 .pill {
   display: inline-block;
@@ -75,6 +78,7 @@ a.nav.need { color: var(--warn); border-color: var(--warn); font-weight: 700; }
   background: var(--panel);
 }
 .banner.bad { border-color: var(--bad); }
+.banner.warn { border-color: var(--warn); }
 .banner strong { display: block; }
 .banner .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 
@@ -117,6 +121,7 @@ button.small { min-height: 40px; padding: 6px 12px; border-radius: 8px; font-siz
   gap: 10px;
 }
 
+p { margin: 8px 0; }
 h2 { font-size: 0.95rem; margin: 18px 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
 
 .wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
@@ -127,7 +132,6 @@ h2 { font-size: 0.95rem; margin: 18px 0 8px; color: var(--muted); text-transform
   padding: 8px 12px;
 }
 .tile.ready, .tile.armed { border-color: var(--ok); }
-.tile.recording { border-color: var(--rec); }
 .tile.fault, .tile.offline { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, var(--panel)); }
 .tile.disabled { border-style: dashed; color: var(--muted); }
 .tile .name { font-weight: 700; overflow-wrap: anywhere; }
@@ -139,7 +143,7 @@ h2 { font-size: 0.95rem; margin: 18px 0 8px; color: var(--muted); text-transform
 a.wall { text-decoration: none; }
 .wall.short { margin-bottom: 8px; }
 main.recording .wall.short { margin-bottom: 0; }
-/* Where space is short a tile says only how the camera is; the rest is on the cameras' page. */
+/* Where space is short a tile says only how the camera is; the rest is in the settings. */
 @media (max-width: 699px), (max-height: 699px) {
   .wall.short { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 6px; }
   .wall.short .tile { padding: 4px 8px; font-size: 0.85rem; line-height: 1.25; }
@@ -157,8 +161,11 @@ main.recording .wall.short { margin-bottom: 0; }
 .now { margin: 8px 0; font-size: 1.25rem; font-weight: 700; }
 
 main.page { display: flex; flex-direction: column; min-height: calc(100vh - 36px); min-height: calc(100dvh - 36px); }
-main.page > button.small, main.page > a.nav { align-self: start; margin-top: 8px; }
-main.page > .bottom { margin-top: auto; }
+/* One element around a page's parts, which are laid out as if it were not there: without it the first update after
+   opening puts every part in again, and the page loses its place. */
+.content { display: contents; }
+.content > button.small { align-self: start; margin-top: 8px; }
+.content > .bottom { margin-top: auto; }
 
 /* The recording screen fills the screen and does not scroll as long as there is room for its boxes. */
 main.recording { height: 100vh; height: 100dvh; margin: 0 -16px; padding: 8px 16px 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
@@ -185,9 +192,14 @@ main.recording .bottom { margin-top: 0; }
 .progress > div { height: 100%; background: var(--ok); transition: width 0.3s; }
 .offload-list { margin-top: 8px; display: grid; gap: 8px; }
 .offload-cam { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--panel); font-size: 0.9rem; }
+.offload-cam button { display: block; margin-top: 6px; }
 .offload-cam.failed { border-color: var(--bad); }
 .timing { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 0.9rem; overflow-wrap: anywhere; }
 .timing .advice { margin-top: 4px; font-size: 1rem; }
+.path { display: flex; align-items: center; gap: 10px; }
+.path code { flex: 1; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+button.choice { display: block; width: 100%; margin-bottom: 8px; text-align: left; overflow-wrap: anywhere; }
+button.choice[aria-checked="true"] { border: 2px solid var(--ok); opacity: 1; }
 .folder { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 6px 0; }
 .capture-info { display: grid; gap: 6px; justify-items: start; }
 .capture-info input, .capture-info textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }

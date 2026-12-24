@@ -11,6 +11,8 @@
 // for a slow client, and the caller must fetch a fresh snapshot.
 
 export const initialState = () => ({
+  // Whether the daemon's state has arrived; until then everything below is made up.
+  loaded: false,
   connected: false,
   seq: 0,
   phase: "idle",
@@ -28,6 +30,8 @@ export const initialState = () => ({
   timing: null,
   // Whether the daemon has a beacon to time the captures with.
   canTime: true,
+  // The beacon or wand for the next capture: { id, beacon, markers, surveyed, led_error, note }; null: none.
+  target: null,
   // The captures of the daemon's session, newest first (GET /captures), null until read; `changed` counts the
   // events after which a capture other than the current one must be read again.
   captures: null,
@@ -38,7 +42,7 @@ export const initialState = () => ({
   folders: {},
   alerts: [],
   lease: { holder: null, label: null, expires_in_s: null },
-  // Bookmarks of the capture being recorded, or of the last one until the next take is armed.
+  // Bookmarks of the capture being recorded, or of the last one until the cameras are armed again.
   bookmarks: { captureId: null, list: [] },
   // Presses not yet acknowledged by the daemon: { id, at, topic_id? } with `at` from performance.now().
   queue: [],
@@ -65,6 +69,7 @@ function upsertBookmark(state, b) {
 export function applySnapshot(state, snap) {
   return {
     ...state,
+    loaded: true,
     seq: snap.seq,
     phase: snap.phase,
     captureId: snap.capture_id,
@@ -77,6 +82,7 @@ export function applySnapshot(state, snap) {
       ? Object.fromEntries(Object.entries(snap.wand_analysis.captures).map(([id, r]) => [id, r.view]))
       : null,
     canTime: snap.wand_analysis?.target_configured !== false,
+    target: snap.wand_analysis?.target ?? null,
     recordingS: snap.recording_s ?? null,
     folders: snap.folders ?? {},
     alerts: snap.alerts,
@@ -145,6 +151,8 @@ function fold(state, msg) {
       return d.capture_id === next.bookmarks.captureId ? upsertBookmark(next, d) : { ...next, changed: next.changed + 1 };
     case "capture_changed":
       return { ...next, changed: next.changed + 1 };
+    case "timing_target":
+      return { ...next, target: d.target, canTime: d.target != null };
     case "next_plan":
       return { ...next, nextPlanId: d.plan_id };
     case "lease": {
@@ -187,7 +195,7 @@ export function offloadSummary(offload) {
 
 // -- captures ----------------------------------------------------------------
 
-// Whether a take is being started, recorded or stopped: the page then shows nothing but that take.
+// Whether a capture is being started, recorded or stopped: the page then shows nothing but that one.
 export const isTaking = (state) => ["starting", "recording", "stopping"].includes(state.phase);
 
 // The captures, newest first; the one on the page is there also before the list has been read again.
@@ -326,7 +334,7 @@ export const generalAlerts = (state) => state.alerts.filter((a) => !a.camera && 
 const byLabel = (a, b) => a.label.localeCompare(b.label);
 export const allCameras = (state) => Object.values(state.cameras).sort(byLabel);
 
-// The cameras that keep the next take from being ready, each with why. Once armed, START would leave them out.
+// The cameras that keep the next capture from being ready, each with why. Once armed, START would leave them out.
 export const blockers = (state) =>
   allCameras(state)
     .filter((c) => c.enabled && (state.phase === "armed" ? c.state !== "armed" : c.state === "fault" && state.phase !== "arming"))
@@ -337,9 +345,23 @@ export const armedCount = (state) => allCameras(state).filter((c) => c.enabled &
 
 // -- pages -------------------------------------------------------------------
 
-// The page an address stands for: { page, id }. The access token arrives in the same place and is no page.
+// The page an address stands for: { page, id }; `page` is null for an address without one. The access token
+// arrives in the same place and is no page. The `id` of the settings is the section to show.
 export function parseRoute(hash) {
   const [page, id] = hash.replace(/^#\/?/, "").split("/");
   if (page === "capture" && id) return { page, id: decodeURIComponent(id) };
-  return { page: ["captures", "cameras", "settings"].includes(page) ? page : "take" };
+  if (page === "settings") return { page, id: id ?? null };
+  return { page: ["next", "captures"].includes(page) ? page : null };
+}
+
+export const nextIsOpen = (state) => ["arming", "armed"].includes(state.phase);
+
+// The address the page goes to by itself, or null to stay. A capture that has ended leads to its own page from
+// wherever the recording screen stood; an address without a page to the next capture when the cameras are armed,
+// else to the list. `before` is the phase seen last, null when the page has just been opened.
+export function landing(before, state, page) {
+  if (isTaking(state)) return null;
+  const ended = before ? !["idle", "stopped"].includes(before) : page === "next" && state.phase === "stopped";
+  if (ended && state.captureId) return `#/capture/${encodeURIComponent(state.captureId)}`;
+  return page ? null : nextIsOpen(state) ? "#/next" : "#/captures";
 }

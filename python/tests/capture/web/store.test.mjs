@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 import {
   armedCount, blockers, bookmarkOffset, bookmarkRows, captureList, capturePlan, captureState, chosenSetup, copyAlerts, doneTopics,
-  formatDuration, formatStorage, generalAlerts, initialState, isTaking, leftOut, offloadSummary, parseRoute, permissions, pressBody,
+  formatDuration, formatStorage, generalAlerts, initialState, isTaking, landing, leftOut, offloadSummary, parseRoute, permissions, pressBody,
   reduce, tileView, topicLabel, uuid4,
 } from "../../../pipeline/capture/web/store.js";
 
@@ -149,7 +149,7 @@ test("a snapshot without offload keeps the known state, and the summary adds the
 
 const mark = (id, t, extra = {}) => ({ id, capture_id: "c1", pressed_utc: `2026-12-20T10:00:0${t}.000+00:00`, note: null, deleted: 0, ...extra });
 
-test("bookmarks follow the recording capture and stay listed until the next take is armed", () => {
+test("bookmarks follow the recording capture and stay listed until the cameras are armed again", () => {
   let s = reduce(initialState(), snapshot({ phase: "recording", capture_id: "c1", bookmarks: [mark("a", 2)] }));
   s = reduce(s, event(11, "bookmark", mark("b", 1)));
   s = reduce(s, event(12, "bookmark", mark("a", 2, { note: "grip" })));
@@ -336,10 +336,35 @@ test("what keeps the cameras from being ready is told from the daemon's state", 
   assert.deepEqual(blockers(s("arming", { b: down })), []);
 });
 
-test("addresses stand for pages; the access token and unknown ones for the next take", () => {
+test("addresses stand for pages; the access token and unknown ones for none", () => {
   assert.deepEqual(parseRoute("#/capture/x%2Fy"), { page: "capture", id: "x/y" });
-  assert.deepEqual(["#/captures", "#/cameras", "#/settings", "", "#/", "#token=abc", "#/capture", "#/other"].map((h) => parseRoute(h).page),
-    ["captures", "cameras", "settings", "take", "take", "take", "take", "take"]);
+  assert.deepEqual(parseRoute("#/settings/cameras"), { page: "settings", id: "cameras" });
+  assert.deepEqual(["#/captures", "#/next", "#/settings", "", "#/", "#token=abc", "#/capture", "#/other"].map((h) => parseRoute(h).page),
+    ["captures", "next", "settings", null, null, null, null, null]);
+});
+
+test("the page goes by itself only from an address without a page and at the end of a recording", () => {
+  const at = (phase, captureId = null) => ({ ...initialState(), phase, captureId });
+  // Opened: the next capture when the cameras are armed, else the list; the recording screen stands anywhere.
+  assert.deepEqual(["idle", "arming", "armed", "recording", "stopped"].map((p) => landing(null, at(p, p === "stopped" ? "c" : null), null)),
+    ["#/captures", "#/next", "#/next", null, "#/captures"]);
+  for (const page of ["captures", "capture", "settings"]) assert.equal(landing(null, at("armed"), page), null);
+  assert.equal(landing(null, at("stopped", "c"), "next"), "#/capture/c"); // a reload after another phone's STOP
+  assert.equal(landing(null, at("stopped", "c"), "settings"), null);
+  // The end, wherever the address was; also when the recording was missed or no camera started.
+  for (const before of ["stopping", "recording", "armed"]) assert.equal(landing(before, at("stopped", "a/b"), "next"), "#/capture/a%2Fb");
+  assert.equal(landing("starting", at("idle", "c"), "next"), "#/capture/c");
+  // Arming from a capture's page, before the daemon has said so, and arming that did not succeed: stay.
+  assert.equal(landing("stopped", at("stopped", "c"), "next"), null);
+  assert.equal(landing("arming", at("idle"), "next"), null);
+});
+
+test("the beacon or wand comes with the snapshot and with its own event", () => {
+  const target = { id: "beacon-1", beacon: true };
+  let s = reduce(initialState(), snapshot({ wand_analysis: { target_configured: false, target: null, captures: {} } }));
+  assert.deepEqual([s.loaded, s.target, s.canTime], [true, null, false]);
+  s = reduce(s, event(11, "timing_target", { target }));
+  assert.deepEqual([s.target.id, s.canTime], ["beacon-1", true]);
 });
 
 test("the time recorded so far comes with a snapshot only", () => {

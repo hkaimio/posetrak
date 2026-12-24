@@ -248,24 +248,32 @@ Provisioning, collection review and destructive operations (card cleanup) are ex
 only to the desktop client.
 
 **Web UI (mobile-first).** Single-page app served as static files by the daemon,
-written without a Node build chain (Preact or htmx). Its pages have addresses of their own, so that
-Back and a reload work:
+written without a Node build chain (Preact or htmx). There are three screens: the captures, one capture and the
+settings. Their addresses are their own, so that Back and a reload work:
 
 | Page | Content |
 |---|---|
-| Next take (`#/`) | what keeps the cameras from being ready, the next capture's name, comments and plan, the last capture in one line, one main button |
-| Captures (`#/captures`) | number, name, time and one short state each; a symbol and "To do" on those that need a person |
-| One capture (`#/capture/<id>`) | its state and what to do about it, videos, timing, bookmarks, name and comments, folder |
-| Cameras (`#/cameras`) | all there is to know of each camera, its mode, leaving it out, taking it over by hand |
-| Settings (`#/settings`) | control lease, setup, checklist, copying options |
+| Captures (`#/captures`) | number, name, time and one short state each; a symbol and "To do" on those that need a person; the button that arms |
+| One capture (`#/capture/<id>`) | its state and what to do about it, videos, timing and what it was timed with, bookmarks, name and comments, the path of its folder; the button that arms |
+| The next capture (`#/next`) | the page of a capture that has no number yet: what keeps the cameras from being ready, modes to set by hand, the beacon or wand, name, comments and plan, where the videos go, START |
+| Settings (`#/settings`) | control lease, setup, cameras (`#/settings/cameras`: details, mode, leaving out, by hand), beacon or wand (`#/settings/timing`), copying |
 
+- **Arming opens the next capture's page, START turns it into the recording screen, and STOP into the page of that
+  capture**, on every phone. An address without a page leads to the recording, else to the next capture when the
+  cameras are armed, else to the list.
+- **Captures and Settings are at the top of every page**, except while recording. While the cameras are armed, the button
+  at the bottom of the other pages leads to the next capture.
+- **A beacon or wand that is not chosen is a warning before START**, which it does not stop. The choice is
+  described in [Automatic wand analysis](../../../architecture/wand-capture-ingestion.md#choosing-the-beacon-or-wand).
+- **"No video will come"** on a capture's page does what `posetrak capture skip-camera` does, and can be undone there.
 - **Every page shows the camera tiles**, on a small screen only name, state and problems. A problem of a camera is
   shown in its tile and stays until it is solved; a command that worked is shown by the state alone.
 - **From START until STOP has ended, every address shows the recording screen**: time, cameras, topics of the plan,
   bookmarks, BOOKMARK and STOP. Other captures are not mentioned. It fills the screen, and topics and
   bookmarks scroll in boxes of their own, because a button that moves or needs a scroll cannot be pressed without looking.
 - **A camera that is not ready is never left out silently.** It is named with "Record without <camera>"; the cameras left out
-  stay listed with a button to take them in again.
+  stay listed with a button to use them again. A healthy camera has a neutral outline while recording, so that red
+  means trouble only.
 - The page asks its questions itself: a browser dialog would stop the page, and with it the bookmarks.
 
 It covers the operational loop:
@@ -276,7 +284,7 @@ It covers the operational loop:
 - Large ARM / START / STOP controls with per-camera failures in the camera tiles; manual override
   per camera.
 - Marker lighting toggle (applies to all `led_ring` nodes), and per-node identify.
-- Rigging checklist items that need an operator tick.
+- Checklist items for the cameras whose mode is set by hand, on the next capture's page.
 
 Access:
 

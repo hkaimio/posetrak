@@ -34,7 +34,7 @@ hardware sync signal. The same video also gives camera positions (see
   be used and which cameras have no timing in it; these shares are behind **Details**.
 - **Timing level per camera:** *fine* (the wand's LED phases give the clock, within 1 ms where
   observed), *wand code only* (about ±5 ms near the code readings,
-  growing with the clock drift towards the ends of a long take), *none* (no timing; the camera
+  growing with the clock drift towards the ends of a long capture), *none* (no timing; the camera
   is left out). The code is enough for most movement; fast movement, where the rolling shutter
   counts, needs fine. A timing can be selected when at least two cameras have one at some
   level; the dialog and the timing list name each camera's level. Camera positions from the
@@ -60,7 +60,7 @@ hardware sync signal. The same video also gives camera positions (see
   update of the decoder; with `--camera LABEL` only that camera's.
 - **Cameras left out:** the capture computer times the cameras whose videos have arrived, and
   the state says how many: *Ready · 3 of 5 cameras*. The phone page and `posetrak sync show` name every
-  camera that was left out and why: no video yet, its timing failed, its video is of another take, or it
+  camera that was left out and why: no video yet, its timing failed, its video is of another capture, or it
   does not agree with the others. When its video arrives, or after you have fixed the reason, press
   **Retry** on the phone page. With two cameras a disagreement does not show which of them is wrong; a
   third camera does.
@@ -68,7 +68,8 @@ hardware sync signal. The same video also gives camera positions (see
 - **What to do about a timing:** *What to do* in the output of `sync analyze` and `sync show` is one sentence
   on the most important problem. *The beacon's LEDs are not where its survey puts them* means that the LED strip
   or a marker has moved on the beacon since its survey: [survey it again](#setting-up-a-static-beacon), then
-  time the capture again. When a camera sees the beacon and nothing shows why its code cannot be read, the
+  time the capture again on the computer with `sync analyze`; **Retry** on the phone reads the survey that the
+  capture was recorded with. When a camera sees the beacon and nothing shows why its code cannot be read, the
   sentence names what to check: that the beacon is on and runs the timing pattern, the focus, the distance, and the strip.
 - **Selecting a configuration:** a *Ready* timing is selected by itself, after the capture computer's
   analysis, by `posetrak sync analyze` when the capture has no selected timing, and by `posetrak capture import`;
@@ -106,12 +107,12 @@ hardware sync signal. The same video also gives camera positions (see
 ## Static timing targets and the camera readout
 
 Besides the hand-held wand, the LEDs can sit on a **static target**, a timing beacon: a board that
-stays in one place for the whole take, each row of 14 LEDs (a *bank*) with its own ArUco marker, facing
+stays in one place for the whole capture, each row of 14 LEDs (a *bank*) with its own ArUco marker, facing
 the cameras. Its target file says `"static": true`. A beacon that is not built to a drawing is
 surveyed in each session, from the capture itself (see [Setting up a static
 beacon](#setting-up-a-static-beacon)). The survey stores the target with the session, and an
 analysis started without a target uses it when the capture shows its markers. Otherwise it uses the target of the
-capture computer (`wand_request`), which the capture daemon keeps beside the session, and without one the T-wand. Any other target file can
+capture computer (`wand_request`, or the one chosen in the Settings of the phone page), which the capture daemon keeps beside the session, and without one the T-wand. Any other target file can
 be chosen as the wand target (the dialog's **Wand target** field, or `--target` of
 `posetrak sync analyze`).
 

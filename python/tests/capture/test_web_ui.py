@@ -10,6 +10,7 @@ The client state is tested on its own; the page itself is driven in a headless C
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -88,6 +89,14 @@ def _scripted_app(tmp_path: Path):
         driver.download_delay_s = body.get("delay", driver.download_delay_s)
         return JSONResponse({})
 
+    surveyed = tmp_path / "s.wand-targets"
+    surveyed.mkdir()
+    name = "beacon-58-59-20261221-081807"
+    (surveyed / f"{name}.json").write_text(json.dumps({
+        "schema": "sync-device.wand-target.v1", "id": name, "static": True, "markers": [{"id": 58}, {"id": 59}]}))
+    (surveyed / f"{name}.survey-report.json").write_text(json.dumps({
+        "banks": [{"max_residual_pitch": 0.14}, {"max_residual_pitch": 0.06}]}))
+
     app = create_app(factory, TOKEN, web_dir=WEB_DIR)
     app.router.routes.insert(0, Route("/test/camera/{label}", set_camera, methods=["POST"]))
     return app, TOKEN
@@ -97,7 +106,7 @@ def _scripted_app(tmp_path: Path):
 @pytest.mark.skipif(find_browser() is None, reason="no Chromium-based browser")
 @pytest.mark.parametrize("script", ["take", "captures"])
 def test_page_in_a_browser(script: str, tmp_path: Path) -> None:
-    """The screens on a phone, for every state of a take and of the captures; see the script."""
+    """The screens on a phone, for every state of the cameras and of the captures; see the script."""
     pytest.importorskip("fastapi")
     uvicorn = pytest.importorskip("uvicorn")
 

@@ -54,7 +54,7 @@ const HOOKS = `
   };
   window.fetch = (u, o) => {
     if (window.__offline) return Promise.reject(new TypeError("Failed to fetch"));
-    if (o?.method === "POST") window.__posts.push(u);
+    if (["POST", "PUT"].includes(o?.method)) window.__posts.push(u);
     return F(u, o);
   };
   window.setTimeout = (f, ms, ...a) => {
@@ -96,6 +96,12 @@ export async function phone() {
       await js(`${button(label)}.click()`);
       await sleep(100);
     },
+    async type(selector, text) {
+      await api.wait(`!!document.querySelector(${JSON.stringify(selector)}) && !document.querySelector(${JSON.stringify(selector)}).disabled`);
+      await js(`(() => { const i = document.querySelector(${JSON.stringify(selector)}); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    },
+    // Waits until the page is at an address: its start, or all of it for one that ends with "$".
+    at: (hash) => api.wait(`(location.hash + "$").startsWith(${JSON.stringify(hash)})`),
     count: (selector) => js(`document.querySelectorAll(${JSON.stringify(selector)}).length`),
     rect: (selector) => js(`(({ top, bottom }) => ({ top, bottom }))(document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect())`),
     text: () => js("document.body.innerText"),
@@ -105,6 +111,12 @@ export async function phone() {
       await js("window.__old = true");
       await s("Page.reload");
       await api.wait(`!window.__old && !!document.querySelector("main") && document.querySelectorAll(".tile").length > 0`);
+    },
+    // Opens an address in a page that is not there yet, as a bookmark does.
+    async open(hash) {
+      await s("Page.navigate", { url: "about:blank" });
+      await s("Page.navigate", { url: new URL(hash, url).href });
+      await api.wait(`document.querySelectorAll(".tile").length > 0`);
     },
     async missing(text) {
       assert.ok(!(await api.text()).includes(text), `${text} is shown:\n${await api.text()}`);
@@ -126,6 +138,7 @@ export async function phone() {
     stops: () => js(`window.__posts.filter((u) => u.endsWith("/capture/stop")).length`),
   };
   await api.wait(`document.querySelectorAll(".tile").length > 0`);
+  await sleep(100); // an address without a page is replaced once the state is there
   return api;
 }
 

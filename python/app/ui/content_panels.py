@@ -8313,7 +8313,7 @@ class PersonCropGridWidget(QWidget):
             mask_crop, (crop_bgr.shape[1], crop_bgr.shape[0]), interpolation=cv2.INTER_NEAREST,
         )
         counts = cv2.calcHist([mask_crop], [0], None, [256], [0, 256]).ravel()
-        labels = [track_id] if track_id is not None else [
+        labels = [self._mask_number(sqr_id, track_id)] if track_id is not None else [
             int(v) + 1 for v in np.nonzero(counts[1:])[0]
         ]
         # One blended copy per label, then copy just the label's pixels in. These
@@ -8322,7 +8322,7 @@ class PersonCropGridWidget(QWidget):
         out = None
         painted: list[int] = []
         for label in labels:
-            if label < 0 or label >= len(counts) or counts[label] == 0:
+            if label is None or label < 0 or label >= len(counts) or counts[label] == 0:
                 continue
             tint = np.empty_like(crop_bgr)
             cv2.rectangle(tint, (0, 0), (tint.shape[1], tint.shape[0]),
@@ -8336,6 +8336,32 @@ class PersonCropGridWidget(QWidget):
             return crop_bgr
         self._seg_legend = self._seg_legend_entries(sqr_id, painted)
         return out
+
+    _sequence_id: "str | None" = None
+    _mask_numbers: "dict | None" = None  # segmentation run -> (number of the sequence's person,), None: unknown person
+
+    def _mask_number(self, seg_run_id: str, track_id: int) -> "int | None":
+        """The number the shown person has in a segmentation's masks; None if none.
+
+        A track is numbered like the masks it was detected from, which need not be those shown.
+
+        Args:
+            seg_run_id: ``seg_quality_runs.id`` of the masks shown.
+            track_id: The person's track, the number used where the sequence does not say whose it is.
+
+        Returns:
+            The pixel value.
+        """
+        from posetrak.db.manage_subject import label_for_subject_in_run, subject_id_for_sequence
+
+        if self._mask_numbers is None:
+            self._mask_numbers = {}
+        if seg_run_id not in self._mask_numbers:
+            subject = subject_id_for_sequence(self._conn, self._sequence_id)
+            self._mask_numbers[seg_run_id] = (
+                (label_for_subject_in_run(self._conn, seg_run_id, subject),) if subject else None)
+        known = self._mask_numbers[seg_run_id]
+        return known[0] if known else track_id
 
     # (segmentation run, revision) the shown tracking run's mask gate read; None shows current masks.
     _tracking_seg: "tuple[str, int] | None" = None

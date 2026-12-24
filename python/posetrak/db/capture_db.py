@@ -52,6 +52,7 @@ from posetrak.db.camera_timings import folder_names
 from posetrak.db.capture_json import TIMING_DIR, read as read_capture_json
 from posetrak.db.db import SESSION_SCHEMA_VERSION, create_session, open_session
 from posetrak.db.deletion import RULES, _Unlink
+from posetrak.db.manage_subject import implied_numbers, shown_otherwise
 from posetrak.db.transfer_plan import (
     REGISTRY_TABLES, RootSelection, _current_foreign_keys, build_plan,
 )
@@ -386,6 +387,7 @@ def table_order() -> tuple[str, ...]:
              for table, refs in _current_foreign_keys().items()}
     graph["camera_modes"].discard("intrinsics_calibrations")  # a mode and its default lens refer to each other
     graph["capture_subjects"] |= {"capture_persons", "capture_objects"}  # whose triggers write it
+    graph["seg_mask_revisions"] |= {"seg_quality_run_subjects"}  # which looks at the masks that are here already
     for table, (_, parent) in RESULTS.items():
         graph[table] |= {parent} if parent else set()
     return tuple(TopologicalSorter(graph).static_order())
@@ -509,6 +511,7 @@ class _Import:
         self.common = {}  # (table, key) -> (import number, content hash) both computers last had
         self.received = []  # rows of capture_import_rows this import writes
         self.new = set()  # (table, key) of the items added
+        self.implied = set()  # keys of the rows of seg_quality_run_subjects that no database has: see implied_numbers
         self.used_keys = set()  # those of use_folder that named something
         self.new_timings = []
         self.videos_changed = False
@@ -683,6 +686,10 @@ class _Import:
 
     def _items(self, table):
         rows = [row | self._later(table, row) for row in self._rows(self.source, table)]
+        if table == "seg_quality_run_subjects":
+            implied = [dict(row) for row in implied_numbers(self.source, self.session)]
+            self.implied = {_key(table, row) for row in implied}
+            rows += implied
         in_folder = set()
         waiting = rows
         while waiting:
@@ -732,7 +739,17 @@ class _Import:
         theirs = content_sha256(table, row)
         common = self.common.get((table, key), (0, None))[1]
         if here is None:
-            if common is None:
+            if key in self.implied and row["subject_id"] is None \
+                    and ("seg_quality_runs", row["seg_quality_run_id"]) not in self.new:
+                return  # the masks here may show somebody with a number that nobody has in the folder's
+            if table == "seg_quality_run_subjects" and (common is None or self._named(key)) \
+                    and (shown := self._shown_otherwise(key, row)):
+                if self._named(key) or (theirs != common and "all" in self.use_folder):
+                    self._write(table, row)
+                    self._count(self.merge.updated, table)
+                elif theirs != common:
+                    self._list(table, key, shown, True)
+            elif common is None:
                 if table == "capture_videos" and self._same_file_here(key, row):
                     return
                 added = self._add_named(table, self._adapted(table, row))
@@ -760,6 +777,19 @@ class _Import:
         self.received.append((table, key, theirs))
         if table == "capture_bookmarks":
             self.merge.known_bookmarks[row["id"]] = row["updated_at"]
+
+    def _shown_otherwise(self, key, row):
+        """What a number of a segmentation means here, if masks that are here already would change their person
+        with the folder's *row*; None if none would."""
+        run, = values = (row["seg_quality_run_id"],)
+        if ("seg_quality_runs", run) in self.new or not self._rows(self.session, "seg_quality_runs", "id = ?", values):
+            return None
+        revisions = self._rows(self.session, "seg_mask_revisions", "seg_quality_run_id = ?", values)
+        if key not in self.implied:  # a person's choice in the folder, made for the masks it has
+            theirs = {content_sha256("seg_mask_revisions", r)
+                      for r in self._rows(self.source, "seg_mask_revisions", "seg_quality_run_id = ?", values)}
+            revisions = [r for r in revisions if content_sha256("seg_mask_revisions", r) not in theirs]
+        return shown_otherwise(self.session, self.source, row, {r["revision"] for r in revisions}, "folder")
 
     def _same_file_here(self, key, row):
         """Whether the capture has the file under another id, as videos added without a hash may."""

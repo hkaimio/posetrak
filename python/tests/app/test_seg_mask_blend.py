@@ -87,6 +87,23 @@ def test_blend_paints_masked_pixels_with_track_color(qapp, dummy_db):
     assert np.array_equal(out[3, 3], [10, 10, 10])  # outside the masked region: untouched
 
 
+def test_blend_shows_the_sequences_person_whatever_number_the_track_has(qapp, dummy_db):
+    mask = np.zeros((4, 4), dtype=np.uint8)
+    mask[0], mask[1] = 1, 2
+    _insert_mask(dummy_db, mask)
+    for key in ("tori", "uke"):
+        dummy_db.execute("INSERT INTO capture_persons (id, capture_id, name, created_at) VALUES (?, 'sh1', ?, 'now')",
+                         (key, key))
+    dummy_db.execute("INSERT INTO sequence_persons (sequence_id, person_id, person_name, subject_id) "
+                     "VALUES ('seq1', 0, 'uke', 'uke')")
+    w = _make_widget(dummy_db)
+    w._sequence_id = "seq1"
+    crop = np.full((4, 4, 3), 10, dtype=np.uint8)
+    out = w._blend_seg_mask(crop, "sv1", 0, 1, 0.0, 0.0, 4.0, 4.0)
+    assert np.array_equal(out[0], crop[0]) and not np.array_equal(out[1], crop[1])
+    assert [name for _, name in w._seg_legend] == ["uke"]
+
+
 def test_blend_unchanged_when_no_seg_source_configured(qapp, dummy_db):
     w = _make_widget(dummy_db)
     w._seg_sources = {}

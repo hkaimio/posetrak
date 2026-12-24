@@ -498,12 +498,14 @@ an item is and which columns make another version of it.
 - **A result** (a detection run, sequence, tracking run, timing, mask revision) is one group of rows.
   If one of them differs, or one side has more of them, it is another version: nothing of it is
   written, nor is anything that depends on it. Rows of two versions are never mixed.
-- **A new item with a unique value that another one has** (a person's mask number, a camera mode's
-  name) is refused with its dependents.
-- **Masks hold the bare number of a subject.** A segmentation is refused if its pixels have the number
-  of a subject that is refused, or that has another number in the session, as they would show
-  someone else there. A row of `seg_quality_run_subjects` for the number or the subject makes the
-  segmentation independent of the registered numbers.
+- **A new item with a unique value that another one has** (such as a person's name) is refused with its
+  dependents. Two values are changed instead, and listed: a person or prop whose mask number is taken gets
+  the next free one, and a camera mode whose name is taken is called "name (2)".
+- **Masks hold the bare number of a subject.** Where a subject has another number in the session, its
+  segmentations get a row of `seg_quality_run_subjects` that keeps the number theirs
+  (`manage_subject.implied_numbers`, as for a capture folder). If masks that were in the session before
+  show the number as somebody else, that is listed, and `--use-source` takes the source's person. A
+  segmentation is refused if its pixels have the number of a subject that is refused.
 - **Paths make no difference** (of a video, or of a timing's evidence folder, also in the record of the
   analysis), as a copied session has other ones. A new video of a source that was moved comes with the
   path at which `moved_session.find_moved` finds it.

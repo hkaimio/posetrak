@@ -5,9 +5,12 @@
 """The segmentation panel writes its masks as revisions of the segmentation run it edits."""
 from __future__ import annotations
 
+import cv2
+import numpy as np
 import pytest
 
 from posetrak.db import seg_revisions as sr
+from posetrak.db.manage_subject import subject_for_label_in_run
 
 from .test_cutie_init_panel import capture_db  # noqa: F401  (fixture)
 
@@ -105,5 +108,39 @@ def test_a_revision_left_by_a_crash_is_offered_for_saving_or_discarding(qapp, se
         assert not panel._read_only
         assert sr.get_open_revision(seg_db, "seg1") is None
         assert (sr.mask_at(seg_db, "seg1", "sv1", 9, 1) == b"lost?") is saved
+    finally:
+        panel.shutdown()
+
+
+def _png(*numbers):
+    mask = np.zeros((8, 8), np.uint8)
+    mask[0, :len(numbers)] = numbers
+    return cv2.imencode(".png", mask)[1].tobytes()
+
+
+def test_masks_are_painted_with_the_numbers_of_the_segmentation(qapp, seg_db):
+    """Number 1 is Bob in the segmentation although Alice is registered with it."""
+    from app.pose.cutie_init_panel import CutieInitPanel
+
+    seg_db.execute("INSERT INTO capture_persons (id, capture_id, name, created_at) VALUES ('p2', 'cap1', 'Bob', 'now')")
+    seg_db.execute("INSERT INTO seg_quality_run_subjects VALUES ('seg1', 1, 'p2')")
+    seg_db.execute("UPDATE seg_masks SET mask_blob = ?", (_png(1),))
+    seg_db.commit()
+    panel = CutieInitPanel(seg_db, "cap1", seg_init_run_id="seg1")
+    try:
+        assert panel._persons == ["Bob", "", "Alice"]
+        assert [b.property("person_label") for b in panel._person_btn_group.buttons()] == [1, 3]
+        assert seg_db.execute("SELECT COUNT(*) FROM seg_quality_run_subjects").fetchone()[0] == 1  # only looked at
+        panel._db_flush_buffer.append(("sv1", 1, _png(1, 3)))
+        panel._flush_masks()
+    finally:
+        panel.shutdown()
+    assert [subject_for_label_in_run(seg_db, "seg1", n)["name"] for n in (1, 3)] == ["Bob", "Alice"]
+
+    # A new segmentation has the registered numbers, also in what it takes over from the other one.
+    panel = CutieInitPanel(seg_db, "cap1")
+    try:
+        assert panel._persons == ["Alice", "Bob"]
+        assert panel._load_stored_mask("sv1", 1)[0, :3].tolist() == [2, 1, 0]
     finally:
         panel.shutdown()

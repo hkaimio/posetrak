@@ -10,9 +10,11 @@ and everything that is not carried is listed in the report.
 
 from collections import Counter
 from dataclasses import dataclass, replace
+import itertools
 import re
 import sqlite3
 
+from .manage_subject import implied_numbers, shown_otherwise
 from .sync_repository import SyncConfigRepository
 from .transfer_plan import (
     JSON_PARENTS,
@@ -242,7 +244,9 @@ def _stored_rows(source, batch, columns):
         if len(rows) != len(ids):
             raise TransferError(f"{batch.table} changed in the source during the copy",
                                 code="source_changed", table=batch.table)
-        yield from rows
+        for rowid, row in zip(sorted(ids), rows):
+            change = batch.changed.get(rowid)
+            yield tuple(change.get(c, v) for c, v in zip(columns, row)) if change else row
 
 
 def _count(conn, table):
@@ -401,6 +405,75 @@ def _shown_subject(source, run, subjects):
     return None
 
 
+def _named(use_source, key):
+    """The entries of *use_source* that name the difference *key*."""
+    return {k for k in use_source if k == key or (len(k) >= 8 and key.startswith(k))}
+
+
+def _free_number(conn, source, row, top):
+    """The mask number a new subject gets: its own, or the next free one if another subject here has that.
+
+    Args:
+        conn: The session.
+        source: The connection the plan was made from.
+        row: The ``capture_subjects`` row of the source.
+        top: Capture id -> highest number given out so far; updated.
+
+    Returns:
+        The number; its own also when none up to 255 is left.
+    """
+    capture = row["capture_id"]
+    if conn.execute("SELECT 1 FROM capture_subjects WHERE capture_id=? AND label=? AND id<>?",
+                    (capture, row["label"], row["id"])).fetchone() is None:
+        return row["label"]
+    top[capture] = 1 + (top.get(capture) or max(c.execute(
+        "SELECT IFNULL(MAX(label), 0) FROM capture_subjects WHERE capture_id=?", (capture,)).fetchone()[0]
+        for c in (conn, source)))
+    return top[capture] if top[capture] <= 255 else row["label"]
+
+
+def _keep_persons(conn, source, plan, new, use_source):
+    """Give the segmentations of a plan that was written the rows that keep the persons of their masks.
+
+    Args:
+        conn: The session, with the new rows.
+        source: The connection the plan was made from.
+        plan: The plan of the whole transfer.
+        new: The part of it that was new here.
+        use_source: Keys of the differences for which the source's version is taken.
+
+    Returns:
+        The differences: numbers that masks from before show as somebody else. And the entries of *use_source* used.
+    """
+    from .capture_db import Difference
+
+    def keys(plan, table, *columns):
+        return {tuple(r[b.columns.index(c)] for c in columns) for b in plan.tables if b.table == table for r in b.rows}
+
+    runs, new_runs = keys(plan, "seg_quality_runs", "id"), keys(new, "seg_quality_runs", "id")
+    added = keys(new, "seg_mask_revisions", "seg_quality_run_id", "revision")
+    here = {t: {tuple(r) for r in conn.execute(f"SELECT {c} FROM {t}")} for t, c in (
+        ("seg_quality_runs", "id"), ("capture_subjects", "id"), ("seg_quality_run_subjects", "seg_quality_run_id, label"),
+        ("seg_mask_revisions", "seg_quality_run_id, revision"))}
+    differences, used = [], set()
+    for row in implied_numbers(source, conn):
+        run, number, subject = row.values()
+        if (run,) not in runs & here["seg_quality_runs"] or (run, number) in here["seg_quality_run_subjects"] \
+                or (subject is None and (run,) not in new_runs) \
+                or (subject is not None and (subject,) not in here["capture_subjects"]):
+            continue
+        before = {revision for r, revision in here["seg_mask_revisions"] - added if r == run}
+        if (run,) not in new_runs and (text := shown_otherwise(conn, source, row, before, "source")):
+            named = _named(use_source, f"{run}:{number}")
+            used |= named
+            if not named and "all" not in use_source:
+                differences.append(Difference("seg_quality_run_subjects", f"{run}:{number}", text, True))
+                continue
+        conn.execute("INSERT INTO seg_quality_run_subjects (seg_quality_run_id, label, subject_id) VALUES (?, ?, ?)",
+                     (run, number, subject))
+    return differences, used
+
+
 def _reduce(conn, source, plan, use_source, unfit):
     """Compare a plan with the session by the rules of ``capture_db``, without a record of earlier imports.
 
@@ -412,7 +485,8 @@ def _reduce(conn, source, plan, use_source, unfit):
         unfit: Items to refuse for a reason found elsewhere: (table, primary key) -> reason.
 
     Returns:
-        The plan of the rows to add, the rows to update as (table, row, columns), and the differences.
+        The plan of the rows to add, the rows to update as (table, row, columns), the differences, and the
+        entries of *use_source* that name none of them.
     """
     from .capture_db import ITEMS, RESULTS, SHARED, Difference, _LOCAL, _key, _name, _primary_keys, _word, table_order
 
@@ -422,7 +496,8 @@ def _reduce(conn, source, plan, use_source, unfit):
     refused = dict(unfit)  # (table, key) -> reason, or the (table, key) it depends on
     names, new, added = {}, set(), {}  # added: table -> positions of the rows to add
     updates, differences, used = [], [], set()
-    renumbered, checked = {}, set()  # subject -> why its number means another one here; subjects sought in masks
+    checked = set()  # subjects sought in masks
+    changed, top, told = {}, {}, {}  # table -> position -> column -> value here; _free_number; item -> its Difference
 
     def item(table, row):
         """The item that a row is, or is part of."""
@@ -434,7 +509,7 @@ def _reduce(conn, source, plan, use_source, unfit):
     def edited(table, row, here, columns):
         """List or take a version that a person made."""
         key = _key(table, row)
-        named = {k for k in use_source if k == key or (len(k) >= 8 and key.startswith(k))}
+        named = _named(use_source, key)
         used.update(named)
         possible = table not in SHARED and not _collision(conn, table, {**here, **{c: row[c] for c in columns}},
                                                           _primary_keys()[table])
@@ -470,20 +545,28 @@ def _reduce(conn, source, plan, use_source, unfit):
                 conn, table, " AND ".join(f'"{c}" IS ?' for c in keys), key, columns)
             if table == "capture_subjects":  # follows its person or prop, which may come back after a deletion
                 whole = _SUBJECTS[row["kind"]], key
-                if found and (number := found[0][columns.index("label")]) != row["label"]:
-                    renumbered[key[0]] = f"{row['kind']} '{row['name']}' has mask number {number} here and " \
-                                         f"{row['label']} in the source"
-                    if whole in new:
-                        refused[whole] = renumbered[key[0]]
-                if whole in new:
-                    found = []
-                elif found:
+                if found and whole not in new:
                     continue
+                number = found[0][columns.index("label")] if found else _free_number(conn, source, row, top)
+                if number != row["label"]:
+                    changed.setdefault(table, {})[position] = {"label": number}
+                    if not found:
+                        told[table, key] = (f"{row['kind']} '{row['name']}' has mask number {number} here instead of "
+                                            f"{row['label']}, which another subject has")
+                    row["label"] = number
+                found = []
             if not found:
                 if fields and counts[group][0]:
                     refused[whole] = ""
                 elif taken := _collision(conn, table, row, keys):
-                    refused[whole] = f"another one here has the same {taken}"
+                    if table == "camera_modes" and "name" in taken:
+                        name = next(n for n in (f"{row['name']} ({i})" for i in itertools.count(2)) if not any(
+                            _collision(c, table, {**row, "name": n}, keys) for c in (conn, source)))
+                        changed.setdefault(table, {})[position] = {"name": name}
+                        told[table, key] = (f"another {_word(table)} here is called '{row['name']}'; the source's was "
+                                            f"added as '{name}'")
+                    else:
+                        refused[whole] = f"another one here has the same {taken}"
                 positions.append(position)
                 new.add((table, key))
                 continue
@@ -497,25 +580,24 @@ def _reduce(conn, source, plan, use_source, unfit):
                     continue
                 differ = [c for c in differ if c in (own or ())]
             elif table in SHARED:
-                differ = other
+                differ = [c for c in other if (table, c) != ("camera_modes", "name")  # named so by an earlier import
+                          or not re.fullmatch(re.escape(row[c]) + r" \(\d+\)", here[c])]
             if differ and table in SHARED | ITEMS.keys() | {"mocap_sessions"}:
                 edited(table, row, here, differ)
         if _primary_keys()[table]:
             refused |= {whole: "" for here, there, whole in counts.values() if here not in (0, there)}
-    if unknown := set(use_source) - used - {"all"}:
-        raise TransferError(f"Nothing in the source differs under {', '.join(sorted(unknown))}.")
 
     size = -1
-    while (refused or renumbered) and size != len(refused):  # until nothing more depends on what is refused
+    while refused and size != len(refused):  # until nothing more depends on what is refused
         size = len(refused)
-        # Masks of a subject that is not here under the same number would show another one.
-        absent = {k[0] for t, k in refused if t == "capture_subjects"} | renumbered.keys()
+        # Masks of a subject that is not here would show another one, or nobody.
+        absent = {k[0] for t, k in refused if t == "capture_subjects"}
         revisions = {tuple(row[c] for c in groups["seg_masks"][0]) for p in added.get("seg_masks", ())
                      for row in [dict(zip(batches["seg_masks"].columns, batches["seg_masks"].rows[p]))]} \
             if absent - checked else set()
         for run in {run for run, _ in revisions}:
             if subject := _shown_subject(source, run, absent - checked):
-                cause = renumbered.get(subject) or ("capture_subjects", (subject,))
+                cause = "capture_subjects", (subject,)
                 if ("seg_quality_runs", (run,)) in new:
                     refused.setdefault(("seg_quality_runs", (run,)), cause)
                     continue
@@ -559,12 +641,22 @@ def _reduce(conn, source, plan, use_source, unfit):
         if table != "capture_subjects":
             differences.append(Difference(table, "", f"{', '.join(found[:10])}{more} of the source not taken: "
                                           f"depends on {called(cause)}"))
-    tables = [replace(b, rows=tuple(b.rows[i] for i in added[b.table])) if b.table in added else b for b in plan.tables]
+    differences += [Difference(table, ":".join(map(str, key)), text) for (table, key), text in told.items()
+                    if (table, key) not in refused]
+
+    def kept(batch):
+        """The rows of a table that are added, with the values they get here."""
+        own = changed.get(batch.table, {})
+        return replace(batch, changed={batch.rows[i][0]: own[i] for i in own}, rows=tuple(
+            tuple(own.get(i, {}).get(c, v) for c, v in zip(batch.columns, batch.rows[i])) for i in added[batch.table]))
+
+    tables = [kept(b) if b.table in added else b for b in plan.tables]
     bound = {tuple(r) for r in conn.execute("SELECT capture_video_id, index_id FROM capture_video_indexes")} \
         if has_index_tables(conn) else ()
     return (replace(plan, tables=tuple(b for b in tables if b.rows), config_ids=(), sequence_ids=(), capture_ids=(),
                     video_indexes=tuple(b for b in plan.video_indexes if (b.video_id, b.index_id) not in bound)),
-            updates, [replace(d, text=d.text[0].upper() + d.text[1:]) for d in differences])
+            updates, [replace(d, text=d.text[0].upper() + d.text[1:]) for d in differences],
+            set(use_source) - used - {"all"})
 
 
 def _unusable(conn, table, key):
@@ -624,15 +716,24 @@ def import_new(conn, source, plan, write, *, use_source=(), dry_run=False):
     try:
         while retry:
             conn.execute("BEGIN IMMEDIATE")
-            new, updates, differences = _reduce(conn, source, plan, use_source, unfit)
+            new, updates, differences, unknown = _reduce(conn, source, plan, use_source, unfit)
             ids = {b.table: {r[b.columns.index("id")] for r in b.rows} for b in new.tables if "id" in b.columns}
             usable = [(t, k) for t in checked for k in checked[t] if updates and not _unusable(conn, t, k)]
             # A person or prop that comes back brings the row that was kept for its mask number.
-            conn.executemany("DELETE FROM capture_subjects WHERE id=?",
-                             [(key,) for table in _SUBJECTS.values() for key in ids.get(table, ())])
+            back = [(key,) for table in _SUBJECTS.values() for key in ids.get(table, ())]
+            numbers = [tuple(r) for key in back for r in conn.execute(
+                "SELECT seg_quality_run_id, label, subject_id FROM seg_quality_run_subjects WHERE subject_id=?", key)]
+            conn.executemany("DELETE FROM seg_quality_run_subjects WHERE subject_id=?", back)
+            conn.executemany("DELETE FROM capture_subjects WHERE id=?", back)
             result = write(new)
+            conn.executemany("INSERT INTO seg_quality_run_subjects (seg_quality_run_id, label, subject_id) "
+                             "VALUES (?, ?, ?)", numbers)
             conn.executemany("UPDATE capture_videos SET file_path=? WHERE id=?",
                              [(moved[key], key) for key in ids.get("capture_videos", set()) & moved.keys()])
+            otherwise, used = _keep_persons(conn, source, plan, new, use_source)
+            differences += otherwise
+            if unknown := unknown - used:
+                raise TransferError(f"Nothing in the source differs under {', '.join(sorted(unknown))}.")
             for table, row, columns in updates:
                 keys = _primary_keys()[table]
                 conn.execute(f"UPDATE {table} SET {','.join(f'{c}=?' for c in columns)} WHERE "

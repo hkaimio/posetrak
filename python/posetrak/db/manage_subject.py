@@ -19,7 +19,7 @@ with no row in a run means "the run uses this subject's registry label".
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import NamedTuple
 
 from posetrak.db.manage_capture_object import insert_capture_object
@@ -186,6 +186,105 @@ def set_run_label_subject(
                 "VALUES (?, ?, ?)",
                 (seg_quality_run_id, label, subject_id),
             )
+
+
+def implied_numbers(source: sqlite3.Connection, session: sqlite3.Connection) -> list[dict]:
+    """What the masks of another session need here to keep their persons.
+
+    A mask number without a row in ``seg_quality_run_subjects`` means the subject registered with it. Where
+    that subject has another number here, or is not here, a segmentation that comes along needs the row.
+
+    Args:
+        source: The session the segmentations come from.
+        session: The session they are taken into, which has the source's subjects already.
+
+    Returns:
+        The rows of ``seg_quality_run_subjects`` to add, for all segmentations of *source*. ``subject_id`` is
+        None for a number that nobody has in a segmentation because its subject has another one there.
+    """
+    here = {(r[0], r[1]): r[2] for r in session.execute("SELECT id, capture_id, label FROM capture_subjects")}
+    return [
+        {"seg_quality_run_id": run, "label": label, "subject_id": None if moved else subject}
+        for run, capture, subject, label, moved in source.execute(
+            "SELECT r.id, s.capture_id, s.id, s.label, EXISTS (SELECT 1 FROM seg_quality_run_subjects m "
+            "WHERE m.seg_quality_run_id = r.id AND m.subject_id = s.id) "
+            "FROM seg_quality_runs r JOIN capture_subjects s ON s.capture_id = r.shot_id "
+            "WHERE NOT EXISTS (SELECT 1 FROM seg_quality_run_subjects m "
+            "WHERE m.seg_quality_run_id = r.id AND m.label = s.label) ORDER BY r.id, s.label").fetchall()
+        if here.get((subject, capture)) != label
+    ]
+
+
+def shown_otherwise(
+    session: sqlite3.Connection, source: sqlite3.Connection, row: dict, revisions: Collection[int], origin: str,
+) -> str | None:
+    """Whether masks that are here already would change their person with a row of another session.
+
+    Reads the masks until one does. One that cannot be read may show anyone.
+
+    Args:
+        session: The session database.
+        source: The session the row comes from, or is implied by (:func:`implied_numbers`).
+        row: A row of ``seg_quality_run_subjects`` that is not here, for a segmentation that is.
+        revisions: The mask revisions here to look at.
+        origin: What to call the other session in the text.
+
+    Returns:
+        A sentence for the user with both meanings of the number; None if no mask changes its person.
+    """
+    import cv2
+    import numpy as np
+
+    run, number, subject = row["seg_quality_run_id"], row["label"], row["subject_id"]
+    here = subject_for_label_in_run(session, run, number, include_deleted=True)
+    if here is not None and here["id"] == subject:
+        return None
+    # The row also takes its subject off the number it has here.
+    numbers = {number} if here is not None else set()
+    numbers |= {label_for_subject_in_run(session, run, subject)} - {None} if subject else set()
+    for revision, blob in session.execute(
+            "SELECT revision, mask_blob FROM seg_masks WHERE seg_quality_run_id = ? AND mask_blob IS NOT NULL",
+            (run,)) if numbers and revisions else ():
+        if revision in revisions:
+            mask = cv2.imdecode(np.frombuffer(blob, np.uint8), cv2.IMREAD_UNCHANGED)
+            if mask is None or any((mask == shown).any() for shown in numbers):
+                break
+    else:
+        return None
+    name, = session.execute("SELECT name FROM seg_quality_runs WHERE id = ?", (run,)).fetchone()
+    theirs = source.execute("SELECT name FROM capture_subjects WHERE id = ?", (subject,)).fetchone()
+    ours, theirs = (f"'{s['name']}'" if s else "nobody" for s in (here, theirs and {"name": theirs[0]}))
+    return (f"Segmentation {repr(name) if name else run}: mask number {number} is {ours} here and {theirs} in the "
+            f"{origin}; the version here stays")
+
+
+def labels_for_editing(session: sqlite3.Connection, seg_quality_run_id: str) -> tuple[dict[str, int], dict[str, int]]:
+    """The number to paint each live subject with in a segmentation.
+
+    A subject whose registry label means somebody else there gets one that no subject and no row has.
+
+    Args:
+        session: The session database.
+        seg_quality_run_id: ``seg_quality_runs.id``.
+
+    Returns:
+        ``capture_subjects.id`` -> number, and the part of it that :func:`set_run_label_subject` must record
+        before a mask is written. A subject for which no number up to 255 is left is in neither.
+    """
+    capture_id = _run_capture_id(session, seg_quality_run_id)
+    top = session.execute(
+        "SELECT MAX(label) FROM (SELECT label FROM capture_subjects WHERE capture_id = ? UNION ALL "
+        "SELECT label FROM seg_quality_run_subjects WHERE seg_quality_run_id = ?)",
+        (capture_id, seg_quality_run_id)).fetchone()[0] or 0
+    labels, added = {}, {}
+    for subject in list_subjects(session, capture_id):
+        label = label_for_subject_in_run(session, seg_quality_run_id, subject["id"])
+        if label is None and top < 255:
+            label = top = top + 1
+            added[subject["id"]] = label
+        if label is not None:
+            labels[subject["id"]] = label
+    return labels, added
 
 
 def subject_id_for_sequence(

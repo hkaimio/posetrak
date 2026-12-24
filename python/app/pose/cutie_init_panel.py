@@ -322,6 +322,8 @@ class CutieInitPanel(QWidget):
         # suggest.
         self._seg_range_s: tuple[float, float] | None = None
         self._persons: list[str] = []       # subject names, index+1 = SAM label ("" = unused label)
+        self._subject_labels: dict[str, int] = {}  # capture_subjects.id -> label painted here
+        self._new_labels: dict[str, int] = {}      # those the segmentation gets a row for at the first write
         # Global-time scrubbing (see _local_frame_for docstring): None
         # means no sync config for this capture, falling back to the
         # legacy per-camera-frame domain where each camera has its own
@@ -476,6 +478,10 @@ class CutieInitPanel(QWidget):
                 )
                 self._set_status(self._read_only_reason)
                 return False
+            from posetrak.db.manage_subject import set_run_label_subject
+            for subject_id, label in self._new_labels.items():
+                set_run_label_subject(self._conn, self._seg_init_run_id, label, subject_id)
+            self._new_labels = {}
         return True
 
     def _close_revision(self) -> None:
@@ -963,12 +969,14 @@ class CutieInitPanel(QWidget):
         # Labels come from the capture's subject registry (persons and
         # objects share it; each has a permanent, never-reused label), not
         # from a name's position in a sorted list -- adding a subject later
-        # cannot shift anyone's label. See docs/roadmap/features/
+        # cannot shift anyone's label. A segmentation being continued may use
+        # other numbers for them (seg_quality_run_subjects), and is painted
+        # with those. See docs/roadmap/features/
         # subject-identity/subject-identity-design.md. A name only known
         # from an earlier detection run's track assignments becomes a person
         # first, so it gets a registry label like everyone else.
         from posetrak.db.manage_person import find_or_create_person
-        from posetrak.db.manage_subject import list_subjects
+        from posetrak.db.manage_subject import labels_for_editing, list_subjects
         legacy_names = {
             r["person_name"] for r in self._conn.execute(
                 "SELECT DISTINCT dta.person_name FROM detection_track_assignments dta "
@@ -983,9 +991,14 @@ class CutieInitPanel(QWidget):
         # subject has -- the ordinal-list shape the pose/finalise code uses,
         # with gaps allowed.
         subjects = list_subjects(self._conn, shot_id)
-        self._persons = [""] * max((s_["label"] for s_ in subjects), default=0)
+        if self._seg_init_run_id is None:
+            self._subject_labels = {s_["id"]: s_["label"] for s_ in subjects}
+        else:
+            self._subject_labels, self._new_labels = labels_for_editing(self._conn, self._seg_init_run_id)
+        self._persons = [""] * max(self._subject_labels.values(), default=0)
         for subj in subjects:
-            self._persons[subj["label"] - 1] = subj["name"]
+            if subj["id"] in self._subject_labels:
+                self._persons[self._subject_labels[subj["id"]] - 1] = subj["name"]
 
         # self._sync_config_id: set whenever any sync_configs row exists
         # for the capture (most recent by rowid) -- this alone is enough
@@ -1338,7 +1351,7 @@ class CutieInitPanel(QWidget):
         for i, name in enumerate(self._persons):
             if not name:
                 continue  # a label no subject has
-            label = i + 1  # 1-based SAM label = the subject's registry label
+            label = i + 1  # 1-based SAM label = the subject's label in the segmentation painted
             r, g, b = label_to_color(label)
             luma = 0.299 * r + 0.587 * g + 0.114 * b
             text_color = "#000" if luma > 140 else "#fff"
@@ -1939,8 +1952,28 @@ class CutieInitPanel(QWidget):
         for run_id in run_ids:
             blob = mask_at(self._conn, run_id, shot_video_id, frame_idx, self._mask_revision(run_id))
             if blob is not None:
-                return _decode_mask_png(np.frombuffer(blob, dtype=np.uint8))
+                mask = _decode_mask_png(np.frombuffer(blob, dtype=np.uint8))
+                return mask if mask is None or run_id == self._seg_init_run_id else self._renumbered(run_id, mask)
         return None
+
+    def _renumbered(self, run_id: str, mask: np.ndarray) -> np.ndarray:
+        """A mask of another segmentation with the numbers of the one painted here, as it may become its seed.
+
+        Args:
+            run_id: ``seg_quality_runs.id`` of the segmentation the mask is from.
+            mask: Its mask, one number per pixel.
+
+        Returns:
+            The mask; a number that nobody has there is kept unless it is somebody's here.
+        """
+        from posetrak.db.manage_subject import subject_for_label_in_run
+
+        table = np.arange(256, dtype=np.uint8)
+        for label in np.flatnonzero(np.bincount(mask.ravel(), minlength=256)[1:]) + 1:
+            subject = subject_for_label_in_run(self._conn, run_id, int(label))
+            table[label] = self._subject_labels.get(subject["id"], 0) if subject is not None else (
+                0 if int(label) in self._subject_labels.values() else label)
+        return table[mask]
 
     def _update_skeleton_overlay(self, cam: dict, frame_idx: int) -> None:
         """Load pose keypoints from DB and update the canvas skeleton overlay."""
@@ -2571,7 +2604,7 @@ class CutieInitPanel(QWidget):
         table for this capture, since marks aren't real global-time values
         in that legacy per-camera-frame fallback.
 
-        The masks are painted with each subject's permanent registry label
+        The masks of a new segmentation are painted with each subject's permanent registry label
         (see docs/roadmap/features/subject-identity/subject-identity-design.md),
         so no label->name snapshot is stored: any caller reusing this
         segmentation later reads the names from the subject registry.

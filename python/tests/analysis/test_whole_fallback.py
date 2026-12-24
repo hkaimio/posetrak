@@ -137,6 +137,27 @@ def test_a_camera_whose_clock_jumps_is_read_whole_and_keeps_the_measured_times(j
         assert again["sync_config_id"] == jumped_capture[1]
 
 
+def test_a_frame_lost_while_the_beacon_is_hidden_is_found_and_explained(tmp_path):
+    """The clocks before and after the gap differ by a frame, which no single clock can hide."""
+    folder = tmp_path / "made"
+    folder.mkdir()
+    path, quick = make_capture(folder, dict(
+        left=dict(at=lambda t: t + (1 / 60 if t >= 24 else 0), dark=lambda t: 20 <= t < 30), middle={}, right={}))
+    with demo.connect(path, readonly=True) as session:
+        before = wand_qualification(session, quick)
+        assert before.camera_levels["left"] == "none", before
+        row, = whole.waiting(session)
+    assert row.camera == "left"
+    whole.read_whole(path, row)
+    with demo.connect(path, readonly=True) as session:
+        assert wand_qualification(session, selected_wand_config_id(session, "capture")).camera_levels == dict(
+            left="none", middle="fine", right="fine")
+        raw, = session.execute("SELECT manifest_json FROM sync_wand_analyses ORDER BY rowid DESC").fetchone()
+        assert json.loads(raw)["offline_admission"]["left_out"] == dict(
+            left="its own check footage does not agree with its clock")
+        assert whole.waiting(session, {row.timing_id}) == []
+
+
 # --- when ---------------------------------------------------------------------------------------------------
 
 

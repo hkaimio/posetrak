@@ -27,7 +27,7 @@ from app.setup.solutions_dialog import SolutionsDialog, SupportView, _button, _l
 from app.setup.video_hash import HashStatus, VideoHashRow, hash_text, video_hasher
 from app.ui.capture_steps import set_primary
 from app.ui.content_panels import _CollapsibleBox
-from posetrak.analysis import wand_demonstrator
+from posetrak.analysis import wand_demonstrator, whole_fallback
 from posetrak.analysis.wand_demonstrator import check_windows
 from posetrak.analysis.wand_capture import MEMORY_SHARE, worker_memory_bytes, workers_for_memory
 from posetrak.analysis.wand_first_pass import first_pass_dir
@@ -42,6 +42,7 @@ from posetrak.sync.qualification_text import camera_problem, explain, level_line
 _WORKERS = 3  # camera files decoded at once when memory allows; the service default
 # Analysis time of one camera file as a multiple of its duration.
 _REAL_TIME_FACTOR = (2.5, 4)
+_QUICK_S = (20, 60)  # time to read a few stretches of a camera file, whatever its length
 _COLUMNS = ("Camera", "Progress", "File", "Frames", "Duration", "Size", "Mode check", "Problem")
 _PROGRESS = _COLUMNS.index("Progress")
 _STAGES = {
@@ -59,10 +60,10 @@ _MARKS = {"ok": "✓", "warn": "⚠"}
 _TONES = {False: {"ok": "#17692f", "warn": "#8a5300"}, True: {"ok": "#6fce8c", "warn": "#f0b052"}}
 
 
-def estimated_minutes(durations_s, workers=_WORKERS):
-    """(low, high) wall time of analyzing files of these durations, in minutes."""
-    work = max(max(durations_s), sum(durations_s) / workers)
-    return tuple(factor * work / 60 for factor in _REAL_TIME_FACTOR)
+def estimated_minutes(durations_s, workers=_WORKERS, quick=0):
+    """(low, high) wall time, in minutes, of reading files of these durations whole and *quick* others quickly."""
+    works = ([factor * d for d in durations_s] + [each] * quick for factor, each in zip(_REAL_TIME_FACTOR, _QUICK_S))
+    return tuple(max(max(work), sum(work) / workers) / 60 for work in works)
 
 
 def _available_memory():
@@ -123,7 +124,7 @@ class _AnalysisJob(BackgroundJob):
         request, sources = self._inputs
         # The user opened this session and asked for the write.
         with wand_demonstrator.connect(self._session_path) as conn:
-            result = wand_demonstrator.analyze(
+            result = whole_fallback.analyze(
                 conn, self._capture_id, request=request, sources=sources,
                 output=self.output, workers=self._workers,
                 cancelled=self.isInterruptionRequested, progress=self.event.emit,
@@ -164,6 +165,7 @@ class CreateWandSyncDialog(QDialog):
         self._static = False  # the chosen target stays still: cameras need their mode's readout
         self._job = None
         self._tag_search = None  # the running search for tags that chooses the target
+        self._plan, self._plan_of = {}, None  # how each video will be timed (readings), and for which inputs
         self._cancelled = False  # a cancel was requested for the running job
         self._close_requested = False
         self._first_pass = {}  # table row -> what happens to its first pass
@@ -253,6 +255,10 @@ class CreateWandSyncDialog(QDialog):
             "enough check footage; more windows take more time and memory.")
         self.windows_spin.valueChanged.connect(lambda _: self._update())
         form.addRow("Check windows per camera", self.windows_spin)
+        self.whole_check = QCheckBox("Read whole videos")
+        self.whole_check.setToolTip("Every frame of each ticked camera, instead of a few stretches of those without timing.")
+        self.whole_check.toggled.connect(self._update)
+        form.addRow("", self.whole_check)
         self.output_edit = QLineEdit()
         form.addRow("Results are kept in", self.output_edit)
         self.work_label = _label()
@@ -453,6 +459,7 @@ class CreateWandSyncDialog(QDialog):
             if self._phase == "choose":
                 duration = video.duration_s
                 text, tone = ((self._problems[key], "warn") if self._problems[key] else
+                              ("timed", "") if self._plan.get(key) == "timed" else
                               ("" if duration is None else f"{duration:.0f} s", ""))
             elif self._phase == "done":
                 text, tone = self._outcome.get(key, ("not timed: not chosen", "warn"))
@@ -531,19 +538,23 @@ class CreateWandSyncDialog(QDialog):
     def _update(self):
         idle = self._job is None
         chosen = self.chosen_videos()
-        durations = [v.duration_s for v in chosen]
+        self._look_up_plan()
+        plans = [self._plan.get(v.video_id, "whole") for v in chosen]
+        durations = [v.duration_s for v, plan in zip(chosen, plans) if plan == "whole"]
+        quick = plans.count("quick")
         self.windows_spin.setSpecialValueText(f"automatic ({check_windows(durations)})")
         workers, self._estimate = 0, ""
         note = "No camera chosen."
         self.work_label.setText("")
         if chosen:
             workers = workers_for_memory(_sizes(chosen), _available_memory(), _WORKERS)
-            if None not in durations:
-                low, high = (max(1, round(m)) for m in estimated_minutes(durations, max(workers, 1)))
+            if None not in durations and (durations or quick):
+                low, high = (max(1, round(m)) for m in estimated_minutes(durations, max(workers, 1), quick))
                 self._estimate = f"about {low}–{high} min" if low < high else f"about {low} min"
             memory = self._memory_text(chosen, workers)
             self.work_label.setText(
-                f"{'unknown' if None in durations else f'{sum(durations) / 60:.1f} min'} of video, "
+                f"{quick} camera(s) quickly, {len(durations)} whole "
+                f"({'unknown' if None in durations else f'{sum(durations) / 60:.1f} min'} of video), "
                 f"up to {max(workers, 1)} file(s) at once. {memory}")
             note = memory if not workers else f"{self._estimate.capitalize()}." if self._estimate else ""
         states = [video_hasher().state(self._conn, v.video_id) for v in self._videos if not v.sha256]
@@ -559,6 +570,25 @@ class CreateWandSyncDialog(QDialog):
         self.change_button.setEnabled(self._tag_search is None)
         for widget in (self.target_edit, self.browse_button, self.output_edit, self.windows_spin):
             widget.setEnabled(self._phase == "choose")
+        self.whole_check.setEnabled(self._phase == "choose" and self._static)  # a moving wand needs whole videos
+
+    def _inputs(self, videos):
+        return dict(videos=videos, target_path=self.target_edit.text().strip(),
+                    validation_windows=self.windows_spin.value() or None, quick=not self.whole_check.isChecked())
+
+    def _look_up_plan(self):
+        """Look up again how the cameras will be timed, when something that it depends on has changed."""
+        inputs = self._inputs([v for v in self._videos if not self._problems[v.video_id]])
+        if self._phase != "choose" or self._tag_search or inputs == self._plan_of:
+            return
+        self._plan, self._plan_of = {}, inputs
+        if self._static and self._target and inputs["videos"]:
+            try:
+                self._plan = whole_fallback.readings(self._conn, self._capture_id, *wand_demonstrator.default_inputs(
+                    self._conn, self._capture_id, **inputs))
+            except (OSError, ValueError):
+                pass  # the start says what is wrong
+        self._show_rows()
 
     @staticmethod
     def _memory_text(chosen, workers):
@@ -586,9 +616,7 @@ class CreateWandSyncDialog(QDialog):
         chosen = self.chosen_videos()
         try:
             inputs = wand_demonstrator.default_inputs(
-                self._conn, self._capture_id, videos=chosen,
-                target_path=self.target_edit.text().strip(),
-                validation_windows=self.windows_spin.value() or None)
+                self._conn, self._capture_id, **self._inputs(chosen))
         except (OSError, ValueError) as error:
             self._refuse(str(error))
             return
@@ -625,7 +653,7 @@ class CreateWandSyncDialog(QDialog):
 
     def _choose_again(self):
         """Back to the cameras and the beacon, for another run."""
-        self._phase = "choose"
+        self._phase, self._plan_of = "choose", None
         self.message_label.setText("")
         self.select_button.hide()
         self._show_rows()
@@ -654,13 +682,15 @@ class CreateWandSyncDialog(QDialog):
             return
         passes, before, of = self._read.get(event["video_id"], (0, 0, 2))
         of, percent = event.get("passes", of), event.get("percent")
-        if stage == "finished":
+        if stage == "whole_instead":
+            passes, before, of = 0, 0, 2
+        elif stage == "finished":
             passes, before = of, 0
         elif percent is not None:
             passes, before = passes + (percent < before), percent  # less than before: the next pass
         self._read[event["video_id"]] = passes, before, of
         self._show_progress()
-        if stage in ("first_pass", "frame_index"):
+        if stage in ("first_pass", "frame_index", "whole_instead"):
             # The frame list note follows the first-pass one.
             earlier = self._first_pass.get(row) if stage == "frame_index" else None
             self._first_pass[row] = f"{earlier}; {event['message']}" if earlier else event["message"]
@@ -732,7 +762,8 @@ class CreateWandSyncDialog(QDialog):
         advice = wand_demonstrator.summary_advice(self._conn, result) or (
             "" if usable else " ".join(explain(reasons, names)))
         self.message_label.setText(escape(" ".join(filter(None, [
-            advice if self._static else advice.replace("beacon", "wand"),
+            advice.replace("on the computer (posetrak sync analyze --whole)", "(Details, Read whole videos)")
+            if self._static else advice.replace("beacon", "wand"),
             "Nothing has changed since the last time, so the result is the same." if result["reused"] else ""]))))
         in_use = result["selected_sync_config_id"] == key
         self._stored_config = key

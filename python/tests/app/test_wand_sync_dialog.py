@@ -184,6 +184,8 @@ def test_a_static_target_refuses_cameras_whose_mode_has_no_readout(qapp, wand, t
 def test_estimate_is_bounded_by_the_longest_file_and_the_workers():
     assert estimated_minutes([60.0]) == (2.5, 4.0)
     assert estimated_minutes([60.0] * 6) == (5.0, 8.0)
+    assert estimated_minutes([], quick=2) == (20 / 60, 1.0)  # whatever their length
+    assert estimated_minutes([60.0], quick=1) == (2.5, 4.0)
 
 
 def test_service_refusal_is_shown_verbatim(qapp, wand, monkeypatch):
@@ -623,3 +625,52 @@ def test_one_bar_per_camera_counts_both_passes(wand):
     assert dialog._rows["v2"].bar.isHidden() and _headline(dialog) == "Timing… 30 %"
     dialog._on_event({"stage": "finished", "video_id": "v0", "status": "fine_decoded"})
     assert _said(dialog, "v0") == "done" and dialog._rows["v0"].bar.value() == 100
+
+
+def test_with_a_beacon_only_cameras_without_timing_are_read_unless_whole_videos_are_wanted(
+        qapp, wand, monkeypatch, tmp_path):
+    from posetrak.analysis import whole_fallback
+    from posetrak.db.mode_readouts import set_mode_readout
+
+    dialog, conn, _ = wand
+    asked = []
+
+    def readings(session, capture_id, request, sources):
+        asked.append(dialog.whole_check.isChecked())
+        return {"v0": "timed", "v1": "whole", "v2": "whole"} if asked[-1] else {
+            "v0": "timed", "v1": "quick", "v2": "quick"}
+
+    assert not dialog.whole_check.isEnabled()  # a moving wand is always read whole
+    monkeypatch.setattr(whole_fallback, "readings", readings)
+    set_mode_readout(conn, "mode", 7.6)
+    path = _target_file(tmp_path, dict(_TARGET, static=True))
+    dialog._use_target(path)
+
+    assert dialog.whole_check.isEnabled() and not dialog.whole_check.isChecked()
+    assert _said(dialog, "v0") == "timed" and _said(dialog, "v1") != "timed"
+    assert dialog.note_label.text() == "About 1 min." and "2 camera(s) quickly, 0 whole" in dialog.work_label.text()
+    dialog._update()
+    assert set(asked) == {False} and len(asked) == 1  # not looked up again without a change
+    dialog.whole_check.setChecked(True)
+    assert asked[-1] and "0 camera(s) quickly, 2 whole" in dialog.work_label.text()
+
+    seen = []
+
+    def analyze(session, capture_id, *, request, **_):
+        seen.append(request)
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(whole_fallback, "analyze", analyze)
+    dialog.start_button.click()
+    _finish(qapp, dialog)
+    assert "quick" not in seen[0]["options"] and len(seen[0]["videos"]) == 3
+
+
+def test_a_camera_that_is_read_whole_after_all_starts_its_bar_again(wand):
+    dialog, *_ = wand
+    dialog._phase, dialog._running = "run", ("v0",)
+    dialog._on_event({"stage": "finished", "video_id": "v0", "status": "not_decoded"})
+    dialog._on_event({"stage": "whole_instead", "video_id": "v0", "message": "read whole: its quick timing failed"})
+    assert _said(dialog, "v0") == "0 %"
+    dialog._on_event({"stage": "decode", "video_id": "v0", "percent": 50, "passes": 2})
+    assert _said(dialog, "v0") == "25 %"

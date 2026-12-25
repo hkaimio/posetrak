@@ -152,9 +152,10 @@ request or artifact is mutated to repair a stale result.
 takes a wand target file (or a decode request, whose target and options are used) and builds the
 request and sources from the capture's videos, camera modes, intrinsics and stored hashes, so no
 JSON is written by hand. A video lacking one of these is listed with the reason and cannot be
-chosen; one file per camera is supported. Files are read completely, because the analysis takes no
-time range. A moving wand fits each camera's readout; for a static target the stored readout of each
-camera's mode is passed (see [Static targets](#static-targets-and-the-camera-readout)). The analysis
+chosen; one file per camera is supported. With a static target the cameras are timed quickly, as by `sync analyze`,
+and `whole_fallback.analyze` then reads the video of a camera whole where its quick timing failed for want of
+pictures. **Read whole videos** reads all of them whole, as is always done for a moving wand.
+A moving wand fits each camera's readout; for a static target the stored readout of each camera's mode is passed (see [Static targets](#static-targets-and-the-camera-readout)). The analysis
 directory is created beside the session and must be kept: selecting the result needs it. The
 result is taken into use by itself by the rule of `sync analyze`: when it needs no decision and the capture has no timing that a person selected. Else **Use this timing…** leads to it, also listed under **Details…** of the Timing step. Cameras timed before are
 not read again (see [One timing per camera](wand-capture-ingestion.md#one-timing-per-camera-and-one-per-capture)); their folders are in

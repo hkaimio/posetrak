@@ -45,7 +45,7 @@ hardware sync signal. The same video also gives camera positions (see
   others again, and their clocks stay exactly as they were. After a stop or a failure the analysis goes on
   with the cameras that are missing, also on another computer. On the command line,
   `posetrak -s DB sync analyze --capture 40` times what is not timed yet, `--camera LABEL` only that camera.
-- **Quick timing:** with a static target (a beacon), the capture computer and `sync analyze` do not read whole
+- **Quick timing:** with a static target (a beacon), the capture computer, `sync analyze` and the Timing window do not read whole
   videos. They look for the beacon in a few single pictures and read three stretches of 6 seconds: the very start,
   the very end, and one in the middle that checks the clock made from the other two. Where the beacon is hidden,
   other stretches are tried, up to six. Every frame of the video still gets its time. The state says so: *Ready ·
@@ -56,8 +56,8 @@ hardware sync signal. The same video also gives camera positions (see
   another problem. The whole video of that camera is then read by itself, while the session is open in the application
   or on the capture computer: *13_02: reading the whole video, 40 %* in the status bar and on the phone. You can go on working;
   it waits while a capture is recorded and while the computer runs on battery. Each video is tried once. To read it at once or once more:
-  `posetrak -s DB sync analyze --capture 40 --whole --camera LABEL`, or all cameras with **Find again from wand…**
-  in the Timing step. A camera timed whole keeps that timing; a later quick analysis never replaces it. A whole
+  `posetrak -s DB sync analyze --capture 40 --whole --camera LABEL`, or all ticked cameras with **Read whole videos**
+  under Details in the Timing window. A camera timed whole keeps that timing; a later quick analysis never replaces it. A whole
   timing takes the place of a quick one that was selected by itself, never of one you selected.
 - **Time a camera again:** `sync analyze --again` reads the videos although they are timed, for example after an
   update of the decoder; with `--camera LABEL` only that camera's.

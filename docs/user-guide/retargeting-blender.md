@@ -159,7 +159,7 @@ misrotated joints, the fix is the same two-file pattern used above for
 the source side:
 
 1. **Fix the T-pose.** Pose the rig correctly — at frame 1 for a
-   Posetrak BVH, or by hand for a target character rig — select it, and
+   Posetrak BVH, or manually for a target character rig — select it, and
    run **BVH Retargeter → Save T-Pose**, saving into that install's
    `t_poses/` folder. This captures every bone's current rotation
    exactly as posed.

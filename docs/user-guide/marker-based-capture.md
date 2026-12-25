@@ -41,14 +41,14 @@ You also need the tracker program `posetrak-tracker` (see [Setup](../setup.md)).
 | A rigid prop with one or more ArUco markers, with or without reflective dots | [A](#a-a-rigid-prop-with-aruco-markers) | Complete on the command line |
 | A prop that has one reflective dot and no ArUco marker (a ball) | [B](#b-a-prop-with-only-a-reflective-dot) | Complete, needs a starting position |
 | A prop with several reflective dots and no ArUco marker | not supported | [Add one ArUco marker](#limits) |
-| Points you tracked by hand in another program (Blender) | [B](#b-a-prop-with-only-a-reflective-dot) | Complete |
+| Points you tracked manually in another program (Blender) | [B](#b-a-prop-with-only-a-reflective-dot) | Complete |
 | A person wearing reflective dots | [C](#c-a-person-wearing-reflective-dots) | Tracking is on the command line; preparing the dot set is still done with scripts |
 | A person and a prop together | [D](#d-tracking-several-subjects-together) | Complete |
 
 ## The pieces
 
 - A **marker body** is the geometry of a prop: where its ArUco markers and dots are, in
-  one marker's own coordinate frame. You write it by hand, or solve it from video
+  one marker's own coordinate frame. You write it manually, or solve it from video
   ([Solving a marker body from video](#solving-a-marker-body-from-video)).
 - A **capture object** is one physical prop in one capture. It names a marker body.
   A name is unique within a capture.
@@ -71,7 +71,7 @@ every side that the cameras will see.
 
 You need the marker body of the prop as a YAML file. There are three ways.
 
-**Write it by hand.** Choose one marker's frame as the prop's frame and give every marker
+**Write it manually.** Choose one marker's frame as the prop's frame and give every marker
 a `center`, the direction its face points (`normal`), a direction along its top edge
 (`up`) and its `size` (side length of the printed square, metres). Reflective dots need
 only a `center`.
@@ -321,7 +321,7 @@ posetrak -s session.db detect run --type dots --object ball --trial <trial> \
     --dots-camera gopro13_01 --dots-camera gopro13_02 --dot-background-mode blacklist
 ```
 
-or import points that you tracked by hand in another program. Blender's Movie Clip
+or import points that you tracked manually in another program. Blender's Movie Clip
 Editor works well when the automatic detector struggles. Each file is one track of one
 camera and needs the columns `video_frame`, `pixel_x` and `pixel_y` (raw image pixels,
 origin at the top left). `python/tools/blender/blender_export_2d_tracks.py` writes them in
@@ -551,7 +551,7 @@ Solving the dots also lists how many views back each one. Dots are only kept if 
 within `--dot-max-distance-m` of the reference marker (default 1 m; lower it for a small
 prop such as a ball, raise it for a long one), if they are not on a marker's printed area,
 and if their views agree on a single point about as well as the markers do
-(`--dot-max-rms-px` sets a limit by hand).
+(`--dot-max-rms-px` sets a limit manually).
 
 A prop that you film close up has big dots: a 10 mm dot is about 45 pixels across at 4K from
 40 cm. Raise `--dot-max-area` for it (the default suits dots that are a few pixels across).

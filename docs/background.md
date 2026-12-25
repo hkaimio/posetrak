@@ -39,7 +39,7 @@ things as I expected but failed in others.
 
 So I started writing small tools to fill the gaps & glue tools together: a
 Blender plugin to [edit the raw pose detection
-data](https://github.com/hkaimio/PoseEdit) by hand, and scripts to run OpenSim's
+data](https://github.com/hkaimio/PoseEdit) manually, and scripts to run OpenSim's
 IK solver against Blender armatures and [export the
 results](https://github.com/hkaimio/mocap-helpers/tree/main/opensim-to-bvh) as
 BVH files for other animation tools.

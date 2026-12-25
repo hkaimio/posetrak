@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Immutable wand manifests and explicit selection over normalized timing maps."""
 
+from collections import OrderedDict
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 import json
@@ -22,6 +24,9 @@ from .video_hashes import verified_sha256
 
 MANIFEST_SCHEMA = "posetrak.wand-analysis-manifest.v2"
 MAX_FILE_BYTES = 512 * 1024 * 1024
+#: Qualifications computed by this process, by the fingerprint of the bundle's file hashes; the newest few.
+_QUALIFIED = OrderedDict()
+_QUALIFIED_KEPT = 8
 
 
 def _hash(path):
@@ -66,7 +71,22 @@ def _files(root):
 
 
 def read_wand_bundle(root):
-    """Authenticate the existing atomic bundle; no decoder dependency or media read."""
+    """Authenticate the existing atomic bundle; no decoder dependency or media read.
+
+    The files are hashed and read at every call. The qualification, seconds of work for a few cameras, follows
+    from their bytes alone, so a process computes it once for the same bytes: storing and selecting a timing reads
+    its bundle several times.
+
+    Args:
+        root: The bundle folder.
+
+    Returns:
+        ``(values, qualification, files)``: the JSON documents by name, the qualification, and hash and size of
+        each file.
+
+    Raises:
+        ValueError, OSError: If the bundle is incomplete, damaged or changes while it is read.
+    """
     root = Path(root).resolve()
     files = _files(root)
     required = {"request.json", "result.json", "candidate.json", "sources.json"}
@@ -104,18 +124,24 @@ def read_wand_bundle(root):
         validation = dict(
             manifest=manifest, evidence=alternate, trace_file_sha256=trace_hashes
         )
-    qualification = qualify_wand_candidate(
-        values["candidate"],
-        values["request"],
-        values["result"],
-        sources=values["sources"],
-        indexes=indexes,
-        evidence=evidence,
-        clock_validation=validation,
-    )
+    key = fingerprint(files)
+    qualification = _QUALIFIED.get(key)
+    if qualification is None:
+        qualification = qualify_wand_candidate(
+            values["candidate"],
+            values["request"],
+            values["result"],
+            sources=values["sources"],
+            indexes=indexes,
+            evidence=evidence,
+            clock_validation=validation,
+        )
     if files != _files(root):
         raise ValueError("Wand artifacts changed during validation")
-    return values, qualification, files
+    _QUALIFIED[key] = qualification
+    while len(_QUALIFIED) > _QUALIFIED_KEPT:
+        _QUALIFIED.popitem(last=False)
+    return values, deepcopy(qualification), files
 
 
 def _row(session, table, key):

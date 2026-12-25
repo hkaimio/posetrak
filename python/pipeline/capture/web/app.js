@@ -400,7 +400,7 @@ function Timing({ state, capture, target, onRetry }) {
       ${view.step && html`<div class="muted">${view.step}</div>`}
       ${view.percent != null && html`<div class="progress"><div style=${`width:${view.percent}%`}></div></div>`}
       ${view.advice && html`<div class="advice">${view.advice}</div>`}
-      ${target && html`<div>Timed with <b>${target.id}</b> <span class="muted">${targetFacts(target)}</span></div>`}
+      ${target && html`<div>Using ${target.beacon ? "beacon" : "wand"}: <b>${target.id}</b> <span class="muted">${targetFacts(target)}</span></div>`}
       ${view.cameras.map((c) => html`<div key=${c.camera}>${c.camera} <span class="muted">${c.state}</span></div>`)}
     </div>
     ${view.can_retry && html`<button class="small" onClick=${() => onRetry(capture.id)}>Retry</button>`}`;

@@ -8,8 +8,9 @@ A stored result that needs no decision becomes the capture's selected timing, un
 
 The cameras whose videos arrived are analysed, each by itself, so that a camera is read once however
 often another one arrives or fails; every other camera of the capture is listed with its reason. The first
-camera is analysed while the others are still being copied, at a lower priority than the copying. While a
-take is recording nothing starts, and a running analysis pauses.
+camera is analysed while the others are still being copied, at a lower priority than the copying, and those
+that arrive meanwhile join the running analysis. While a take is recording nothing starts, and a running
+analysis pauses.
 
 When no capture waits, the whole videos of cameras that quick timing could not time are read one by one
 (:mod:`posetrak.analysis.whole_fallback`), and the capture is then put together again.
@@ -431,7 +432,8 @@ def _analysis_lease(path, cancelled):
 
 
 def _child(
-    database, capture_id, prepared, folder, workers, resource_cap, cancel, messages, pause=None
+    database, capture_id, prepared, folder, workers, resource_cap, cancel, messages, pause=None,
+    arrivals=None, coming=0,
 ):
     from posetrak.analysis.wand_capture import pausable
 
@@ -452,7 +454,24 @@ def _child(
         with _analysis_lease(Path(folder).parents[1] / ".analysis.lock", cancelled):
             scratch = Path(folder) / "session.db"
             demo.copy_session(database, scratch)
+            taken = prepared
             with demo.connect(scratch) as conn:
+                def more():
+                    nonlocal taken
+                    later = None
+                    while arrivals is not None:
+                        try:
+                            later = arrivals.get_nowait()
+                        except queue.Empty:
+                            break
+                    if later is None:
+                        return None
+                    # Brings the rows of the new videos. The cameras finished here are in the folder of the cameras.
+                    with closing(sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True)) as own:
+                        own.backup(conn)
+                    taken = later
+                    return later["request"], later["sources"]
+
                 result = demo.analyze(
                     conn,
                     capture_id,
@@ -465,11 +484,13 @@ def _child(
                     progress=progress,
                     pause=pause,
                     camera_dir=_camera_dir(Path(folder).parents[1]),
+                    more=more,
+                    coming=coming,
                 )
             receipt = demo.read_json(Path(folder) / "analysis/run.json")
             demo.write_json(
                 Path(folder) / "worker-result.json",
-                dict(bundle=receipt["bundle"], summary=result),
+                dict(bundle=receipt["bundle"], summary=result, videos=sorted(taken["sources"])),
             )
     except BaseException as error:
         demo.write_json(
@@ -486,8 +507,9 @@ class Progress:
         """Start at nothing read.
 
         Args:
-            videos: The ids of the videos it reads.
+            videos: The ids of the videos it reads; others count from their first event.
         """
+        self.expected = 0  # videos of the capture that are read or on their way
         self._read = {v: (0, 0) for v in videos}  # video id -> (passes read, percent of the present one)
         self._passes = dict.fromkeys(videos, DECODE_PASSES)
 
@@ -499,6 +521,8 @@ class Progress:
             all of them it has read (None otherwise).
         """
         video, stage = event.get("video_id"), event.get("stage")
+        if video is not None and video not in self._read:  # it has joined
+            self._read[video], self._passes[video] = (0, 0), DECODE_PASSES
         if video in self._read and stage == "clock_validation":
             stage = None  # of one camera, while others may still be read
         elif video in self._read:
@@ -514,7 +538,7 @@ class Progress:
         if stage in STEPS:
             return STEPS[stage], None
         done = sum(min(1, (p + q / 100) / self._passes[v]) for v, (p, q) in self._read.items())
-        return "reading the videos", int(100 * done / max(1, len(self._read)))
+        return "reading the videos", int(100 * done / max(1, len(self._read), self.expected))
 
 
 class WandIngestion:
@@ -747,8 +771,8 @@ class WandIngestion:
     def enqueue(self, capture, requested, *, missing=None, labels=None, copying=None):
         """Analyse the cameras of a capture whose videos have arrived.
 
-        A capture that is being analysed is analysed again afterwards, with the cameras that have
-        arrived since; one that is waiting for its turn takes them along.
+        Cameras that have arrived since join an analysis that is reading videos; after that the capture is
+        analysed again. One that is waiting for its turn takes them along.
 
         Args:
             capture: ``captures.id``.
@@ -840,6 +864,10 @@ class WandIngestion:
         pause = context.Event()
         paused = False
         messages = context.Queue(128)
+        arrivals = context.Queue()
+        given = [dict(prepared)]  # what the analysis was told to do, each time with more cameras
+        joining = None  # the task that looks up the cameras that have arrived
+        record = self.records[capture]
         process = context.Process(
             target=_child,
             args=(
@@ -852,6 +880,8 @@ class WandIngestion:
                 event,
                 messages,
                 pause,
+                arrivals,
+                len(self._coming(capture, prepared)),
             ),
         )
         names = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
@@ -867,6 +897,7 @@ class WandIngestion:
                 else:
                     os.environ[name] = value
         deadline = None
+        joinable = True
         try:
             while process.is_alive():
                 if self._recording != paused:
@@ -887,11 +918,30 @@ class WandIngestion:
                         progress(messages.get_nowait())
                     except queue.Empty:
                         break
+                if joining is not None and joining.done():
+                    task, joining = joining, None
+                    if (later := task.result()) is None:
+                        record["rerun"] = True  # the next analysis finds out why
+                        joinable = False
+                    else:
+                        if later["sources"].keys() != prepared["sources"].keys():
+                            given.append(dict(later))
+                            record["attempts"] = 1  # on these videos
+                            arrivals.put(dict(request=later["request"], sources=later["sources"]))
+                        prepared.update(later)
+                        self._record(capture, input_sha256=input_identity(prepared), cameras=prepared["cameras"])
+                # After a whole video was read the capture is put together anew, which the next analysis does.
+                elif (joining is None and joinable and record.get("rerun") and not record.get("regroup")
+                        and not self._recording and not cancel.is_set()):
+                    record["rerun"] = False
+                    joining = asyncio.create_task(self._join(capture, dict(prepared)))
                 await asyncio.sleep(0.05)
             await asyncio.to_thread(process.join)
             if cancel.is_set():
                 raise InterruptedError("Cancelled")
             if process.exitcode:
+                if len(given) > 1:  # it may have failed before it took the ones that joined
+                    record["rerun"] = True
                 error = folder / "worker-error.json"
                 text = (
                     demo.read_json(error)["message"]
@@ -904,15 +954,48 @@ class WandIngestion:
                 if kind == "CamerasFailed":
                     raise demo.CamerasFailed(demo.read_json(error)["cameras"])
                 raise RuntimeError(text)
-            return demo.read_json(folder / "worker-result.json")["bundle"]
+            done = demo.read_json(folder / "worker-result.json")
+            if done["videos"] != sorted(prepared["sources"]):  # the last ones came after the reading
+                prepared.update(next(g for g in given if sorted(g["sources"]) == done["videos"]))
+                record["rerun"] = True
+            return done["bundle"]
         finally:
             event.set()
+            if joining is not None:
+                record["rerun"] = not cancel.is_set()
+                await asyncio.gather(joining, return_exceptions=True)
             if process.is_alive():
                 await asyncio.to_thread(process.join, 2)
                 if process.is_alive():
                     process.terminate()
                     await asyncio.to_thread(process.join)
             messages.close()
+            arrivals.cancel_join_thread()
+            arrivals.close()
+
+    def _coming(self, capture, prepared):
+        """The ids of the cameras whose videos are on their way and not in *prepared*."""
+        return set(self.records[capture].get("copying") or ()) - {s["camera_id"] for s in prepared["sources"].values()}
+
+    async def _prepare(self, capture):
+        """:func:`prepare` for the videos of a capture that have arrived until now."""
+        record = self.records[capture]
+        return await asyncio.to_thread(
+            prepare, self.database, capture, record["requested"], self.targets.of(capture), self.settling_s,
+            missing=record.get("missing"), labels=record.get("labels"), failed=record.get("failed_cameras"))
+
+    async def _join(self, capture, prepared):
+        """Look up the videos that have arrived since *prepared* was made.
+
+        Returns:
+            What :func:`prepare` returns; None when a running analysis of *prepared* cannot go on with it.
+        """
+        try:
+            later = await self._prepare(capture)
+        except (ValueError, OSError, sqlite3.Error):
+            return None
+        same = all(later["sources"].get(k) == v for k, v in prepared["sources"].items())
+        return later if same and later["target_sha256"] == prepared["target_sha256"] else None
 
     async def _run(self):
         while True:
@@ -1101,17 +1184,7 @@ class WandIngestion:
             await self._while_recording(cancel)
             await asyncio.to_thread(self._share_target)
             record["rerun"] = False  # the cameras that have arrived until now are found here
-            prepared = await asyncio.to_thread(
-                prepare,
-                self.database,
-                capture,
-                record["requested"],
-                self.targets.of(capture),
-                self.settling_s,
-                missing=record.get("missing"),
-                labels=record.get("labels"),
-                failed=record.get("failed_cameras"),
-            )
+            prepared = await self._prepare(capture)
             identity = input_identity(prepared)
             if identity != record.get("input_sha256"):
                 record.update(attempts=0, last_error=None)
@@ -1151,6 +1224,7 @@ class WandIngestion:
                 read = Progress(prepared["sources"])
 
                 def progress(event):
+                    read.expected = len(prepared["sources"]) + len(self._coming(capture, prepared))
                     step, percent = read.update(event)
                     if time.monotonic() - last[0] >= 0.5:
                         last[0] = time.monotonic()
@@ -1165,7 +1239,7 @@ class WandIngestion:
                         capture, prepared, bundle, folder, cancel
                     )
                     self._finish(capture, prepared, result, started, last_success=None if result.get("failed")
-                                 else dict(input_sha256=identity, bundle=str(bundle)))
+                                 else dict(input_sha256=input_identity(prepared), bundle=str(bundle)))
                     return
                 except demo.CamerasFailed as error:
                     self._note_failures(capture, prepared, {c: f"its timing failed: {e}" for c, e in error.errors.items()})

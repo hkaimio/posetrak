@@ -576,6 +576,7 @@ def test_process_terminates_worker_that_ignores_cancellation(monkeypatch, tmp_pa
     instance.workers = 1
     instance.resource_cap = 1
     instance._recording = False
+    instance.records = {"capture": {}}
     signal = threading.Event()
 
     class Child:
@@ -601,15 +602,15 @@ def test_process_terminates_worker_that_ignores_cancellation(monkeypatch, tmp_pa
     from types import SimpleNamespace
 
     messages = queue.Queue()
-    messages.close = lambda: None
+    messages.close = messages.cancel_join_thread = lambda: None
     context = SimpleNamespace(
-        Event=lambda: signal, Queue=lambda size: messages,
+        Event=lambda: signal, Queue=lambda size=0: messages,
         Process=lambda **kwargs: child,
     )
     monkeypatch.setattr(hook.mp, "get_context", lambda *args: context)
     monkeypatch.setattr(hook, "CANCEL_GRACE_S", 0.01)
     with pytest.raises(InterruptedError, match="Cancelled"):
-        asyncio.run(instance._process("capture", {}, tmp_path, cancel, lambda event: None))
+        asyncio.run(instance._process("capture", {"sources": {}}, tmp_path, cancel, lambda event: None))
     assert child.terminated
 
 
@@ -896,6 +897,206 @@ def test_a_camera_arriving_just_after_the_videos_were_looked_up_is_timed_too(cam
         job.enqueue("capture", state.requested, copying=_on_their_way(state, 1))
         await job.wait()
         assert _view(job)["count"] == "2 of 3 cameras" and state.calls == ["v0", "v1"]
+        await job.close()
+
+    run(go())
+
+
+class _ThreadProcess:
+    """The analysis process as a thread, in which the stand-in decoder is found."""
+
+    exitcode = None
+
+    def __init__(self, target, args):
+        import threading
+
+        args = [deepcopy(a) if isinstance(a, dict) else a for a in args]  # as a process gets them
+
+        def work():
+            try:
+                target(*args)
+                self.exitcode = 0
+            except BaseException:
+                self.exitcode = 1
+
+        self._thread = threading.Thread(target=work)
+        self.start, self.is_alive, self.join = self._thread.start, self._thread.is_alive, self._thread.join
+
+
+@pytest.fixture
+def joining(cameras, monkeypatch):
+    """As *cameras*, with the daemon's own handling of the analysis; ``state.meanwhile`` maps a video id to what
+    happens, in the thread that reads it, while it is read."""
+    import queue
+    import threading
+    import types
+
+    from posetrak.analysis import wand_capture
+
+    make, state = cameras
+    real, decode = hook.mp.get_context("spawn"), wand_capture.analyze_reusable_wand_capture
+    channel = type("Channel", (queue.Queue,), dict(close=lambda self: None, cancel_join_thread=lambda self: None))
+    monkeypatch.setattr(hook.mp, "get_context", lambda *a: types.SimpleNamespace(
+        Event=threading.Event, Queue=channel, Process=_ThreadProcess, Value=real.Value))
+    monkeypatch.setattr(hook.demo, "JOIN_POLL_S", 0.02)
+    state.meanwhile = {}
+
+    def read(request, **kw):
+        state.meanwhile.pop(request["videos"][0]["video_id"], lambda: None)()
+        decode(request, **kw)
+
+    monkeypatch.setattr(wand_capture, "analyze_reusable_wand_capture", read)
+
+    def job():
+        made = make()
+        made._runner, state.job, state.loop = made._process, made, asyncio.get_running_loop()
+        return made
+
+    return job, state
+
+
+def _arrives(state, n):
+    """The video of camera *n* arrives, noted from a thread of the analysis."""
+    _arrived(state, n)
+
+    async def note():
+        state.job.enqueue("capture", state.requested, copying=_on_their_way(state, n))
+
+    asyncio.run_coroutine_threadsafe(note(), state.loop).result(10)
+
+
+def _until(condition):
+    end = time.monotonic() + 20
+    while not condition():
+        assert time.monotonic() < end, "did not happen"
+        time.sleep(0.01)
+
+
+def _timings(state):
+    with closing(sqlite3.connect(state.db)) as conn:
+        return conn.execute("SELECT COUNT(*) FROM sync_wand_analyses").fetchone()[0]
+
+
+def test_cameras_that_arrive_while_another_is_read_join_it(joining):
+    make, state = joining
+    seen = []
+
+    def others_arrive():
+        for n in (2, 3):
+            _arrives(state, n)
+            _until(lambda: len(state.calls) == n - 1)  # it is read while the first one still is
+            seen.append(_view(state.job))
+
+    async def go():
+        job = make()
+        job.start()
+        _arrived(state, 1)
+        state.meanwhile["v0"] = others_arrive
+        job.enqueue("capture", state.requested, copying=_on_their_way(state, 1))
+        await job.wait()
+        assert sorted(state.calls) == ["v0", "v1", "v2"]
+        assert _view(job)["count"] == "3 of 3 cameras"
+        assert state.stored == ["capture"] and _timings(state) == 1  # put together once
+        assert [v["count"] for v in seen] == ["2 of 3 cameras", "3 of 3 cameras"]
+        assert [c["state"] for c in seen[0]["cameras"]] == ["", "", "being copied"]
+        assert job.records["capture"]["attempts"] == 1 and not job.records["capture"]["rerun"]
+        await job.close()
+
+    run(go())
+
+
+@pytest.mark.parametrize("too_late", [False, True])
+def test_a_camera_that_arrives_after_the_reading_gets_another_round(joining, monkeypatch, too_late):
+    make, state = joining
+    choose, put_together = hook.demo.camera_timings.choose, []
+
+    def arrives(cameras, *args):
+        put_together.append(len(cameras))
+        if len(put_together) == 1:
+            _arrives(state, 2)
+            if not too_late:  # it is handed over, but nobody takes it any more
+                _until(lambda: state.job.records["capture"]["cameras"][1]["reason"] is None)
+        return choose(cameras, *args)
+
+    monkeypatch.setattr(hook.demo.camera_timings, "choose", arrives)
+
+    async def go():
+        job = make()
+        job.start()
+        _arrived(state, 1)
+        job.enqueue("capture", state.requested, copying=_on_their_way(state, 1))
+        await job.wait()
+        assert put_together == [1, 2] and state.calls == ["v0", "v1"]
+        assert _view(job)["count"] == "2 of 3 cameras"
+        await job.close()
+
+    run(go())
+
+
+def test_a_camera_that_arrives_as_the_only_other_one_fails_is_timed(joining):
+    make, state = joining
+    state.fail = {"v0"}
+
+    async def go():
+        job = make()
+        job.start()
+        _arrived(state, 1)
+        state.meanwhile["v0"] = lambda: _arrives(state, 2)
+        job.enqueue("capture", state.requested, copying=[])
+        await job.wait()
+        view = _view(job)
+        assert state.calls.count("v1") == 1 and state.calls.count("v0") == 2
+        assert [c["state"] for c in view["cameras"]][:2] == ["left out", "timed"]
+        await job.close()
+
+    run(go())
+
+
+def test_an_arrival_that_changes_nothing_starts_no_other_round(joining):
+    make, state = joining
+
+    def noted():
+        _arrives(state, 1)
+        _until(lambda: not state.job.records["capture"]["rerun"])
+
+    async def go():
+        job = make()
+        job.start()
+        _arrived(state, 1)
+        state.meanwhile["v0"] = noted
+        job.enqueue("capture", state.requested, copying=[])
+        await job.wait()
+        assert state.stored == ["capture"] and state.calls == ["v0"]
+        await job.close()
+
+    run(go())
+
+
+def test_a_stop_during_the_reading_keeps_the_ones_that_joined_from_starting_again(joining):
+    make, state = joining
+
+    def joins_and_stops():
+        _arrives(state, 2)
+        _until(lambda: "v1" in state.calls)
+        state.loop.call_soon_threadsafe(state.job.cancel, "capture")
+        _until(lambda: state.job._cancel["capture"].is_set())
+        time.sleep(0.1)
+
+    async def go():
+        job = make()
+        job.start()
+        _arrived(state, 1)
+        state.stop = {"v0"}
+        state.meanwhile["v0"] = joins_and_stops
+        job.enqueue("capture", state.requested, copying=_on_their_way(state, 1))
+        await job.wait()
+        assert _view(job)["word"] == "Not timed"
+        with closing(sqlite3.connect(state.db)) as conn:
+            assert conn.execute("SELECT video_id FROM camera_timings").fetchall() == [("v1",)]  # it was finished
+        state.stop = set()
+        job.retry("capture")
+        await job.wait()
+        assert state.calls == ["v1", "v0"] and _view(job)["count"] == "2 of 3 cameras"
         await job.close()
 
     run(go())
@@ -1194,6 +1395,13 @@ def test_the_words_say_that_a_timing_is_quick():
 def test_a_video_read_once_counts_whole():
     p = hook.Progress(["a", "b"])
     assert p.update(dict(stage="decode", video_id="a", percent=80, passes=1)) == ("reading the videos", 40)
+
+
+def test_progress_counts_the_videos_on_their_way_and_the_ones_that_joined():
+    p = hook.Progress(["a"])
+    p.expected = 2
+    assert p.update(dict(stage="finished", video_id="a")) == ("reading the videos", 50)
+    assert p.update(dict(stage="decode", video_id="b", percent=50, passes=1)) == ("reading the videos", 75)
 
 
 def test_progress_counts_both_passes_of_every_video():

@@ -193,6 +193,29 @@ def test_failed_group_selection_preserves_previous(stored_fixture, change):
     assert selected_wand_config_id(conn, "capture") == config
 
 
+def test_a_bundle_is_qualified_once_but_read_and_checked_every_time(stored_fixture, monkeypatch):
+    from posetrak.db import wand_analysis
+
+    _, bundle, *_ = stored_fixture
+    monkeypatch.setattr(wand_analysis, "_QUALIFIED", type(wand_analysis._QUALIFIED)())
+    qualify, calls = wand_analysis.qualify_wand_candidate, []
+    monkeypatch.setattr(wand_analysis, "qualify_wand_candidate", lambda *a, **k: calls.append(1) or qualify(*a, **k))
+    first = wand_analysis.read_wand_bundle(bundle)
+    expected = deepcopy(first)
+    first[1]["status"] = first[0]["request"]["videos"] = "changed by a caller"
+    assert wand_analysis.read_wand_bundle(bundle) == expected and len(calls) == 1
+    path = bundle / "result.json"
+    result = json.loads(path.read_text(encoding="utf-8"))
+    result["videos"][0]["native_frame_count"] += 1
+    path.write_text(json.dumps(result), encoding="utf-8")
+    with pytest.raises(ValueError):
+        wand_analysis.read_wand_bundle(bundle)
+    assert len(calls) == 2
+    with pytest.raises(ValueError):  # a refusal is not remembered as a result
+        wand_analysis.read_wand_bundle(bundle)
+    assert len(calls) == 3
+
+
 def test_failed_import_rolls_back_normalized_rows(stored_fixture):
     conn, bundle, *_ = stored_fixture
     conn.execute(

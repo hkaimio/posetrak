@@ -19,7 +19,7 @@ from app.ui.delete_dialog import confirm_and_delete
 from app.ui.folder_writer import FolderRow
 from app.ui.missing_videos import Databases, MissingVideosDialog, MissingVideosRow
 from app.ui.timeline_nav import fmt_time
-from app.ui.timing_band import TimingBand
+from app.ui.timing_band import BookmarkRow, TimingBand
 from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.capture_status import TimingKind, capture_status, positions_status
 from posetrak.db.db import _connect
@@ -1229,7 +1229,10 @@ class CapturePanel(QWidget):
             self._timing_band = TimingBand(self._conn, self._session_path, self._capture_id, self._marked_range,
                                            self._fine_job)
             self._timing_band.timed.connect(self._take_finer_timing)
+            self._bookmarks = BookmarkRow()
+            self._bookmarks.chosen.connect(lambda time_s: self._scrubber.seek_synced(time_s))
             root.addWidget(self._make_video_view(timing), 1)
+            root.addWidget(self._bookmarks)
             root.addWidget(self._timing_band)
         else:
             root.addWidget(QLabel("No videos attached to this capture."), 1)
@@ -1388,11 +1391,18 @@ class CapturePanel(QWidget):
         self._scrubber = self._video_view = view
         view.set_own_sliders(self._own_sliders())
         self._timing_band.show_view(view._global_slider, timing[0] if timing and timing[1] == POLICY else None)
+        self._show_bookmarks()
         if timing is not None and timing[1] == LEGACY:
             self._load_sync_points(timing[0])
         elif timing is not None and timing[1] != POLICY:
             self._timing_refusal = timing_refusal(timing)
         return view
+
+    def _show_bookmarks(self) -> None:
+        """Show the bookmarks at their times on the timing of the pictures; without one they have no place."""
+        config_id, fmt = self._shown_timing or (None, None)
+        self._bookmarks.show_view(self._conn, self._capture_id, config_id if fmt == POLICY else None,
+                                  self._scrubber._global_slider)
 
     def _marked_range(self) -> tuple[float, float] | None:
         """The range marked for a new trial, if both its ends are."""
@@ -1515,6 +1525,7 @@ class CapturePanel(QWidget):
         self._refresh_sync()
         if self._timing_band is not None:
             self._timing_band.refresh()
+            self._show_bookmarks()
         self._refresh_state()
         self.data_changed.emit()
 

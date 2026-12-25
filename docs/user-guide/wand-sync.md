@@ -103,6 +103,7 @@ hardware sync signal. The same video also gives camera positions (see
   timing that cannot be made fine in ranges, such as one from a moving wand.
 - **Fine timing of a trial:** right-click the trial in the tree and choose **Fine timing**. The status bar shows how
   far it is, with **Stop**, also when another page is open. One range is read at a time.
+- **Bookmarks** are marks under the time bar. Point at one for its note, time and uncertainty; click it to go there.
 - **Which timing a run was made with:** the *Timing* line of a tracking run. *Made with quick timing* with
   **Track again** means that tracking again would use a finer timing. Nothing is tracked again by itself.
   There is no such button when it would not help, as for a camera whose view of the beacon is hidden.

@@ -589,3 +589,47 @@ def test_a_trial_without_such_a_timing_says_so(beacon, window):
     conn.execute("ALTER TABLE sync_map_policies RENAME TO gone")  # stands for damaged rows
     conn.commit()
     assert _trial_action(window).text() == "Fine timing (no timing that can be made fine)"
+
+
+# -- bookmarks ---------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def bookmarked(beacon):
+    """The drawn capture with cameras started at 10:00:00 and bookmarks at 10, 20 and 30 s; the second is undone."""
+    from posetrak.db.capture_control import add_bookmark
+
+    conn, _, _ = beacon
+    for camera in ("left", "right"):
+        conn.execute("INSERT INTO capture_events (capture_id, camera_instance_id, start_cmd_ts, start_ack_ts,"
+                     " start_confirm_ts, confidence, status) VALUES ('capture', ?, '2026-01-01T10:00:00+00:00',"
+                     " '2026-01-01T10:00:00+00:00', '2026-01-01T10:00:00.200+00:00', 'confirmed', 'ok')", (camera,))
+    for second, note in ((10, "clap"), (20, "undone"), (30, None)):
+        add_bookmark(conn, "capture", f"2026-01-01T10:00:{second}+00:00", note=note)
+    conn.execute("UPDATE capture_bookmarks SET deleted = 1 WHERE note = 'undone'")
+    add_bookmark(conn, "capture", "2026-01-01T12:00:00+00:00", note="long after")  # has no time
+    conn.commit()
+
+
+def test_bookmarks_are_marks_that_move_the_playhead(beacon, bookmarked, capture_view, qapp):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    row = capture_view._bookmarks
+    assert row.isVisible() and [words.splitlines()[0] for _, words in row.marks] == ["clap", "Bookmark"]
+    (first, words), _ = row.marks
+    # Median of the two cameras: 9.9 s into videos that began at 4.123 s and 3.0 s of the beacon's time.
+    assert first == pytest.approx(9.9 + (4.123 + 3.0) / 2, abs=0.05)
+    assert words == f"clap\n{first:.2f} s ± 0.56 s"
+    x = row._x(first)
+    image = row.grab().toImage()
+    assert image.pixelColor(round(x), 4) == row.palette().windowText().color() != image.pixelColor(round(x) + 20, 4)
+    assert row.marks_at(x + 3) == [row.marks[0]] and row.marks_at(x + 20) == []
+    QTest.mouseClick(row, Qt.MouseButton.LeftButton, pos=QPoint(round(x) + 20, 5))
+    assert capture_view._scrubber.current_timestamp != pytest.approx(first)
+    QTest.mouseClick(row, Qt.MouseButton.LeftButton, pos=QPoint(round(x), 5))
+    assert capture_view._scrubber.current_timestamp == pytest.approx(first)
+
+
+def test_no_row_without_bookmarks(capture_view):
+    assert capture_view._bookmarks.isHidden()

@@ -102,6 +102,17 @@ def test_no_time_map_gives_each_camera_its_own_video_time(capture):
     assert cams["cam-c"].video_time_s is None and cams["cam-c"].flags == ("no start time",)
 
 
+def test_the_shared_time_is_on_the_timing_asked_for(capture):
+    conn, _ = capture
+    config = _time_map(conn, {"a": -10.5})
+    _event(conn, "a", "confirmed", (0.0, 0.1, 0.3))
+    _, item, _ = _one(conn, 0.7)
+    conn.execute("DELETE FROM capture_sync_selections")
+    assert bookmark_times(conn, "cap").bookmarks[0].shared_time_s is None
+    asked = bookmark_times(conn, "cap", config_id=config)
+    assert asked.sync_config_id == config and asked.bookmarks[0].shared_time_s == item.shared_time_s is not None
+
+
 def test_shared_time_is_median_of_confirmed_cameras(capture):
     conn, _ = capture
     _time_map(conn, {"a": -10.5, "b": -10.4, "c": -10.6})

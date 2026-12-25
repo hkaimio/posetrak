@@ -1,18 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""What is shown along the time bar of the capture view: how each camera is timed."""
+"""What is shown along the time bar of the capture view: how each camera is timed, and the bookmarks."""
 from __future__ import annotations
 
 from collections import Counter
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QStyle, QToolTip, QVBoxLayout, QWidget
 
 from app.fine_timing import FineTimingJob
+from posetrak.db.bookmark_time import bookmark_times
+from posetrak.db.capture_plans import get_plan
 from posetrak.db.trial_sync import capture_camera_labels
 
 _LANE_PX = 6  # height of one camera's line
+_MARK_PX = 6  # half the width of a bookmark's mark, and how near to it the pointer has to be
 FINE, WHOLE, QUICK, NO_TIMING, NO_VIDEO = "fine", "whole video", "quick", "no timing", "no video"
 # Told apart also without red and green, by lightness and by height: a quick timing is half as high as the
 # others, and no timing is a dashed line. All stand out from a light and from a dark window.
@@ -241,3 +244,71 @@ class TimingBand(QWidget):
         else:
             self.job.changed.disconnect(self._on_job_changed)
             self.job.ended.disconnect(self._on_job_ended)
+
+
+class BookmarkRow(_AlongBar):
+    """The bookmarks of a capture as marks along the time bar. Hidden when there is none to show."""
+
+    chosen = Signal(float)  # the time of the bookmark that was clicked, in seconds
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.marks: list[tuple[float, str]] = []  # (time, words)
+        self.setFixedHeight(_MARK_PX * 2)
+        self.setMouseTracking(True)
+        self.hide()
+
+    def show_view(self, conn, capture_id: str, config_id: str | None, slider) -> None:
+        """Show the bookmarks of a capture; one without a time on the timing is not shown.
+
+        Args:
+            conn: The session.
+            capture_id: ``captures.id``.
+            config_id: The timing the view shows; None shows no bookmarks.
+            slider: The view's time bar, in milliseconds.
+        """
+        self.follow(slider)
+        self.marks = []
+        for item in bookmark_times(conn, capture_id, config_id=config_id).bookmarks if config_id else ():
+            if item.shared_time_s is not None:
+                mark = item.bookmark
+                plan = get_plan(conn, mark["plan_id"]) if mark["plan_id"] else None
+                topic = [t["label"] for t in plan["topics"] if t["id"] == mark["topic_id"]] if plan else []
+                name = " · ".join([*topic, *filter(None, [mark["note"]])]) or "Bookmark"
+                self.marks.append(
+                    (item.shared_time_s, f"{name}\n{item.shared_time_s:.2f} s ± {item.shared_uncertainty_s:.2f} s"))
+        self.setVisible(bool(self.marks))
+        self.update()
+
+    def _drawn(self) -> list[tuple[float, str]]:
+        """The bookmarks within the time bar."""
+        return [m for m in self.marks if self.slider.minimum() <= m[0] * 1000 <= self.slider.maximum()]
+
+    def marks_at(self, x: float) -> list[tuple[float, str]]:
+        """The bookmarks under the pointer, the nearest first."""
+        return sorted((m for m in self._drawn() if abs(self._x(m[0]) - x) <= _MARK_PX), key=lambda m: abs(self._x(m[0]) - x))
+
+    def paintEvent(self, _event) -> None:
+        painter, colour, r = QPainter(self), self.palette().windowText().color(), _MARK_PX - 1
+        painter.setPen(colour)
+        painter.setBrush(colour)
+        for time_s, _ in self._drawn():
+            x = self._x(time_s)
+            painter.drawPolygon(QPolygonF([QPointF(x - r, 1), QPointF(x + r, 1), QPointF(x, self.height() - 2)]))
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            QToolTip.showText(event.globalPos(), "\n".join(words for _, words in self.marks_at(event.pos().x())), self)
+            return True
+        return super().event(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        on_mark = self.marks_at(event.position().x())
+        self.setCursor(Qt.CursorShape.PointingHandCursor if on_mark else Qt.CursorShape.ArrowCursor)
+        if not on_mark:
+            QToolTip.hideText()
+
+    def mousePressEvent(self, event) -> None:
+        found = self.marks_at(event.position().x())
+        if found and event.button() == Qt.MouseButton.LeftButton:
+            self.chosen.emit(found[0][0])

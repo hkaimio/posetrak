@@ -102,8 +102,8 @@ class CaptureBookmarkTimes:
 
     Attributes:
         capture_id: ``captures.id``.
-        sync_config_id: The selected ``sync_configs.id`` the shared times are on; None without one.
-        time_map_note: Why a selected configuration gives no shared times; None otherwise.
+        sync_config_id: The ``sync_configs.id`` the shared times are on; None without one.
+        time_map_note: Why this configuration gives no shared times; None otherwise.
         bookmarks: The bookmarks in the order they were pressed.
     """
 
@@ -219,9 +219,10 @@ class _Clocks:
         return None
 
 
-def _selected_clocks(conn: sqlite3.Connection, capture_id: str) -> tuple[str | None, _Clocks | None, str | None]:
-    """(config id, clocks, note) of the capture's selected time map; the note says why it gives none."""
-    row = conn.execute(
+def _clocks(conn: sqlite3.Connection, capture_id: str,
+            config_id: str | None) -> tuple[str | None, _Clocks | None, str | None]:
+    """(config id, clocks, note) of a time map, None for the capture's selected one; the note says why it gives none."""
+    row = (config_id,) if config_id else conn.execute(
         "SELECT s.sync_config_id FROM capture_sync_selections s JOIN sync_configs c "
         "ON c.id = s.sync_config_id AND c.shot_id = s.capture_id WHERE s.capture_id = ?",
         (capture_id,)).fetchone()
@@ -302,7 +303,8 @@ def _bookmark_time(bookmark: dict[str, object], cameras: list[_Camera], clocks: 
     return BookmarkTime(bookmark, tuple(out), shared_time, shared_uncertainty, shared_from)
 
 
-def bookmark_times(conn: sqlite3.Connection, capture_id: str, *, include_deleted: bool = False) -> CaptureBookmarkTimes:
+def bookmark_times(conn: sqlite3.Connection, capture_id: str, *, include_deleted: bool = False,
+                   config_id: str | None = None) -> CaptureBookmarkTimes:
     """The bookmarks of a capture with their video and shared times.
 
     Only bookmarks stamped on the daemon clock (``source = 'daemon'``) get times; other sources
@@ -312,14 +314,15 @@ def bookmark_times(conn: sqlite3.Connection, capture_id: str, *, include_deleted
         conn: The session database.
         capture_id: ``captures.id``.
         include_deleted: List undone bookmarks (tombstones) too.
+        config_id: ``sync_configs.id`` of the time map to use; None takes the capture's selected one.
 
     Returns:
-        The bookmarks with their times on the capture's selected time map.
+        The bookmarks with their times on that time map.
     """
     from posetrak.db.capture_control import list_bookmarks
 
     cameras = _cameras(conn, capture_id)
-    config_id, clocks, note = _selected_clocks(conn, capture_id)
+    config_id, clocks, note = _clocks(conn, capture_id, config_id)
     bookmarks = [b for b in list_bookmarks(conn, capture_id) if include_deleted or not b["deleted"]]
     return CaptureBookmarkTimes(
         capture_id, config_id, note,

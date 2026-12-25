@@ -599,7 +599,7 @@ def test_a_camera_whose_videos_cannot_be_copied_raises_no_alert(make) -> None:
 
     cameras = run(go())
     assert cameras["cam0"]["state"] == "done"
-    assert cameras["cam1"]["state"] == "skipped" and "by hand" in cameras["cam1"]["error"]
+    assert cameras["cam1"]["state"] == "skipped" and "manually" in cameras["cam1"]["error"]
     assert rig.ctl.alerts == []
 
 

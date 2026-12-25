@@ -280,7 +280,7 @@ class Insta360RemoteDriver(CameraDriver):
             return ArmResult(False, ("camera is recording",))
         # The mode is sent only when it is shown, so it may not be known.
         mismatches = mode_mismatches(self._mode_text, settings) if self._mode_text else {}
-        problems = ("set the camera to the wanted mode by hand",) if mismatches else ()
+        problems = ("set the camera to the wanted mode manually",) if mismatches else ()
         return ArmResult(not mismatches, problems, mismatches)
 
     async def start(self) -> CommandResult:

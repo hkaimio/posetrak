@@ -491,7 +491,7 @@ class CaptureOffloader:
         progress = self._progress[target.label]
         if not target.driver.supports_offload:
             progress.state = "skipped"
-            progress.error = "this camera's videos cannot be copied over its link; copy them by hand"
+            progress.error = "this camera's videos cannot be copied over its link; copy them manually"
             self._publish()
             return
         try:

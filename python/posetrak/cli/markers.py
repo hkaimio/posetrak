@@ -474,7 +474,7 @@ def _offset(text: str) -> tuple[str, tuple[float, float, float]]:
 @click.option("--reject", multiple=True, help="Slot to mark rejected, out of the skeleton.")
 @click.option("--lock", multiple=True, help="Slot to lock.")
 @click.option("--unlock", multiple=True, help="Slot to unlock.")
-@click.option("--offset", multiple=True, help="SLOT=x,y,z: set the offset by hand (metres, bone frame); locks the slot.")
+@click.option("--offset", multiple=True, help="SLOT=x,y,z: set the offset manually (metres, bone frame); locks the slot.")
 @click.option("--add", multiple=True, help="SLOT=cluster:N: add a slot at an unplaced cluster of the set; locks it.")
 @click.option("--name", help="Name of the new set; default: the set's.")
 @click.pass_context

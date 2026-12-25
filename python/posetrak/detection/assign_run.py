@@ -178,7 +178,7 @@ def assign_run(
         "WHERE detection_run_id = ? ORDER BY first_frame, shot_video_id", (run_id,))]
     if prior and existing == "refuse":
         raise AssignmentsExist(
-            f"the run has {len(prior)} track assignment rows already (hand-made or earlier); use --fill-only to "
+            f"the run has {len(prior)} track assignment rows already (manual or earlier); use --fill-only to "
             "keep them and assign the rest, or --replace to rewrite them")
     if conn.execute("SELECT extrinsic_calibration_id FROM captures WHERE id = ?",
                     (run["shot_id"],)).fetchone()[0] is None:

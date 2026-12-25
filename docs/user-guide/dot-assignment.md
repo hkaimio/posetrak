@@ -37,13 +37,13 @@ outer*). This page describes the steps for a fresh capture, and explains the **l
 A **range** is a stretch of time, drawn on the timeline with Shift+drag in the time ruler.
 When you make one you say whether it is a *learn* or a *score* range.
 
-**Learn range.** Footage you check by hand so that Posetrak can learn from it. Every
+**Learn range.** Footage you check manually so that Posetrak can learn from it. Every
 assignment you accept there is taken as true, and the positions of the slots on the body are
 fitted to those dots. A learn range should show the body doing the kinds of movement the
 capture contains, so that every slot is seen from several sides. Time outside any range
 counts as learning footage as well, but it is only checked if you check it.
 
-**Score range.** Footage you check by hand and which the fit **never learns from**. It exists
+**Score range.** Footage you check manually and which the fit **never learns from**. It exists
 to answer the question "how good is the fit on footage it has not seen?". Posetrak takes
 the assignments the finished fit makes in the score range and counts how many agree with
 your decisions there. Inside a score range nothing is refitted from your decisions, and

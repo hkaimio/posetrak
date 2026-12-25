@@ -219,7 +219,7 @@ def _subject_options(command):
 
 _HAND_WRIST_HELP = (
     "Ignore a camera's hand-pass rows in a frame whose body wrist confidence is below this value, or that "
-    "has no body wrist; keypoints edited by hand stay. The confidence scale depends on the pose model "
+    "has no body wrist; manually edited keypoints stay. The confidence scale depends on the pose model "
     "(SOMA-77: about 3.0 to 3.5). 0 = use every hand row")
 
 

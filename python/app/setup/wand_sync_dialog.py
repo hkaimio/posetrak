@@ -5,14 +5,15 @@
 The page of the window says what is used, how far each camera is and what came of it; files, settings and
 numbers are behind "Details". The dialog builds the inputs of the wand analysis service from the session
 database and a wand target file, and runs the service as a background job on its
-own database connection. The service stores a candidate configuration; it never
-selects one for the capture.
+own database connection. The service stores a candidate configuration, which becomes
+the capture's timing if it needs no decision and no person has chosen another one.
 """
 
 import datetime
 from html import escape
 from pathlib import Path
 import re
+import sqlite3
 
 import psutil
 from PySide6.QtCore import QElapsedTimer, Qt, QTimer, Signal
@@ -34,7 +35,7 @@ from posetrak.analysis import wand_targets
 from posetrak.data.wand import TARGET_PATH
 from posetrak.db.capture_status import TimingKind, timing_status
 from posetrak.db.wand_analysis import (
-    list_wand_videos, renew_selection, selected_wand_config_id, timing_request, wand_qualification,
+    list_wand_videos, select_ready_timing, selected_wand_config_id, timing_request, wand_qualification,
 )
 from posetrak.sync.qualification_text import camera_problem, explain, level_lines, problem_words, state_word
 
@@ -127,7 +128,12 @@ class _AnalysisJob(BackgroundJob):
                 output=self.output, workers=self._workers,
                 cancelled=self.isInterruptionRequested, progress=self.event.emit,
                 first_pass_dir=first_pass_dir(self._session_path))
-            renew_selection(conn, self._capture_id, result["sync_config_id"])
+            key = result["sync_config_id"]
+            try:
+                select_ready_timing(conn, self._capture_id, key, wand_qualification(conn, key).bundle,
+                                    selected_by="daemon")
+            except (ValueError, OSError, sqlite3.Error) as error:  # the timing is stored all the same
+                result["selection_error"] = str(error)
             result["selected_sync_config_id"] = selected_wand_config_id(conn, self._capture_id)
         self.finished.emit(result)
 
@@ -715,6 +721,8 @@ class CreateWandSyncDialog(QDialog):
         if self._reused_analysis:
             lines.append("The stored analysis of the same inputs was used; "
                          "the videos were not analysed again.")
+        if result.get("selection_error"):
+            lines.append(f"Not taken into use: {result['selection_error']}")
         lines += [_skipped_text(note) for note in result.get("skipped_analyses", ())]
         self.status.setText("\n".join(lines))
         if usable:

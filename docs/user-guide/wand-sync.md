@@ -300,6 +300,8 @@ line prints which target it chose and why. The **Timing** window says *Using bea
 - *Target chosen from the markers seen in the capture: stored target ID: 2 of its 2 markers (70, 71)
   seen.* or *… bundled T-wand target: no stored beacon target's markers seen (markers seen: …)*. A session that a
   capture daemon with a target records says *the capture daemon's target ID* instead of the T-wand.
+- At the end the window says *The capture uses this timing.*, or offers **Use this timing…** when you had selected
+  another one or this one has notes to accept.
 - When none of its markers were seen, the window says so on its page.
 - A target you typed or browsed to before the search ended is kept, and the line says which target
   the markers suggest.

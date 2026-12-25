@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Creating a wand timing from the capture panel, on a synthetic session."""
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -25,7 +26,8 @@ from posetrak.db.wand_analysis import (
     store_wand_candidate,
 )
 from tests.app.conftest import close_window, wait_until
-from tests.db.test_wand_analysis import stored_fixture  # noqa: F401 -- fixture
+from tests.db.test_wand_analysis import stored_fixture, write_bundle  # noqa: F401 -- fixture
+from tests.db.wand_fixture import make_bundle
 
 _LABELS = {"v0": "cam 0", "v1": "cam 1", "v2": "cam 2"}
 _TARGET = {"id": "wand-1", "dictionary": "DICT_4X4_1000", "markers": [{}], "banks": [{}]}
@@ -65,6 +67,25 @@ def _headline(dialog):
 
 def _configs(conn):
     return SyncConfigRepository(conn).list_capture_configs("capture")
+
+
+def _choose_another(conn, tmp_path, selected_by):
+    """Store another timing of the capture and select it, by a person ("manual") or by itself."""
+    (tmp_path / "other-media").mkdir()
+    write_bundle(tmp_path / "other", *make_bundle(tmp_path / "other-media", contradictory=True))
+    key = store_wand_candidate(conn, "capture", tmp_path / "other")
+    conn.execute("INSERT INTO capture_sync_selections(capture_id,sync_config_id,selected_by) VALUES ('capture',?,?)",
+                 (key, selected_by))
+    conn.commit()
+    return key
+
+
+def _bundle_known(monkeypatch, bundle):
+    """Let a stored timing name its bundle folder, as the service records it."""
+    from posetrak.db.wand_analysis import wand_qualification
+
+    monkeypatch.setattr("app.setup.wand_sync_dialog.wand_qualification",
+                        lambda conn, key: replace(wand_qualification(conn, key), bundle=str(bundle)))
 
 
 def _finish(qapp, dialog):
@@ -191,9 +212,11 @@ def test_service_refusal_is_shown_verbatim(qapp, wand, monkeypatch):
     assert dialog.start_button.isEnabled()
 
 
-def test_stored_candidate_is_reported_with_shares_and_not_selected(
-        qapp, wand, monkeypatch):
+def test_a_result_does_not_take_the_place_of_a_persons_choice(
+        qapp, wand, monkeypatch, tmp_path):
     dialog, conn, bundle = wand
+    chosen = _choose_another(conn, tmp_path, "manual")
+    _bundle_known(monkeypatch, bundle)
     release = threading.Event()
 
     def analyze(session, capture_id, *, progress, **_):
@@ -215,12 +238,12 @@ def test_stored_candidate_is_reported_with_shares_and_not_selected(
     release.set()
     _finish(qapp, dialog)
 
-    (config,) = _configs(conn)
+    (config,) = [c for c in _configs(conn) if c.config_id != chosen]
     text = dialog.status.text()
     assert f"Stored timing configuration {config.config_id}." in text
     assert dialog.note_label.text() == "The capture does not use this timing yet."
     assert "Earlier analysis old1 not compared: old format" in text
-    assert selected_wand_config_id(conn, "capture") is None
+    assert selected_wand_config_id(conn, "capture") == chosen
     assert not dialog.support.isHidden()
     table = dialog.support.camera_table
     assert [table.item(r, 0).text() for r in range(table.rowCount())] == list(_LABELS.values())
@@ -242,6 +265,29 @@ def test_stored_candidate_is_reported_with_shares_and_not_selected(
     dialog.select_button.click()
     assert opened == [config.config_id] and dialog.select_button.isHidden()
     assert dialog.note_label.text() == "The capture uses this timing."
+
+
+@pytest.mark.parametrize("refusal", [None, "Wand artifact identity mismatch"])
+def test_a_ready_result_is_taken_into_use_by_itself(qapp, wand, monkeypatch, refusal):
+    dialog, conn, bundle = wand
+    _bundle_known(monkeypatch, bundle)
+    monkeypatch.setattr(wand_demonstrator, "analyze", lambda session, capture_id, **_: wand_demonstrator.summary(
+        session, store_wand_candidate(session, capture_id, bundle)))
+    if refusal:
+        def refuse(*_, **__):
+            raise ValueError(refusal)
+        monkeypatch.setattr("app.setup.wand_sync_dialog.select_ready_timing", refuse)
+
+    dialog.start_button.click()
+    _finish(qapp, dialog)
+
+    (config,) = _configs(conn)
+    chosen = [tuple(r) for r in conn.execute("SELECT sync_config_id, selected_by FROM capture_sync_selections")]
+    assert chosen == ([] if refusal else [(config.config_id, "daemon")])
+    assert dialog.note_label.text() == ("The capture does not use this timing yet." if refusal else
+                                        "The capture uses this timing.")
+    assert dialog.select_button.isHidden() is (refusal is None)
+    assert (f"Not taken into use: {refusal}" in dialog.status.text()) is bool(refusal)
 
 
 def test_skipped_earlier_analysis_is_shown_while_running(wand):

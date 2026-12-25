@@ -497,7 +497,8 @@ class SolutionsDialog(QDialog):
     def _words(self, record):
         cameras, = self._conn.execute("SELECT COUNT(DISTINCT camera_instance_id) FROM capture_videos WHERE shot_id=?",
                                       (self._capture_id,)).fetchone()
-        return timing_words(record.status, record.camera_levels, bool(record.quick), cameras)
+        return timing_words(record.status, record.camera_levels, bool(record.quick), cameras, len(record.manual),
+                            record.unwanted.values())
 
     def _reload_configs(self, highlight=None):
         current = self.current_config()

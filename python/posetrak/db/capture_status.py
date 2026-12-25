@@ -145,7 +145,8 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
     selected = conn.execute(
         "SELECT 1 FROM capture_sync_selections WHERE capture_id = ? AND sync_config_id = ?",
         (capture_id, config_id)).fetchone() is not None
-    words = "" if record is None else timing_words(record.status, record.camera_levels, bool(record.quick), cameras)
+    words = "" if record is None else timing_words(
+        record.status, record.camera_levels, bool(record.quick), cameras, len(record.manual), record.unwanted.values())
     return TimingStatus(TimingKind.WAND, config_id, fmt, support, selected, timed, cameras, words)
 
 

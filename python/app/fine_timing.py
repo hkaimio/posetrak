@@ -49,7 +49,7 @@ class FineTiming(QObject):
         Raises:
             InterruptedError: If cancelled; what was read is kept.
         """
-        from posetrak.analysis.fine_timing import NO_CLOCK, NO_VIDEO, NOT_READ, range_timing, timing_for_work
+        from posetrak.analysis.fine_timing import MANUAL, NO_CLOCK, NO_VIDEO, NOT_READ, range_timing, timing_for_work
 
         self._skip.clear()
         if None in (start_s, end_s, config_id):
@@ -58,7 +58,7 @@ class FineTiming(QObject):
             cameras = range_timing(conn, capture_id, start_s, end_s, config_id=config_id).cameras
         except Exception:  # timing_for_work meets the same and says what is wrong
             cameras = ()
-        total = sum(c.state not in (NO_CLOCK, NO_VIDEO) for c in cameras)
+        total = sum(c.state not in (NO_CLOCK, NO_VIDEO, MANUAL) for c in cameras)
         left = {c.video_id: 0.0 for c in cameras if c.state == NOT_READ}  # video -> share of it that is read
 
         def show():
@@ -136,7 +136,7 @@ class FineTimingJob(QObject):
 
     def trial_refusal(self, conn, trial_id: str) -> str:
         """Why a trial cannot be timed finely now, in a few words; "" if it can."""
-        from posetrak.analysis.fine_timing import FINE, NO_CLOCK, NO_VIDEO, NOT_READ, OUTSIDE, range_timing
+        from posetrak.analysis.fine_timing import FINE, MANUAL, NO_CLOCK, NO_VIDEO, NOT_READ, OUTSIDE, range_timing
 
         if self.busy:
             return "another one is running"
@@ -149,7 +149,7 @@ class FineTimingJob(QObject):
             # Not such a timing, its files or the decoder are not here, or its rows are damaged: the trial's menu
             # must open all the same.
             return "no timing that can be made fine"
-        states = {c.state for c in timing.cameras} - {NO_CLOCK, NO_VIDEO}
+        states = {c.state for c in timing.cameras} - {NO_CLOCK, NO_VIDEO, MANUAL}
         if NOT_READ in states:
             return ""
         return "no timing in its range" if not states else "already fine" if states <= {FINE, OUTSIDE} else "already read"

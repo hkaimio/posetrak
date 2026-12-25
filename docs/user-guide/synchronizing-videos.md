@@ -27,6 +27,65 @@ the same instant.
   sync point actually gets marked, how per-camera offset/drift is
   reported once 2+ points are set.)*
 
+## Manual sync of one camera
+
+Sometimes the timing beacon or wand times all cameras but one: the beacon was
+hidden from it, or it is too far away. You can sync that camera manually with
+one that is timed. The timing of the other cameras does not change.
+
+1. Find a moment that both cameras show clearly, near the start of the
+   recording: a clap, a foot that meets the floor, a ball that bounces. Note the
+   frame number in each video, counted from 0.
+2. Do the same near the end. The two moments must be at least half of the
+   recording apart. More moments between them are welcome.
+3. Store them, first the frame of the camera without timing, then the frame of
+   the timed camera:
+
+   ```
+   posetrak --session SESSION sync link --capture 5 --camera gopro13_02 --with gopro13_01 --at 310=1204 --at 7630=8525
+   ```
+
+The capture then says, for example, "Ready · quick · 3 of 4 cameras, 1 manual
+sync". The camera is used for detection and tracking like the others.
+
+**Accuracy.** It is not known, and Posetrak does not guess it. It is about as
+good as the frames you matched: one frame at 120 fps is 8 ms, in which a fast
+hand moves several centimetres. With three moments or more, `sync show` tells by
+how much they disagree with each other; that does not tell how far all of them
+are off.
+
+**What happens later**
+
+- When the beacon or wand times the camera after all, that timing is used, and
+  `sync show` says so. A manual sync never replaces it.
+- Adding cameras, timing the capture again or timing a range finely keeps the
+  manual sync. Fine timing passes over the camera.
+- It goes with the capture to another session or computer.
+- Tracking runs you have made keep the timing they were made with.
+- `sync link … --remove` takes the manual sync away. To correct it, give the
+  moments again.
+
+**When it is refused**
+
+- *One moment only.* Nothing would show that it is wrong.
+- *Too close together.* The message says how far apart the moments must be.
+- *The moments cannot all be right.* By them the camera would have recorded at
+  another frame rate than its video has. One of them is probably not the same
+  moment; look at the frames again.
+- *The video plays 4 times slower than it was recorded.* It is slow motion. Use
+  **Set manually…** for the whole capture, which can correct the frame rate.
+
+### Leave a camera out
+
+If you do not need the camera, say so, and it is no longer reported as missing:
+
+```
+posetrak --session SESSION sync leave-out --capture 5 --camera gopro13_02
+```
+
+The capture says "3 of 4 cameras, gopro13_02 left out", and tracking does not use
+the camera. `--undo` takes it back, and a manual sync it had is used again.
+
 ## Troubleshooting
 
 - **Frame rate ratio warning when marking a sync pair** — some phones'

@@ -85,9 +85,11 @@ class CameraTiming:
 
     @property
     def level(self):
-        """Timing level: "fine", "coarse" (a clock from the wand's code locks only) or "none"."""
+        """Timing level: "fine", "coarse" (a clock from the wand's code locks only), "manual" (a person's) or "none"."""
         if not self.models:
             return "none"
+        if any(m.source_kind == "manual" for m in self.models):
+            return "manual"
         return "coarse" if any("coarse_locks" in m.to_dict() for m in self.models) else "fine"
 
 

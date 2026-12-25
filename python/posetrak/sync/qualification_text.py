@@ -77,10 +77,15 @@ SUPPORT_WORDS = {
     "unqualified": "estimated, long gap",
     "quick": "quick",
 }
+#: The reason a time map gives for the frames of a camera with a manual sync, and the word for it everywhere.
+MANUAL_REASON, MANUAL_WORD = "manual_sync", "manual sync"
 
 
-def support_word(kind) -> str:
-    """The displayed words for a support kind; an unknown one is shown as it is."""
+def support_word(kind, reason=None) -> str:
+    """The displayed words for a support kind; an unknown one is shown as it is. *reason* is that of the frame's
+    time, which tells a manual sync."""
+    if str(reason) == MANUAL_REASON:
+        return MANUAL_WORD
     return SUPPORT_WORDS.get(str(kind), str(kind))
 
 
@@ -89,19 +94,25 @@ def state_word(status) -> str:
     return STATE_WORDS.get(status, status)
 
 
-def timing_words(status, levels, quick, cameras) -> str:
+def timing_words(status, levels, quick, cameras, manual=0, left_out=()) -> str:
     """The state of a capture's timing, how it was made and how complete it is: "Ready · quick · 3 of 5 cameras".
+
+    A camera with a manual sync is not among the "3", and is named by itself: "…, 1 manual sync".
 
     Args:
         status: The stored qualification status.
         levels: Camera id to timing level of the cameras in the timing, or None if not recorded.
         quick: Whether a camera was timed from a few stretches of its video only.
         cameras: How many cameras the capture has.
+        manual: How many cameras have a manual sync.
+        left_out: Labels of the cameras a person left out.
 
     Returns:
         The words, the same wherever a timing is shown.
     """
     count = "" if levels is None else f"{sum(v != 'none' for v in levels.values())} of {cameras} cameras"
+    count += (f", {manual} manual sync{'s' if manual > 1 else ''}" if manual else "") + "".join(
+        f", {label} left out" for label in left_out)
     return " · ".join(filter(None, [state_word(status), "quick" if quick else "", count]))
 
 
@@ -110,6 +121,7 @@ LEVEL_WORDS = {
     "fine": "fine (within 1 ms)",
     "coarse": "wand code only (about ±5–10 ms)",
     "none": "none (left out)",
+    "manual": MANUAL_WORD,
 }
 
 

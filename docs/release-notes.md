@@ -358,6 +358,10 @@ The window behind **Wand video…** chooses the wand the capture was timed with,
 wand from its file, and says in one line whether the result is good and what to do if not. Confirming the floor or
 excluding a stop no longer reads the videos again. See [the steps](user-guide/wand-extrinsics.md#steps).
 
+A camera that the beacon could not time can be synced manually with a timed one, or left out:
+`posetrak sync link` and `posetrak sync leave-out`. See
+[Manual sync of one camera](user-guide/synchronizing-videos.md#manual-sync-of-one-camera).
+
 Manual timing is still available. The following do **not** work on a capture with wand timing:
 
 - more than one video file per camera (long recordings split into chapters), for pose detection

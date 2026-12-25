@@ -67,6 +67,9 @@ hardware sync signal. The same video also gives camera positions (see
   does not agree with the others. When its video arrives, or after you have fixed the reason, press
   **Retry** on the phone page. With two cameras a disagreement does not show which of them is wrong; a
   third camera does.
+- **A camera the beacon could not time:** sync it manually with a timed camera, or leave it out; see
+  [Manual sync of one camera](synchronizing-videos.md#manual-sync-of-one-camera). The state then says
+  *Ready · quick · 3 of 4 cameras, 1 manual sync*. Fine timing passes over such a camera.
 - **Configuration states:** ready, partial, needs attention, and what each one allows.
 - **What to do about a timing:** *What to do* in the output of `sync analyze` and `sync show` is one sentence
   on the most important problem. *The beacon's LEDs are not where its survey puts them* means that the LED strip

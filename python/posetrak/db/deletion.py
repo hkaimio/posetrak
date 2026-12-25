@@ -66,6 +66,7 @@ RULES: dict[str, tuple[_Delete | _Unlink, ...]] = {
         _Delete("sync_anchors", "shot_id"),
         _Delete("capture_segmentation_hints", "capture_id"),
         _Delete("capture_events", "capture_id"),
+        _Delete("manual_syncs", "capture_id"),
         _Delete("capture_bookmarks", "capture_id"),
         _Delete("capture_import_rows", "capture_id"),
         _Delete("capture_folder_writes", "capture_id"),
@@ -166,6 +167,8 @@ RULES: dict[str, tuple[_Delete | _Unlink, ...]] = {
     "camera_timings": (_Delete("fine_timing_blocks", "camera_timing_id"),),
     "capture_videos": (
         _Delete("camera_timings", "video_id"),
+        _Delete("manual_syncs", "video_id"),
+        _Delete("manual_syncs", "reference_video_id"),
         _Delete("capture_segmentation_hints", "shot_video_id"),
         _Delete("capture_video_indexes", "capture_video_id"),
         _Delete("detection_keypoints", "shot_video_id"),

@@ -2038,6 +2038,22 @@ CREATE TABLE IF NOT EXISTS fine_timing_blocks (
     PRIMARY KEY (camera_timing_id, block)
 );
 
+-- What a person said about the timing of a camera that the beacon or wand did not time: which of its pictures show
+-- the same moments as pictures of a timed camera, or that it is not to be timed. The clock that follows from the
+-- moments is not stored here: a version of the capture's timing has it (sync_configs, `manual_sync` in the
+-- provenance of its time map), and each new timing of the capture gets one from this row. A row has no effect while
+-- the beacon or wand times the camera. Written by posetrak.db.manual_sync (`posetrak sync link`, `sync leave-out`).
+CREATE TABLE IF NOT EXISTS manual_syncs (
+    capture_id         TEXT NOT NULL REFERENCES captures(id), -- the capture
+    camera_instance_id TEXT NOT NULL, -- camera_instances.id of the camera
+    left_out           INTEGER NOT NULL DEFAULT 0 CHECK (left_out IN (0, 1)), -- 1: a person said that the camera is not to be timed, so that it does not count as missing; the moments are kept and used again when that is taken back
+    video_id           TEXT REFERENCES capture_videos(id), -- the camera's video the moments are in; NULL when it has no manual sync
+    reference_video_id TEXT REFERENCES capture_videos(id), -- the video of the camera it was matched with, which the beacon or wand timed; NULL when it has no manual sync
+    moments_json       TEXT, -- JSON list of [frame of video_id, frame of reference_video_id], native ordinals of pictures that show the same moment, two or more; NULL when it has no manual sync
+    updated_at         TEXT NOT NULL, -- UTC time of the last change, ISO 8601
+    PRIMARY KEY (capture_id, camera_instance_id)
+);
+
 -- Completed immutable analysis manifests and qualification, alongside normalized maps.
 -- External artifact paths are relative names/content hashes in the manifest, not DB owners.
 CREATE TABLE IF NOT EXISTS sync_wand_analyses (

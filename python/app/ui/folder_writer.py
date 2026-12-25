@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
@@ -20,6 +20,8 @@ _exports: dict[tuple[Path, str], Task] = {}  # the last export of a capture; it 
 
 class FolderRow(QWidget):
     """When a capture was last exported, with buttons to do it and to open the folder; hidden without a folder."""
+
+    ended = Signal(str)  # an export ended: why it failed, or ""
 
     def __init__(self, databases: Databases, capture_id: str, parent: QWidget | None = None) -> None:
         """Look the state up.
@@ -33,7 +35,7 @@ class FolderRow(QWidget):
         self._databases, self._capture_id = databases, capture_id
         self._folder: Path | None = None
         row = QHBoxLayout(self)
-        row.setContentsMargins(6, 2, 6, 2)
+        row.setContentsMargins(0, 0, 0, 0)
         self.label = QLabel()
         self.label.setWordWrap(True)
         self.export_button = QPushButton("Export capture")
@@ -62,7 +64,7 @@ class FolderRow(QWidget):
     def _show(self, state: FolderState) -> None:
         self._folder = state.folder
         self.setVisible(state.folder is not None)
-        self.label.setText(state.text)
+        self.label.setText(f"Folder: {state.text}")
         running = _exports.get((self._databases.session, self._capture_id))
         if running is not None and not running.isFinished():
             self._follow(running)
@@ -85,3 +87,4 @@ class FolderRow(QWidget):
             self.label.setText(problem)
         else:
             self._look()
+        self.ended.emit(problem)

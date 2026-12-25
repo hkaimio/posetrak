@@ -9,9 +9,25 @@ every camera, which of its frames corresponds to which moment on a
 shared timeline before it can combine multiple cameras' observations of
 the same instant.
 
+## What the capture page says
+
+The top of the capture page has a line for each thing still to do, in the order to do it: a video that is
+missing, a camera without timing, missing camera positions. The filled button is the next one to press. With
+nothing left it says **All ready**.
+
+- **gopro_02 has no timing** names the camera and the reason. The other cameras can be used all the same, also for
+  trials and tracking. **Time again…** times the cameras that have no timing yet.
+- **Timing… 45 %** stands in place of the timing lines while a timing is being made by the capture program on this
+  computer, or a whole video is being read. The page takes the result by itself, once no other window of it is open,
+  and stays at the moment you are looking at.
+- **Video of gopro_03 missing**: **Find videos…** looks for it. **No video will come** ends the search; it can be
+  taken back under **Details**, **Missing videos…**.
+- **Details** has the rest: the folder and its export, the check of the files, manual sync, all timings
+  of the capture, and the camera positions in use.
+
 ## Setting up sync points
 
-- The capture page's Timing step offers **Set manually…** (**Edit
+- On the capture page, open **Details** and press **Set manually…** (**Edit
   manually…** once set). For every video, you set
   at least 2 (frame, shared timestamp) points — Posetrak interpolates
   between them, and can flag drift if you set more than 2.

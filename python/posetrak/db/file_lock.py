@@ -42,6 +42,13 @@ class FileLock:
         self._file = file
         return True
 
+    def taken(self) -> bool:
+        """Whether another holder has the lock; looking takes a free one for an instant."""
+        if not self.acquire():
+            return True
+        self.release()
+        return False
+
     def release(self) -> None:
         """Give the lock back; does nothing when it is not held."""
         if self._file is None:

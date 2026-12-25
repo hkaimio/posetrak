@@ -1,113 +1,131 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""What the step strip and the message of the capture page say, and their buttons."""
+"""What the capture page says is still to do, what "Details" shows, and their buttons."""
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtWidgets import QLabel, QProgressBar, QPushButton
 
-from app.ui.capture_steps import Action, CaptureSteps, page_state
+from app.ui.capture_steps import Action, CaptureSteps, page_state, tone_colour
 from posetrak.db.calibrations import calibration_name
 from posetrak.db.capture_status import (
     CaptureStatus,
     PositionsStatus,
-    SupportShares,
     TimingKind,
     TimingStatus,
-    TrialSummary,
 )
+from posetrak.db.missing_videos import CameraState, CaptureCamera, ExpectedFile
 
-_WAND = TimingStatus(TimingKind.WAND, "w", "policy-time-map-v2",
-                     SupportShares(0.115, 0.019, 0.866), True, 4, 4)
+_WAND = TimingStatus(TimingKind.WAND, "w", "policy-time-map-v2", None, True, 4, 4, "Ready · 4 of 4 cameras")
+_BRIEF = replace(_WAND, cameras_timed=3, words="Ready · quick · 3 of 4 cameras",
+                 untimed=(("cam 2", "beacon_not_seen_long_enough"),))
 _NONE = TimingStatus(TimingKind.NONE, cameras=4)
 _NO_POSITIONS = PositionsStatus(None, None, 0, 4, (), None, None, None)
 _ALL = PositionsStatus("cal", "Wand, 2026-01-02", 4, 4, (), 3.14, True, None)
 _THREE = replace(_ALL, cameras_covered=3, missing=("cam 4",))
-_TRIAL = TrialSummary("t1", "Walk", 12.0, 30.0)
+_WITH = CaptureCamera("1", "cam 1", CameraState.VIDEO)
+_LOST = CaptureCamera("3", "cam 3", CameraState.MISSING, "no video of it was copied")
+_GIVEN_UP = replace(_LOST, state=CameraState.SKIPPED)
 
 
-def _state(timing=_WAND, positions=_ALL, trials=(), **options):
-    return page_state(CaptureStatus(timing, positions, tuple(trials)), **options)
+def _state(timing=_WAND, positions=_ALL, **options):
+    return page_state(CaptureStatus(timing, positions, ()), **options)
 
 
-def _labels(step):
-    return [b.label for b in step.buttons]
+def _labels(row):
+    return [b.label for b in row.buttons]
 
 
-def _primary(state):
-    return [b.label for b in state.buttons() if b.primary]
+def _said(state):
+    return [(line.level, line.headline, line.detail) for line in state.lines]
 
 
-@pytest.mark.parametrize("timing, positions, trials, options, primary, next_step", [
-    (_NONE, _NO_POSITIONS, (), {}, ["Find timing from wand…"], "timing"),
-    (replace(_WAND, selected=False), _ALL, (), {}, ["Details…"], "timing"),
-    (replace(_NONE, kind=TimingKind.UNREADABLE), _ALL, (), {"refusal": "why"},
-     ["Find timing from wand…"], "timing"),
-    (_WAND, _NO_POSITIONS, (), {}, [], "positions"),  # the filled button is in the panel
-    (_WAND, replace(_NO_POSITIONS, waiting_id="r"), (), {}, ["Review result…"], "positions"),
-    (_WAND, _THREE, (), {}, ["New calibration…"], "positions"),
-    (_WAND, _THREE, (), {"dismissed": True}, [], "trials"),
-    (_WAND, _ALL, (), {}, [], "trials"),
-    (_WAND, _ALL, (_TRIAL,), {}, [], "trials"),
+@pytest.mark.parametrize("timing, positions, options, filled, headlines", [
+    (_NONE, _NO_POSITIONS, {"cameras": [_WITH, _LOST]}, ["Find videos…"],
+     ["Video of cam 3 missing", "No timing", "No camera positions"]),
+    (_NONE, _NO_POSITIONS, {}, ["Find timing…"], ["No timing", "No camera positions"]),
+    (replace(_WAND, selected=False), _ALL, {}, ["All timings…"], ["No timing selected"]),
+    (replace(_NONE, kind=TimingKind.UNREADABLE), _ALL, {"refusal": "why"}, ["Find timing…"],
+     ["The timing cannot be read"]),
+    (_BRIEF, _ALL, {}, ["Time again…"], ["cam 2 has no timing"]),
+    (_WAND, _NO_POSITIONS, {}, ["Set camera positions…"], ["No camera positions"]),
+    (_WAND, _NO_POSITIONS, {"panel_open": True}, [], ["No camera positions"]),  # the filled button is in the panel
+    (_WAND, replace(_NO_POSITIONS, waiting_id="r"), {}, ["Review result…"], ["No camera positions"]),
+    (_WAND, _THREE, {}, ["New calibration…"], ["cam 4 has no position"]),
+    (_WAND, _THREE, {"dismissed": True}, [], ["All ready"]),
+    (_WAND, _ALL, {"cameras": [_WITH, _GIVEN_UP]}, [], ["All ready"]),
 ])
-def test_one_next_step_and_at_most_one_filled_button(
-        timing, positions, trials, options, primary, next_step):
-    state = _state(timing, positions, trials, **options)
-    assert _primary(state) == primary
-    assert [name for name in ("timing", "positions", "trials")
-            if getattr(state, name).next] == [next_step]
+def test_what_is_to_do_in_its_order_with_at_most_one_filled_button(timing, positions, options, filled, headlines):
+    state = _state(timing, positions, **options)
+    assert [line.headline for line in state.lines] == headlines
+    buttons = [b for row in (*state.lines, state.videos, state.timing, state.positions) for b in row.buttons]
+    assert [b.label for b in buttons if b.primary] == filled and state.filled == bool(filled)
 
 
-def test_timing_step_words():
-    wand = _state().timing
-    assert wand.state == "✓ from wand"
-    assert wand.facts == "wand seen 12 % · estimated 2 % · estimated, long gap 87 %"
-    assert _labels(wand) == ["Details…", "Find again from wand…"]
-    quick = _state(replace(_WAND, cameras_timed=3, cameras=5, words="Ready · quick · 3 of 5 cameras")).timing
-    assert quick.state == "⚠ Ready · quick · 3 of 5 cameras"
-    shares = SupportShares(0.3, 0.0, 0.0, quick=0.7)
-    assert _state(replace(_WAND, support=shares)).timing.facts == "wand seen 30 % · quick 70 %"
-    tiny = replace(_WAND, support=SupportShares(0.999, 0.001, 0.0))
-    assert _state(tiny).timing.facts == "wand seen 100 % · estimated <1 %"
+def test_a_camera_without_timing_is_to_do_with_its_reason():
+    assert _said(_state(_BRIEF)) == [("todo", "cam 2 has no timing", "it saw the beacon too briefly")]
+    wand = {"beacon": False, "id": "t-wand", "surveyed": None}
+    assert _state(_BRIEF, target=wand).lines[0].detail == "it saw the wand too briefly"
+    several = replace(_BRIEF, untimed=(("cam 1", "new_video"), ("cam 2", ""), ("cam 4", "new_video")))
+    assert _said(_state(several)) == [
+        ("todo", "cam 1, cam 4 have no timing", "the videos came after the timing"),
+        ("todo", "cam 2 has no timing", "")]
+    # What has no video is said once.
+    assert [line.headline for line in _state(replace(_BRIEF, untimed=(("cam 3", ""),)), cameras=[_LOST]).lines] == [
+        "Video of cam 3 missing"]
+    manual = replace(_NONE, kind=TimingKind.MANUAL, cameras_timed=3, untimed=(("cam 2", ""),))
+    assert _labels(_state(manual).lines[0]) == ["Edit manually…"]
+
+
+def test_video_lines():
+    two = _state(cameras=[_WITH, _LOST, replace(_LOST, camera_id="4", label="cam 4")])
+    assert _said(two) == [("todo", "Videos of cam 3, cam 4 missing", "no video of it was copied")]
+    find, give_up = two.lines[0].buttons
+    assert find.action is Action.FIND_VIDEOS and give_up.cameras == ("3", "4")
+    further = replace(_WITH, files=(ExpectedFile("B.MP4"),), reason="B.MP4 is not there")
+    assert _said(_state(cameras=[further])) == [("todo", "A further video of cam 1 is missing", "B.MP4 is not there")]
+    failed = _state(cameras=[_WITH, _LOST], unreadable={"cam 1": "cannot be read", "cam 3": "file not found"})
+    assert [line.headline for line in failed.lines] == ["Video of cam 3 missing", "File check of cam 1 failed"]
+    assert _labels(failed.lines[1]) == ["Check files now"]
+    assert _said(_state(export_problem="the folder is full")) == [("todo", "Not exported", "the folder is full")]
+    assert _said(_state(looking=True)) == [("quiet", "Looking at the videos…", "")]
+    assert _said(_state(replace(_NONE, cameras=0), replace(_NO_POSITIONS, cameras=0))) == [("quiet", "No videos", "")]
+
+
+def test_timing_detail():
+    target = {"beacon": True, "id": "beacon-1", "surveyed": "2026-01-02T10:00:00"}
+    wand = _state(target=target).timing
+    assert (wand.state, wand.facts) == ("Ready · 4 of 4 cameras", "Using beacon: beacon-1 · surveyed 2026-01-02")
+    assert _labels(wand) == ["Time again…", "Set manually…", "All timings…"]
+    assert "No effect" in wand.buttons[1].disabled
 
     none = _state(_NONE).timing
-    assert none.state == "not found yet"
-    assert _labels(none) == ["Find timing from wand…", "Set manually…", "Details…"]
+    assert none.state == "None" and not any(b.disabled for b in none.buttons)
+    assert _labels(none) == ["Find timing…", "Set manually…", "All timings…"]
 
-    manual = _state(replace(_NONE, kind=TimingKind.MANUAL, cameras_timed=3)).timing
-    assert (manual.state, manual.facts, manual.tone) == (
-        "⚠ set manually", "3 of 4 cameras connected", "warn")
-    assert _labels(manual) == ["Edit manually…", "Find from wand instead…",
-                               "Details…"]
+    manual = _state(replace(_NONE, kind=TimingKind.MANUAL, cameras_timed=3, untimed=(("cam 2", ""),))).timing
+    assert manual.state == "Manual sync · 3 of 4 cameras"
+    assert _labels(manual) == ["Find timing…", "Edit manually…", "All timings…"] and not manual.buttons[1].disabled
 
-    partial = _state(replace(_WAND, cameras_timed=3)).timing
-    assert partial.state == "⚠ 3 of 4 cameras"
-
-    old = replace(_NONE, kind=TimingKind.UNREADABLE, format="policy-time-map-v1")
-    assert (_state(old).timing.state, _state(old).timing.facts) == (
-        "✗ cannot be read", "Made by an older version.")
-
-    empty = _state(replace(_NONE, cameras=0)).timing
-    assert empty.state == "no videos"
-    assert empty.buttons[0].disabled == "This capture has no videos."
+    old = _state(replace(_NONE, kind=TimingKind.UNREADABLE, format="policy-time-map-v1"))
+    assert _said(old) == [("bad", "The timing cannot be read", "Made by an older version.")]
+    assert old.timing.state == "Cannot be read"
+    assert _state(replace(_NONE, cameras=0)).timing.buttons[0].disabled == "This capture has no videos."
 
 
-def test_positions_step_words():
-    step = _state(positions=_THREE).positions
-    assert step.state == "⚠ 3 of 4 cameras"
-    assert step.facts == "Wand, 2026-01-02 · fit error up to 3.1 px · floor"
-    assert _labels(step) == ["Change…", "Details…"]
-    opened = _state(positions=_THREE, panel_open=True).positions
-    assert _labels(opened) == ["Close", "Details…"]
+def test_positions_detail():
+    row = _state(positions=_THREE).positions
+    assert (row.state, row.facts) == ("Wand, 2026-01-02 · 3 of 4 cameras", "fit error up to 3.1 px · floor")
+    assert _labels(row) == ["Change…", "Check…"]
+    assert _labels(_state(positions=_THREE, panel_open=True).positions) == ["Close", "Check…"]
     flat = _state(positions=replace(_ALL, floor=False, fit_px=None)).positions
-    assert (flat.state, flat.facts, flat.warning) == (
-        "✓ 4 of 4 cameras", "Wand, 2026-01-02", "⚠ no floor")
-    newer = _state(positions=replace(_ALL, waiting_id="r")).positions
-    assert newer.facts.endswith("a newer result is waiting")
-    assert _labels(newer) == ["Change…", "Details…", "Review result…"]
-    assert not any(b.primary for b in newer.buttons)
+    assert (flat.facts, flat.warning) == ("", "⚠ no floor")
+    newer = _state(positions=replace(_ALL, waiting_id="r"))
+    assert newer.positions.facts.endswith("a newer result is waiting") and newer.lines[0].headline == "All ready"
+    assert _labels(newer.positions) == ["Review result…", "Change…", "Check…"]
 
 
 def test_calibration_name_without_a_known_method_or_time():
@@ -117,62 +135,84 @@ def test_calibration_name_without_a_known_method_or_time():
         "Imported file, 2026-01-0")
 
 
-def test_message_names_the_missing_cameras():
-    message = _state(positions=_THREE).message
-    assert message.headline == "cam 4 is not in the calibration in use."
-    assert "the other 3 cameras" in message.detail
-    assert [b.label for b in message.buttons] == ["New calibration…", "Dismiss"]
-    assert _state(positions=_THREE, dismissed=True).message is None
-    assert _state(positions=_THREE, dismissed=True).positions.state.startswith("⚠")
-    one = replace(_ALL, cameras_covered=1, missing=("b", "c", "d"))
-    message = _state(positions=one).message
-    assert "at least two cameras" in message.detail
-    assert [b.label for b in message.buttons] == ["New calibration…"]
-    # A timing that cannot be shown is said first.
-    assert _state(positions=_THREE, refusal="why").message.headline == "why"
+def test_cameras_without_a_position():
+    line, = _state(positions=_THREE).lines
+    assert "the other 3 cameras" in line.detail
+    assert _labels(line) == ["New calibration…", "Dismiss"]
+    line, = _state(positions=replace(_ALL, cameras_covered=1, missing=("b", "c", "d"))).lines
+    assert line.headline == "b, c, d have no position" and "at least two cameras" in line.detail
+    assert _labels(line) == ["New calibration…"]
 
 
-def test_trials_step_words():
-    assert _state(_NONE).trials.facts == "Needs timing."
-    assert _state(positions=_NO_POSITIONS).trials.facts == (
-        "Tracking also needs camera positions.")
-    assert "New trial" in _state().trials.facts
-    one = _state(trials=[_TRIAL]).trials
-    assert (one.state, one.facts) == ("1 trial", "Walk · 12.000–30.000 s")
-    assert _labels(one) == ["Open Walk"]
-    many = _state(trials=[_TRIAL, TrialSummary("t2", "Run" * 30, None, None)]).trials
-    assert many.state == "2 trials" and many.facts.endswith("1 more")
-    assert [key for key, _ in many.buttons[0].choices] == ["t1", "t2"]
-    assert _state(_NONE, trials=[_TRIAL]).trials.facts.endswith("A new trial needs timing.")
-
-
-def test_buttons_report_their_action(qapp):
+def test_buttons_report_their_action_and_cameras(qapp):
     steps = CaptureSteps()
     asked = []
-    steps.requested.connect(lambda action, trial: asked.append((action, trial)))
-    steps.show_state(_state(positions=_THREE, trials=[_TRIAL]))
+    steps.requested.connect(lambda action, cameras: asked.append((action, cameras)))
+    steps.show_state(_state(positions=_THREE, cameras=[_WITH, _LOST]))
     steps.resize(1000, 200)
     steps.show()
     qapp.processEvents()
-    for text in ("Details…", "Change…", "New calibration…", "Dismiss", "Open Walk"):
-        for button in [b for b in steps.findChildren(QPushButton) if b.text() == text]:
-            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
-    assert asked == [(Action.TIMING_DETAILS, ""), (Action.CALIBRATE, ""),
-                     (Action.CHANGE_CALIBRATION, ""), (Action.OPEN_CALIBRATIONS, ""),
-                     (Action.DISMISS, ""), (Action.OPEN_TRIAL, "t1")]
-    filled = [b.text() for b in steps.findChildren(QPushButton) if b.property("primary")]
-    assert filled == ["New calibration…"]
-
-    steps.show_state(_state(trials=[_TRIAL, replace(_TRIAL, trial_id="t2", name="R & D")]))
+    assert not [b for b in steps.findChildren(QPushButton) if b.text() == "Check…" and b.isVisible()]
+    QTest.mouseClick(steps.details_button, Qt.MouseButton.LeftButton)
     qapp.processEvents()
-    button, = [b for b in steps.findChildren(QPushButton) if b.text() == "Open trial…"]
-    button.menu().actions()[1].trigger()
-    assert asked[-1] == (Action.OPEN_TRIAL, "t2")
+    for text in ("No video will come", "New calibration…", "Dismiss", "Missing videos…", "All timings…", "Change…",
+                 "Check…"):
+        button, = [b for b in steps.findChildren(QPushButton) if b.text() == text]
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+    assert asked == [(Action.NO_VIDEO, ("3",)), *((action, ()) for action in (
+        Action.OPEN_CALIBRATIONS, Action.DISMISS, Action.FIND_VIDEOS, Action.TIMING_DETAILS,
+        Action.CHANGE_CALIBRATION, Action.CALIBRATE))]
+    assert [b.text() for b in steps.findChildren(QPushButton) if b.property("primary")] == ["Find videos…"]
 
 
 def test_names_are_shown_as_text(qapp):
     steps = CaptureSteps()
-    steps.show_state(_state(positions=replace(_THREE, missing=("<b>cam</b>",)),
-                            trials=[replace(_TRIAL, name="<i>x</i>")]))
+    steps.show_state(_state(positions=replace(_THREE, name="<i>x</i>", missing=("<b>cam</b>",))))
     text = " ".join(label.text() for label in steps.findChildren(QLabel))
     assert "&lt;b&gt;cam" in text and "&lt;i&gt;x" in text
+
+
+def _luminance(colour):
+    parts = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in QColor(colour).getRgbF()[:3]]
+    return sum(weight * part for weight, part in zip((0.2126, 0.7152, 0.0722), parts))
+
+
+@pytest.mark.parametrize("background", ["#ffffff", "#2d2d2d"])
+def test_every_tone_can_be_read_in_a_light_and_a_dark_theme(qapp, background):
+    palette = QPalette()
+    palette.setColor(QPalette.ColorRole.Base, QColor(background))
+    for tone in ("ok", "todo", "bad", "quiet", "busy"):
+        low, high = sorted((_luminance(tone_colour(palette, tone)), _luminance(background)))
+        assert (high + 0.05) / (low + 0.05) >= 4.5, tone
+
+
+def test_the_colours_follow_a_changed_theme(qapp):
+    steps = CaptureSteps()
+    steps.show_state(_state(_NONE))
+    for background in ("#2d2d2d", "#ffffff"):
+        palette = QPalette()
+        palette.setColor(QPalette.ColorRole.Base, QColor(background))
+        steps.setPalette(palette)
+        assert any(tone_colour(palette, "todo") in label.text() for label in steps.findChildren(QLabel))
+
+
+def test_a_running_timing_has_no_button_and_leaves_the_others_alone(qapp):
+    def state(percent, what="4 of 4 cameras · reading the videos"):
+        return _state(_BRIEF, _NO_POSITIONS, running=("Timing…", what, percent))
+
+    assert [(line.level, line.buttons == ()) for line in state(45).lines] == [("busy", True), ("todo", False)]
+    assert not state(45).filled
+    assert [line.level for line in _state(running=("Queued", "", None)).lines] == ["busy"]  # not "All ready"
+    steps = CaptureSteps()
+    steps.show_state(state(None))
+    steps.show()
+    bar, = steps.findChildren(QProgressBar)
+    button = next(b for b in steps.findChildren(QPushButton) if b.text() == "Set camera positions…")
+    assert not bar.isVisible()
+    steps.show_state(state(45))
+    assert bar.isVisible() and bar.value() == 45
+    assert any("Timing… 45 %" in label.text() for label in steps.findChildren(QLabel))
+    assert button is next(b for b in steps.findChildren(QPushButton) if b.text() == "Set camera positions…")
+    steps.show_state(_state())
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert steps.findChildren(QProgressBar) == []

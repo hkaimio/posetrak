@@ -35,12 +35,6 @@ def test_the_whole_reading_of_a_video_is_shown_and_ends_with_the_window(qapp, tm
         def __getattr__(self, name):
             return lambda: self.calls.append(name)
 
-    class Page(_Panel):
-        capture_id, taken = "capture", 0
-
-        def take_new_timing(self):
-            self.taken += 1
-
     readers = []
     monkeypatch.setattr(whole_fallback, "WholeFallback", Reader)
     window = MainWindow(create_registry(tmp_path / "registry.db"))
@@ -49,15 +43,11 @@ def test_the_whole_reading_of_a_video_is_shown_and_ends_with_the_window(qapp, tm
         assert window.open_session_file(tmp_path / f"{name}.db")
     a, b = readers
     assert a.calls == ["start", "close"] and b.calls == ["start"]
-    page = Page()
-    window._swap_content(page)
     b.show("capture", "Left: reading the whole video, 40 %", False)
     assert window._whole_label.text() == "Left: reading the whole video, 40 %"
-    assert not window._whole_stop.isHidden() and page.taken == 0
+    assert not window._whole_stop.isHidden()
     window._whole_stop.click()
-    b.show("other", "", True)
-    assert window._whole_label.isHidden() and window._whole_stop.isHidden() and page.taken == 0
     b.show("capture", "", True)
-    assert page.taken == 1
+    assert window._whole_label.isHidden() and window._whole_stop.isHidden()
     window.close()
     assert b.calls == ["start", "stop", "close"]

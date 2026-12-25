@@ -15,6 +15,7 @@ from enum import Enum
 from html import escape
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -33,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.ui.capture_steps import set_primary
+from app.ui.capture_steps import set_primary, tone_colour
 from posetrak.db.calibrations import (
     Calibration,
     UsePlan,
@@ -45,7 +46,6 @@ from posetrak.db.calibrations import (
 )
 from posetrak.db.capture_status import TimingKind, TimingStatus
 
-_AMBER = "#8a5300"
 _RUNS_NAMED = 8
 _ROW_HEIGHT, _ROWS_SHOWN = 24, 4  # the list scrolls beyond this, to leave height for the pictures
 
@@ -70,6 +70,7 @@ class UseCalibrationDialog(QDialog):
                             else "Use this calibration?")
         self.setMinimumWidth(520)
         layout = QVBoxLayout(self)
+        amber = tone_colour(self.palette(), "todo")
 
         def say(html: str, colour: str = "") -> None:
             label = QLabel(f"<span style='color:{colour}'>{html}</span>" if colour else html)
@@ -91,7 +92,7 @@ class UseCalibrationDialog(QDialog):
                 "it cannot tell." if plan.session_has_stage_markers else
                 "No stage markers are saved in this session, so this cannot be checked.")
         elif new.covered < new.cameras:
-            say(coverage, _AMBER)
+            say(coverage, amber)
         if current:
             runs = plan.affected_runs
             if runs:
@@ -102,13 +103,13 @@ class UseCalibrationDialog(QDialog):
                 say(f"<b>{len(runs)} tracking run{'' if one else 's'} of this capture "
                     f"{'was' if one else 'were'} made with the one in use:</b><br>{listed}")
                 say(f"{'It keeps' if one else 'They keep'} that calibration. Old and new "
-                    "results are then in different world frames.", _AMBER)
+                    "results are then in different world frames.", amber)
             else:
                 say("No tracking run of this capture was made with the one in use.")
             if plan.current_has_stage_markers:
                 say("Stage markers saved from the calibration in use stay in its frame.")
         if note:
-            say(escape(note), _AMBER)
+            say(escape(note), amber)
         if made_here:
             say("The new calibration is saved in the session either way.")
 
@@ -185,11 +186,11 @@ def method_refusals(timing: TimingStatus, *, registry: bool, stage_markers: bool
     """Why each method cannot be used on the capture; "" where it can."""
     videos = "" if timing.cameras else "this capture has no videos"
     wand = videos or ("" if timing.kind is TimingKind.WAND and timing.selected
-                      else "needs wand timing (step 1)")
+                      else "needs wand timing")
     if not wand and not registry:
         wand = "the camera registry is not available"
     box = videos or {TimingKind.MANUAL: "", TimingKind.WAND: "does not work on wand timing yet"}.get(
-        timing.kind, "needs timing (step 1)")
+        timing.kind, "needs timing")
     return {
         Method.WAND: wand,
         Method.BOX: box,
@@ -235,7 +236,7 @@ class CalibrationPanel(QWidget):
 
         listed = QVBoxLayout()
         listed.addWidget(QLabel(
-            f"<b>Use a calibration of this session</b> <span style='color:{_AMBER}'>"
+            f"<b>Use a calibration of this session</b> <span style='color:{tone_colour(self.palette(), 'todo')}'>"
             "· only if the cameras have not moved since</span>"))
         listed.addWidget(self.table)
         foot = QHBoxLayout()
@@ -312,7 +313,7 @@ class CalibrationPanel(QWidget):
                 item = QTableWidgetItem(("⚠ " if amber else "") + text)
                 item.setToolTip(tip or text)
                 if amber:
-                    item.setForeground(Qt.GlobalColor.darkYellow)
+                    item.setForeground(QColor(tone_colour(self.palette(), "todo")))
                 self.table.setItem(row, column, item)
             if found.in_use:
                 self.table.setItem(row, 5, QTableWidgetItem("in use"))

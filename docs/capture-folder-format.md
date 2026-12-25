@@ -201,7 +201,7 @@ manifest alone and a camera unknown to the session and the registry is refused.
 capture daemon's page and the application show what it returns. The cameras are those the daemon told to
 record the capture (`capture_events`), those `manifest.json` lists and those with a video. A capture that was
 not made by the daemon has only the last kind, so there a video is missing only when its file is gone. A
-camera that was started by hand is not expected, but its video can be added at any time.
+camera that was started manually is not expected, but its video can be added at any time.
 
 | State | When |
 |---|---|
@@ -242,8 +242,8 @@ copy with the original's, and only then gives it its name; a file that is there 
 copy gets a sidecar and its place in `manifest.json`. With `--in-place` the file is used where it is, and does
 not come along when the folder is moved; a file inside another capture folder can only be copied. The file of a video the capture knows comes back under the same id.
 
-**In the application** the same is on the capture page: a line says how many cameras have no video, and "Find
-videos…" (or "Missing videos…" under Advanced) opens a window with every camera and its state. A file can be
+**In the application** the same is on the capture page: a line names the cameras whose video is missing, and "Find
+videos…" (or "Missing videos…" under Details) opens a window with every camera and its state. A file can be
 chosen for a camera, a camera skipped, and a folder or card searched; the matches that the table above calls "yes" are
 ticked, and nothing is added before the person presses Add. A card or drive that is connected while the window
 is open is offered for searching. A file on a card is always copied. A file that seems to be of another take or

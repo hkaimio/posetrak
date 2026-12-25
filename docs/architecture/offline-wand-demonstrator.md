@@ -21,7 +21,7 @@ posetrak -s /scratch/session.db --json sync analyze --capture CAPTURE \
   --workers 3 --resource-cap 24
 ```
 
-Without `--request`, `--sources` and `--bundle` the command builds them as the "Create wand sync"
+Without `--request`, `--sources` and `--bundle` the command builds them as the "Timing"
 dialog does by default (`wand_demonstrator.default_inputs`, which the dialog also calls): every
 video of the capture with a camera mode, lens, absolute file path and recorded hash, the bundled
 wand target, automatic check windows. It first hashes any video of the capture without a recorded
@@ -148,7 +148,7 @@ request or artifact is mutated to repair a stale result.
 
 ## Create a wand timing in the UI
 
-**Find timing from wand…** in the capture page's Timing step opens the **Timing** window, which runs the same analysis on the open session. The dialog
+**Find timing…** or **Time again…** on the capture page opens the **Timing** window, which runs the same analysis on the open session. The dialog
 takes a wand target file (or a decode request, whose target and options are used) and builds the
 request and sources from the capture's videos, camera modes, intrinsics and stored hashes, so no
 JSON is written by hand. A video lacking one of these is listed with the reason and cannot be
@@ -157,7 +157,7 @@ and `whole_fallback.analyze` then reads the video of a camera whole where its qu
 pictures. **Read whole videos** reads all of them whole, as is always done for a moving wand.
 A moving wand fits each camera's readout; for a static target the stored readout of each camera's mode is passed (see [Static targets](#static-targets-and-the-camera-readout)). The analysis
 directory is created beside the session and must be kept: selecting the result needs it. The
-result is taken into use by itself by the rule of `sync analyze`: when it needs no decision and the capture has no timing that a person selected. Else **Use this timing…** leads to it, also listed under **Details…** of the Timing step. Cameras timed before are
+result is taken into use by itself by the rule of `sync analyze`: when it needs no decision and the capture has no timing that a person selected. Else **Use this timing…** leads to it, also listed under **Details**, **All timings…** on the capture page. Cameras timed before are
 not read again (see [One timing per camera](wand-capture-ingestion.md#one-timing-per-camera-and-one-per-capture)); their folders are in
 `cameras/` beside the analysis directory and must be kept too. An earlier analysis that was not
 compared is named in the result. To keep the application away from the user's registry, set

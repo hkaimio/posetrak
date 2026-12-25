@@ -4,6 +4,7 @@
 
 import hashlib
 import json
+import re
 from pathlib import Path
 import shutil
 
@@ -14,8 +15,10 @@ import pytest
 pytest.importorskip("sync_device.wand_fine")
 
 from app.fine_timing import FineTimingJob, RunTiming
+from app.setup.wand_sync_dialog import CreateWandSyncDialog
 from pipeline.capture.wand_ingestion import stored_record, timing_view, with_manual
 from posetrak.analysis import fine_timing as fine, wand_demonstrator as service
+from posetrak.analysis.whole_fallback import readings
 from posetrak.cli.main import main
 from posetrak.db import manual_sync as manual
 from posetrak.db.capture_db import import_capture_db, write_capture_db
@@ -211,6 +214,58 @@ def test_a_camera_left_out_and_taken_back(session, capture):
     manual.remove(session, "capture", "middle")
     assert not session.execute("SELECT 1 FROM manual_syncs").fetchone()
     assert words(session) == "Ready · quick · 2 of 3 cameras"
+
+
+def test_it_says_why_a_sync_is_not_used(session, capture):
+    link(session)
+    session.execute("UPDATE manual_syncs SET moments_json='[[60, 9999], [4000, 4143]]'")
+    assert manual.listed(session, "capture")[0].words.endswith("not used: there is no frame 9999; the video has "
+                                                               "frames 0 to 4319")
+    session.execute("UPDATE manual_syncs SET moments_json='[[60, 203], [4000, 4143]]', reference_video_id='middle-video'")
+    assert manual.listed(session, "capture")[0].words.endswith("not used: middle has no timing")
+
+
+def test_a_file_that_is_away_is_named_and_not_needed_once_it_is_linked(session, capture, monkeypatch):
+    session.execute("UPDATE capture_videos SET sha256=NULL WHERE id='middle-video'")
+    link(session)
+    assert session.execute("SELECT sha256 FROM capture_videos WHERE id='middle-video'").fetchone()[0]
+    session.execute("UPDATE capture_videos SET file_path='gone.mp4' WHERE id='middle-video'")
+    manual.leave_out(session, "capture", "middle")
+    manual.leave_out(session, "capture", "middle", False)
+    assert manual.listed(session, "capture")[0].state == "used"
+
+    def away(*_):
+        raise FileNotFoundError("gone.mp4")
+
+    monkeypatch.setattr(manual, "_ledger", away)
+    version = finest_timing(session, capture[1])
+    assert manual.renew(session, "capture", capture[1]) != version
+    said, = manual.listed(session, "capture")
+    assert said.state == "waiting" and said.words.endswith("not used: the video of middle cannot be read")
+    monkeypatch.undo()
+    assert "give the moments again" in manual.listed(session, "capture")[0].words
+    link(session)
+    assert manual.listed(session, "capture")[0].state == "used"
+
+
+def test_the_timing_window_has_nothing_left_to_do(session, capture, qapp, tmp_path):  # noqa: F811
+    def shown():
+        dialog = CreateWandSyncDialog(session, tmp_path / "session.db", "capture",
+                                      {f"{c}-video": c for c in ("left", "middle", "right")})
+        try:
+            text = re.sub("<[^>]*>", "", dialog.headline.text())
+            row = dialog._rows["middle-video"]
+            return text, re.sub("<[^>]*>", "", row.text.text()), row.tick.isChecked()
+        finally:
+            dialog.close()
+
+    assert shown()[0] == "⚠ 2 of 3 cameras timed"
+    link(session)
+    assert shown() == ("✓ Ready · 2 of 3 cameras, 1 manual sync", "manual sync", True)
+    request, sources = service.default_inputs(session, "capture", target_path=capture[0] / "target.json", quick=False)
+    assert readings(session, "capture", request, sources)["middle-video"] == "whole"  # it can still be read
+    manual.leave_out(session, "capture", "middle")
+    assert shown() == ("✓ Ready · 2 of 3 cameras, middle left out", "left out", False)
 
 
 def test_the_same_frame_has_the_same_time_in_a_moved_and_in_another_session(capture, tmp_path):

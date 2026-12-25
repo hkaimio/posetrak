@@ -21,7 +21,7 @@ import json
 import numpy as np
 
 from posetrak.sync.from_analysis import fingerprint
-from posetrak.sync.qualification_text import MANUAL_REASON
+from posetrak.sync.qualification_text import LEFT_OUT_WORD, MANUAL_REASON, MANUAL_WORD
 from posetrak.sync.values import time_base_fraction
 
 from .run_names import next_sync_config_name
@@ -44,10 +44,11 @@ class ManualSync:
 
     camera_id: str
     camera: str  # its label
-    state: str  # "used", "left_out", "beacon" (that timing is used instead) or "waiting" (the other has no timing)
+    state: str  # "used", "left_out", "beacon" (that timing is used instead) or "waiting" (see why)
     reference: str | None = None  # label of the camera it was matched with; None without a manual sync
     moments: tuple[tuple[int, int], ...] = ()  # (frame of the camera, frame of the other)
     spread_ms: float | None = None  # how far the moments disagree with each other; None for two, which cannot tell
+    why: str = ""  # why a waiting one is not used
 
     @property
     def words(self):
@@ -55,9 +56,9 @@ class ManualSync:
         pairs = f"with {self.reference}, {len(self.moments)} moments"
         return {"used": f"manual sync {pairs}, accuracy not known"
                         + (f"; the moments disagree by up to {self.spread_ms:.0f} ms" if self.spread_ms is not None else ""),
-                "left_out": "left out",
+                "left_out": LEFT_OUT_WORD,
                 "beacon": "the beacon's timing is used" + (f", not the manual sync {pairs}" if self.moments else ""),
-                "waiting": f"manual sync {pairs}, not used: {self.reference} has no timing at these moments"}[self.state]
+                "waiting": f"manual sync {pairs}, not used: {self.why}"}[self.state]
 
 
 def _rows(session, capture_id):
@@ -112,14 +113,14 @@ def _seconds(ledger, ordinals):
     return np.array([float(frames[n]["pts"] * time_base_fraction(frames[n]["time_base"])) for n in ordinals])
 
 
-def _times(video, ordinals):
-    """The times of frames of a video in a time map that times it with the beacon or wand."""
+def _times(video, ordinals, name="the other camera"):
+    """The times of frames of a video in a time map that times it with the beacon or wand; *name* is for the error."""
     models = {m["id"]: m for m in video["models"]}
     times = []
     for n, at in zip(ordinals, _seconds(video["ledger"], ordinals)):
         model = next((models[i["model_id"]] for i in video["intervals"] if i["first_frame"] <= n < i["end_frame"]), None)
         if model is None:
-            raise ValueError(f"frame {n} has no time")
+            raise ValueError(f"{name} has no timing at its frame {n}")
         times.append(model["rate"] * at + model["offset_s"])
     return np.array(times)
 
@@ -162,7 +163,7 @@ def _entry(session, row, document):
         ledger = _ledger(session, row.video_id)
         entry = dict(camera_id=row.camera_id, source_sha256=ledger["source_sha256"], mode_id=mode, ledger=ledger)
     own, others = zip(*row.moments)
-    seconds, times = _seconds(entry["ledger"], own), _times(reference, others)
+    seconds, times = _seconds(entry["ledger"], own), _times(reference, others, row.reference)
     frames = entry["ledger"]["frames"]
     segment = frames[own[0]]["pts_segment"]
     part = [f["ordinal"] for f in frames if f["pts_segment"] == segment]
@@ -188,13 +189,14 @@ def _usable(row, document):
         m["source_kind"] != "manual" for m in videos.get(row.reference_video_id, {}).get("models", ()))
 
 
-def put(session, capture_id, document):
+def put(session, capture_id, document, problems=None):
     """Put the capture's manual syncs into a time map that has none; one that does not fit it is left out.
 
     Args:
         session: The session database.
         capture_id: ``captures.id``.
         document: The time map; it is changed.
+        problems: Receives why a manual sync was left out, by video id.
 
     Returns:
         What was put in, as it is in the provenance: video id -> the other video and the moments.
@@ -204,9 +206,14 @@ def put(session, capture_id, document):
         if _usable(row, document):
             try:
                 document["videos"][row.video_id] = _entry(session, row, document)
-            except (ValueError, OSError):  # listed() says that it is not used
+            except (ValueError, OSError) as error:  # listed() says that it is not used, and why
+                if problems is not None:
+                    problems[row.video_id] = (f"the video of {row.label} cannot be read" if isinstance(error, OSError)
+                                              else str(error))
                 continue
             used[row.video_id] = dict(reference_video_id=row.reference_video_id, moments=row.moments)
+        elif problems is not None:
+            problems[row.video_id] = f"{row.reference} has no timing"
     if used:
         document["provenance"] = dict(document["provenance"], manual_sync=used)
     return used
@@ -378,6 +385,9 @@ def link(session, capture_id, camera_id, reference_id, moments):
         raise ValueError(f"{other} has no timing itself; choose a camera that the beacon or wand timed")
     entry = _entry(session, row, document)
     _check(label, other, entry, document["videos"][others[0]], row.moments)
+    # With its hash the video is known by its stored frame list, also when the file is away.
+    session.execute("UPDATE capture_videos SET sha256=? WHERE id=? AND sha256 IS NULL",
+                    (entry["source_sha256"], videos[0]))
     _store(session, capture_id, camera_id, left_out=0, video_id=videos[0], reference_video_id=others[0],
            moments_json=json.dumps(row.moments))
 
@@ -414,23 +424,38 @@ def leave_out(session, capture_id, camera_id, left_out=True):
     _store(session, capture_id, camera_id, left_out=int(left_out))
 
 
+def dealt_with(session, capture_id):
+    """The cameras without a beacon timing that a person has dealt with: camera id -> "manual sync" or "left out"."""
+    words = dict(used=MANUAL_WORD, left_out=LEFT_OUT_WORD)
+    return {c.camera_id: words[c.state] for c in listed(session, capture_id) if c.state in words}
+
+
 def listed(session, capture_id):
     """What a person said about the capture's cameras, as ``ManualSync`` by label."""
-    rows, config_id = _rows(session, capture_id), None
-    if rows:
+    rows, document, had, problems = _rows(session, capture_id), dict(videos={}), {}, {}
+    if not rows:
+        return []
+    try:
         config_id = _timing(session, capture_id)
-    document = _without(session, config_id)[1] if config_id else dict(videos={})
-    used = put(session, capture_id, deepcopy(document)) if rows else {}
+    except ValueError:  # several timings, and none is selected
+        config_id = None
+    if config_id:
+        _, document, had = _without(session, config_id)
+    fits = put(session, capture_id, deepcopy(document), problems)
     found = []
     for row in rows:
-        spread = None
-        if row.video_id in used and len(row.moments) > 2:
+        used = had.get(row.video_id) == dict(reference_video_id=row.reference_video_id, moments=row.moments)
+        spread, why = None, ""
+        timed = document["videos"].get(row.video_id, {}).get("models")
+        state = "beacon" if timed else "left_out" if row.left_out else "used" if used else "waiting"
+        if state == "waiting":
+            why = ("the capture has no timing in use" if not config_id else problems.get(row.video_id)
+                   or f"the timing was made while the video of {row.label} could not be read; give the moments again")
+        elif state == "used" and len(row.moments) > 2 and row.video_id in fits:
             entry = _entry(session, row, document)
             model, (own, others) = entry["models"][0], zip(*row.moments)
             spread = 1000 * float(np.ptp(_times(document["videos"][row.reference_video_id], others)
                                          - model["rate"] * _seconds(entry["ledger"], own)))
-        timed = document["videos"].get(row.video_id, {}).get("models")
-        state = "used" if row.video_id in used else "beacon" if timed else "left_out" if row.left_out else "waiting"
         found.append(ManualSync(row.camera_id, row.label, state, row.reference if row.moments else None,
-                                tuple(map(tuple, row.moments)), spread))
+                                tuple(map(tuple, row.moments)), spread, why))
     return found

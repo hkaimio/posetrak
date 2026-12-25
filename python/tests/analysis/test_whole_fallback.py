@@ -261,6 +261,15 @@ def test_the_progress_is_shown_and_a_video_is_read_once(host):
     third.until(lambda: "end new-video" in third.log)
 
 
+def test_a_camera_a_person_left_out_is_not_read(host, monkeypatch):
+    monkeypatch.setattr(whole, "left_out_cameras", lambda session, capture: {"left-camera": "Left"})
+    host.rows[:] = [replace(ROW, camera_id="left-camera"), replace(ROW, timing_id="other-id", camera_id="other")]
+    h = host()
+    h.until(lambda: "end other-id" in h.log)
+    time.sleep(0.3)
+    assert h.log == ["start other-id", "end other-id"]
+
+
 def test_a_stopped_reading_goes_on_after_a_restart_only(host):
     h = host()
     h.until(lambda: h.line and h.line.endswith(" %"))

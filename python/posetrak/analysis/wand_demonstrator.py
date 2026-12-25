@@ -25,6 +25,7 @@ from posetrak.analysis.native_video import (
 )
 from posetrak.db import camera_timings
 from posetrak.db.db import SESSION_SCHEMA_VERSION
+from posetrak.db.manual_sync import dealt_with
 from posetrak.db.wand_analysis import (
     _bindings,
     _transaction,
@@ -382,8 +383,9 @@ def summary_advice(session, value):
     Returns:
         One sentence, or None when there is nothing to do.
     """
-    cameras = value["cameras"]
-    return advice([*value["qualification"]["reasons"], *(f"{c}:left_out" for c in value.get("left_out", {}))],
+    cameras, dealt = value["cameras"], dealt_with(session, value.get("capture_id"))
+    reasons = [*value["qualification"]["reasons"], *(f"{c}:left_out" for c in value.get("left_out", {}))]
+    return advice([r for r in reasons if r.split(":")[0] not in dealt],
                   dict(session.execute("SELECT id,label FROM camera_instances")),
                   timed=any(v.get("level", "fine") in ("fine", "coarse") for v in cameras.values()),
                   quick=[c for c, v in cameras.items() if v.get("quick")])

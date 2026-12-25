@@ -84,7 +84,9 @@ posetrak --session SESSION sync leave-out --capture 5 --camera gopro13_02
 ```
 
 The capture says "3 of 4 cameras, gopro13_02 left out", and tracking does not use
-the camera. `--undo` takes it back, and a manual sync it had is used again.
+the camera. `--undo` takes it back, and a manual sync it had is used again. The
+**Timing** window does not tick a camera that is left out, and its whole video is
+not read in the background. If you tick it and the beacon can be read, it is timed.
 
 ## Troubleshooting
 

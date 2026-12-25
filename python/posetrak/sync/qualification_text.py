@@ -79,6 +79,7 @@ SUPPORT_WORDS = {
 }
 #: The reason a time map gives for the frames of a camera with a manual sync, and the word for it everywhere.
 MANUAL_REASON, MANUAL_WORD = "manual_sync", "manual sync"
+LEFT_OUT_WORD = "left out"
 
 
 def support_word(kind, reason=None) -> str:
@@ -92,6 +93,13 @@ def support_word(kind, reason=None) -> str:
 def state_word(status) -> str:
     """The displayed word for a stored qualification status; an unknown code is shown as it is."""
     return STATE_WORDS.get(status, status)
+
+
+def aside_words(manual, left_out) -> str:
+    """What follows the count of timed cameras: ", 1 manual sync, gopro13_02 left out"; arguments as in
+    :func:`timing_words`."""
+    return (f", {manual} {MANUAL_WORD}{'s' if manual > 1 else ''}" if manual else "") + "".join(
+        f", {label} {LEFT_OUT_WORD}" for label in left_out)
 
 
 def timing_words(status, levels, quick, cameras, manual=0, left_out=()) -> str:
@@ -111,8 +119,7 @@ def timing_words(status, levels, quick, cameras, manual=0, left_out=()) -> str:
         The words, the same wherever a timing is shown.
     """
     count = "" if levels is None else f"{sum(v != 'none' for v in levels.values())} of {cameras} cameras"
-    count += (f", {manual} manual sync{'s' if manual > 1 else ''}" if manual else "") + "".join(
-        f", {label} left out" for label in left_out)
+    count += aside_words(manual, left_out)
     return " · ".join(filter(None, [state_word(status), "quick" if quick else "", count]))
 
 

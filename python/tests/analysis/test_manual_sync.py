@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("sync_device.wand_fine")
 
-from app.fine_timing import FineTimingJob
+from app.fine_timing import FineTimingJob, RunTiming
 from pipeline.capture.wand_ingestion import stored_record, timing_view, with_manual
 from posetrak.analysis import fine_timing as fine, wand_demonstrator as service
 from posetrak.cli.main import main
@@ -28,6 +28,8 @@ from posetrak.sync.policy_frames import camera_timing, load_frame_timing
 from posetrak.sync.qualification_text import support_word, timing_words
 
 from tests.analysis.fine_timing_rig import FPS, SECONDS, START_S, make_capture
+from tests.app.conftest import qapp, qt_offscreen  # noqa: F401  (fixtures)
+from tests.app.test_fine_timing_views import _run
 
 AHEAD = (START_S["middle"] - START_S["left"]) * FPS  # the left camera's frame at the middle one's frame 0
 
@@ -137,6 +139,20 @@ def test_fine_timing_passes_over_it_and_it_follows_the_finer_clock(session, capt
     link(session)
     again = fine.refine_range(session, "capture", 30, 34)
     assert again.frames_read == 0 and again.words == result.words
+
+
+def test_the_timing_line_of_a_run_names_it(session, capture, qapp):  # noqa: F811
+    session.execute("PRAGMA foreign_keys = OFF")
+    link(session)
+    _run(session, "before", finest_timing(session, capture[1]), 30, 34)
+    _run(session, "after", fine.refine_range(session, "capture", 30, 34).sync_config_id, 30, 34)
+    shown = RunTiming()
+    said = []
+    for run in ("before", "after"):
+        shown.show_run(session, run)
+        said.append((shown.label.text(), not shown.button.isHidden()))
+    assert said == [("Made with quick timing, middle manual sync", True),
+                    ("fine · 2 of 3 cameras, middle manual sync", False)]
 
 
 def test_the_beacons_timing_takes_its_place(session, capture):

@@ -284,8 +284,7 @@ class RunTiming(QWidget):
                 pass
             else:
                 tip = "\n".join([text, *(f"{c.camera}: {c.words}" for c in made.cameras)])
-                quick = made.words == "Timing: quick"
-                text = "Made with quick timing" if quick else made.words.removeprefix("Timing: ")
+                text = made.words.replace("Timing: quick", "Made with quick timing").removeprefix("Timing: ")
         self.label.setText(text)
         self.label.setToolTip(tip)
         self.button.setVisible(better)

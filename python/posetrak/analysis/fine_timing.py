@@ -557,6 +557,47 @@ def contradicted(session, capture_id):
     return found
 
 
+@dataclass(frozen=True)
+class VideoTiming:
+    """Where on the timing's clock a video is timed, and how."""
+
+    camera: str  # its label
+    video_id: str
+    whole: bool  # its timing outside the fine stretches comes from the whole video, not a few stretches
+    span: tuple[float, float] | None  # its first and last frame, in seconds; None without a clock
+    fine: tuple[tuple[float, float], ...] = ()  # the stretches timed finely, in seconds
+
+
+def video_timings(session, capture_id, config_id=None):
+    """How each video of a timing is timed over its whole length; no video is read.
+
+    Args:
+        session: The session.
+        capture_id: ``captures.id``.
+        config_id: The timing, or a version of it; None takes the capture's.
+
+    Returns:
+        A ``VideoTiming`` for every video in the timing. Stretches in which the beacon could not be read
+        are not fine.
+
+    Raises:
+        NotRefinable: If the timing cannot be made fine in ranges.
+    """
+    _, cameras = _cameras(session, _base(session, capture_id, config_id))
+    found = []
+    for camera in cameras:
+        make = functools.partial(VideoTiming, camera.label, camera.video_id, camera.whole)
+        if not camera.model:
+            found.append(make(None))
+            continue
+        blocks, (first, last) = _Blocks(session, camera), camera.times_ms[[0, -1]]
+        spans = [(max(a, first), min(b, last))
+                 for a, b, timed in _inner_parts(camera, blocks, _correction(blocks, camera)) if timed] if blocks else []
+        seconds = [tuple(float(t) / 1000 + camera.shift_s for t in s) for s in [(first, last), *spans] if s[1] > s[0]]
+        found.append(make(seconds[0], tuple(seconds[1:])))
+    return found
+
+
 def fine_stretches(session, capture_id, config_id=None):
     """Where the cameras of a capture's timing are timed finely.
 
@@ -569,18 +610,14 @@ def fine_stretches(session, capture_id, config_id=None):
         Camera label -> its ``(start, end)`` stretches on the timing's clock, in seconds, without those in
         which the beacon could not be read. Empty for a timing that has none or cannot have any.
     """
+    found = {}
     try:
-        _, cameras = _cameras(session, _base(session, capture_id, config_id))
+        for video in video_timings(session, capture_id, config_id):
+            if video.fine:
+                found.setdefault(video.camera, []).extend(video.fine)
     except (ValueError, OSError):
         return {}
-    found = {}
-    for camera in cameras:
-        blocks = _Blocks(session, camera)
-        if camera.model and blocks:
-            spans = [(max(a, camera.times_ms[0]), min(b, camera.times_ms[-1]))
-                     for a, b, timed in _inner_parts(camera, blocks, _correction(blocks, camera)) if timed]
-            found[camera.label] = [tuple(float(t) / 1000 + camera.shift_s for t in s) for s in spans if s[1] > s[0]]
-    return {k: v for k, v in found.items() if v}
+    return found
 
 
 def refine_range(session, capture_id, start_s, end_s, *, config_id=None, workers=3, threads=24, cancelled=lambda: False,

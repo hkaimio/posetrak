@@ -1,31 +1,41 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""The band under the capture view's time bar that shows where the cameras are timed finely."""
+"""What is shown along the time bar of the capture view: how each camera is timed."""
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QStyle, QToolTip, QVBoxLayout, QWidget
 
 from app.fine_timing import FineTimingJob
+from posetrak.db.trial_sync import capture_camera_labels
 
-_LANE_PX = 4  # height of one camera's line
-_FINE, _WHOLE, _QUICK = QColor("#40b070"), QColor("#afd7b9"), QColor("#c4c4c4")
+_LANE_PX = 6  # height of one camera's line
 _AROUND_S = 1.0  # what the pointer shows outside every trial: this much on each side of it
+FINE, WHOLE, QUICK, NO_TIMING = "fine", "whole video", "quick", "no timing"
+# Told apart also without red and green, by lightness and by height: a quick timing is half as high as the
+# others, and no timing is a dashed line. All stand out from a light and from a dark window.
+_COLOURS = {FINE: QColor("#12804a"), WHOLE: QColor("#4a98dc"), QUICK: QColor("#cf8a00"), NO_TIMING: QColor("#8a8a8a")}
 
 
-class _Lanes(QWidget):
-    """One line per camera, as long as the time bar above it: green where it is timed finely, light green elsewhere
-    if its whole video was read."""
+class _AlongBar(QWidget):
+    """A widget as long as the time bar *slider* above it, drawn again whenever that is."""
 
-    def __init__(self, band: TimingBand) -> None:
-        super().__init__(band)
-        self._band = band
-        self.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
+    slider = None  # in milliseconds
+
+    def follow(self, slider) -> None:
+        """Follow the time bar of a view."""
+        self.slider = slider
+        slider.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.slider and event.type() == QEvent.Type.Paint:
+            self.update()  # the bar gets its range when its view has loaded
+        return False
 
     def _x(self, time_s: float) -> float:
         """Where the time bar's handle is at a time."""
-        slider = self._band.slider
+        slider = self.slider
         handle = slider.style().pixelMetric(QStyle.PixelMetric.PM_SliderLength, None, slider)
         low, high = slider.minimum() / 1000, slider.maximum() / 1000
         left = self.mapFromGlobal(slider.mapToGlobal(QPoint(0, 0))).x() + handle / 2
@@ -34,21 +44,35 @@ class _Lanes(QWidget):
 
     def time_at(self, x: float) -> float:
         """The time at a place on the band, in seconds."""
-        low, high = self._band.slider.minimum() / 1000, self._band.slider.maximum() / 1000
+        low, high = self.slider.minimum() / 1000, self.slider.maximum() / 1000
         start, end = self._x(low), self._x(high)
         return low + (high - low) * min(max((x - start) / max(end - start, 1e-9), 0.0), 1.0)
 
+
+class _Lanes(_AlongBar):
+    """One line per camera, as long as the time bar above it, in the colour of its timing. Nothing is drawn where
+    a camera has no video."""
+
+    def __init__(self, band: TimingBand) -> None:
+        super().__init__(band)
+        self._band = band
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
+
     def paintEvent(self, _event) -> None:
-        slider = self._band.slider
+        slider = self.slider
         if slider is None or slider.maximum() <= slider.minimum():
             return
         painter = QPainter(self)
-        ends = slider.minimum() / 1000, slider.maximum() / 1000
-        for lane, camera in enumerate(self._band.cameras):
-            for spans, colour in (([ends], _WHOLE if camera in self._band.whole else _QUICK), (self._band.fine.get(camera, ()), _FINE)):
-                for a, b in spans:
-                    x = self._x(a)
-                    painter.fillRect(QRectF(x, lane * _LANE_PX, max(self._x(b) - x, 1), _LANE_PX - 1), colour)
+        left, right = int(self._x(slider.minimum() / 1000)), int(self._x(slider.maximum() / 1000))
+        for lane, videos in enumerate(self._band.cameras.values()):
+            top, height = lane * _LANE_PX, _LANE_PX - 1
+            if any(v is None for v in videos):
+                painter.setPen(QPen(_COLOURS[NO_TIMING], 1, Qt.PenStyle.DashLine))
+                painter.drawLine(left, top + height // 2, right, top + height // 2)
+            for video in filter(None, videos):
+                for (a, b), kind in ((video.span, WHOLE if video.whole else QUICK), *((f, FINE) for f in video.fine)):
+                    x, gap = self._x(a), height // 2 if kind == QUICK else 0
+                    painter.fillRect(QRectF(x, top + gap, max(self._x(b) - x, 1), height - gap), _COLOURS[kind])
 
     def event(self, event) -> bool:
         if event.type() == QEvent.Type.ToolTip:
@@ -61,8 +85,7 @@ class _Lanes(QWidget):
 
 
 class TimingBand(QWidget):
-    """Where a capture's cameras are timed finely, and "Fine timing for this range". Hidden for a timing that
-    cannot be made fine in ranges."""
+    """How a capture's cameras are timed along the time bar, and "Fine timing for this range". Hidden for a timing that cannot be made fine in ranges."""
 
     timed = Signal()  # a range was timed finely: the view can take the finer timing
 
@@ -79,9 +102,7 @@ class TimingBand(QWidget):
         super().__init__()
         self._conn, self._session_path, self._capture_id, self._marked = conn, session_path, capture_id, marked
         self.slider = None
-        self.cameras: list[str] = []
-        self.whole: set[str] = set()  # the cameras whose whole video was read
-        self.fine: dict[str, list[tuple[float, float]]] = {}
+        self.cameras: dict[str, list] = {}  # label -> the ``VideoTiming`` of each video, None for one without timing
         self._config_id: str | None = None
         self._message = ""  # how the last reading ended
         self._own_job = job is None
@@ -109,35 +130,26 @@ class TimingBand(QWidget):
             config_id: The timing the view shows; None hides the band.
         """
         self.slider, self._config_id = slider, config_id
-        slider.installEventFilter(self)
+        self.lanes.follow(slider)
         self.refresh()
 
-    def eventFilter(self, watched, event) -> bool:
-        if watched is self.slider and event.type() == QEvent.Type.Paint:
-            self.lanes.update()  # the bar gets its range when its view has loaded
-        return False
-
     def refresh(self) -> None:
-        """Read again where the timing is fine."""
-        from posetrak.analysis.fine_timing import fine_stretches
-
-        now = self._range(0.0, 1.0) if self._config_id else None
-        self.cameras = [c.camera for c in now.cameras] if now else []
-        self.whole = {c.camera for c in now.cameras if c.whole} if now else set()
-        self.fine = fine_stretches(self._conn, self._capture_id, self._config_id) if now else {}
-        self.lanes.setFixedHeight(max(1, len(self.cameras) * _LANE_PX))
-        self.setVisible(now is not None)
-        self.lanes.update()
-        self._show_line()
-
-    def _range(self, start_s: float, end_s: float):
-        """The ``RangeTiming`` of a range; None for a timing that cannot be made fine."""
-        from posetrak.analysis.fine_timing import range_timing
+        """Read again how the cameras are timed."""
+        from posetrak.analysis.fine_timing import video_timings
 
         try:
-            return range_timing(self._conn, self._capture_id, start_s, end_s, config_id=self._config_id)
+            timings = video_timings(self._conn, self._capture_id, self._config_id) if self._config_id else None
         except (ValueError, OSError, ImportError):  # not such a timing, or its files or the decoder are not here
-            return None
+            timings = None
+        self.cameras = {}
+        if timings is not None:
+            found = {t.video_id: t for t in timings if t.span}
+            for video, label in capture_camera_labels(self._conn, self._capture_id).items():
+                self.cameras.setdefault(label, []).append(found.get(video))
+        self.lanes.setFixedHeight(max(1, len(self.cameras) * _LANE_PX))
+        self.setVisible(timings is not None)
+        self.lanes.update()
+        self._show_line()
 
     def _show_line(self) -> None:
         """Show the progress of the reading, or how the last one ended."""
@@ -147,6 +159,15 @@ class TimingBand(QWidget):
         self.status.setVisible(bool(text))
         self.stop_button.setVisible(reading)
         self.stop_button.setEnabled(reading and text != "Stopping…")
+
+    def _range(self, start_s: float, end_s: float):
+        """The ``RangeTiming`` of a range; None for a timing that cannot be made fine."""
+        from posetrak.analysis.fine_timing import range_timing
+
+        try:
+            return range_timing(self._conn, self._capture_id, start_s, end_s, config_id=self._config_id)
+        except (ValueError, OSError, ImportError):  # not such a timing, or its files or the decoder are not here
+            return None
 
     def _trial_at(self, time_s: float):
         """(name, start, end) of the shortest trial at a time, or None."""

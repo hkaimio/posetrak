@@ -296,17 +296,22 @@ def capture_view(beacon, qapp):
 
 def _colours(band, time_s):
     """What the band shows at a time, per camera."""
+    from app.ui.timing_band import _COLOURS
+
     image = band.lanes.grab().toImage()
-    names = {(0x40, 0xb0, 0x70): "fine", (0xc4, 0xc4, 0xc4): "quick", (0xaf, 0xd7, 0xb9): "whole"}
+    names = {c.getRgb(): kind for kind, c in _COLOURS.items()}
     x = round(band.lanes._x(time_s))
-    pixels = [image.pixelColor(x, n * 4 + 1) for n in range(len(band.cameras))]
-    return {c: names.get(p.getRgb()[:3]) for c, p in zip(band.cameras, pixels)}
+    shown = {}
+    for n, camera in enumerate(band.cameras):  # a line of dashes has gaps
+        pixels = {names.get(image.pixelColor(x + dx, n * 6 + dy).getRgb()) for dx in range(4) for dy in (2, 3)} - {None}
+        shown[camera] = pixels.pop() if len(pixels) == 1 else pixels or None
+    return shown
 
 
 def test_the_band_shows_each_camera_and_times_the_trial_under_the_pointer(beacon, capture_view, qapp):
     conn, _, quick = beacon
     band, view = capture_view._timing_band, capture_view._scrubber
-    assert band.isVisible() and band.cameras == ["left", "middle", "right"]
+    assert band.isVisible() and list(band.cameras) == ["left", "middle", "right"]
     assert band.lanes.time_at(band.lanes._x(42.0)) == pytest.approx(42.0, abs=0.01)
     assert set(_colours(band, 42).values()) == {"quick"}
     assert band.words_at(42) == "Trial · 40.0–44.0 s\nleft: quick\nmiddle: quick\nright: quick"
@@ -358,7 +363,7 @@ def test_a_camera_read_whole_is_shown_as_such(beacon, capture_view):
     band = capture_view._timing_band
     conn.execute("UPDATE camera_timings SET mode = 'whole' WHERE video_id = 'left-video'")
     band.refresh()
-    assert _colours(band, 42) == dict(left="whole", middle="quick", right="quick")
+    assert _colours(band, 42) == dict(left="whole video", middle="quick", right="quick")
     assert band.words_at(42).splitlines()[1:] == ["left: whole video", "middle: quick", "right: quick"]
     assert fine.range_timing(conn, "capture", 40, 44).words == "Timing: quick"
     view = SupportView(conn, {"left-video": "left"})
@@ -380,6 +385,40 @@ def test_the_band_shows_a_range_partly_fine_and_a_camera_that_cannot_be(beacon, 
     assert words[1].startswith("left: fine for ") and words[1].endswith(" of 8.0 s")
     conn.execute("UPDATE trials SET time_start_s = 24.5, time_end_s = 26")
     assert band.words_at(25).splitlines()[2].startswith("middle: quick: beacon hidden")
+
+
+def test_a_camera_without_timing_has_its_line(beacon, capture_view, qapp):
+    conn, _, _ = beacon
+    conn.execute("INSERT INTO camera_instances (id, camera_model_id, label) VALUES ('late', 'model', 'late')")
+    conn.execute("INSERT INTO capture_videos (id, shot_id, camera_instance_id, file_path, first_video_frame,"
+                 " last_video_frame, actual_fps) VALUES ('late-video', 'capture', 'late', 'late.mp4', 0, 9, 60)")
+    band = capture_view._timing_band
+    band.refresh()
+    qapp.processEvents()
+    assert _colours(band, 42) == dict(late="no timing", left="quick", middle="quick", right="quick")
+
+
+@pytest.mark.parametrize("matrix", [
+    ((1, 0, 0), (0, 1, 0), (0, 0, 1)),
+    ((.152286, 1.052583, -.204868), (.114503, .786281, .099216), (-.003882, -.048116, 1.051998)),  # no red
+    ((.367322, .860646, -.227968), (.280085, .672501, .047413), (-.01182, .04294, .968881)),  # no green
+    ((1.255528, -.076749, -.178779), (-.078411, .930809, .147602), (.004733, .691367, .3039)),  # no blue
+])
+def test_the_colours_of_the_band_differ_for_everyone(matrix):
+    """Distances in OKLab x 100 after the simulation of Machado et al. (2009); about 2 is just visible."""
+    import itertools
+
+    import numpy as np
+
+    from app.ui.timing_band import _COLOURS
+
+    def lab(colour):
+        c = np.array(colour.getRgbF()[:3])
+        linear = np.clip(np.array(matrix) @ np.where(c <= .04045, c / 12.92, ((c + .055) / 1.055) ** 2.4), 0, 1)
+        cones = np.cbrt(np.array([[.41222, .53633, .05145], [.2119, .6807, .1074], [.0883, .28172, .62998]]) @ linear)
+        return 100 * np.array([[.21045, .79362, -.00407], [1.978, -2.42859, .45059], [.0259, .78277, -.80868]]) @ cones
+
+    assert min(np.linalg.norm(lab(a) - lab(b)) for a, b in itertools.combinations(_COLOURS.values(), 2)) > 9
 
 
 def test_the_marked_range_goes_before_the_trial(capture_view, reading, qapp):

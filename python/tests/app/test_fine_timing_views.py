@@ -157,10 +157,10 @@ def beacon_capture(tmp_path_factory):
     conn.executescript(f"""
         INSERT INTO trials (id, capture_id, name, time_start_s, time_end_s) VALUES ('trial','capture','Trial',40,44);
         INSERT INTO detection_runs (id, shot_id, trial_id, sync_config_id, time_start_s, time_end_s, detector_model,
-            pose_model, created_at) VALUES ('run','capture','trial','{config}',40,44,'d','p','now');
+            pose_model, created_at) VALUES ('run','capture','trial','{config}',40,44,'d','p','2026-01-01T00:00:00+00:00');
         INSERT INTO pose_observation_sequences (id, shot_id, sync_config_id, time_start_s, time_end_s, pose_model,
             detection_run_id) VALUES ('sequence','capture','{config}',40,44,'p','run');
-        INSERT INTO skeletons (id, name, yaml_content, created_at) VALUES ('skel','Skeleton','name: x','now');
+        INSERT INTO skeletons (id, name, yaml_content, created_at) VALUES ('skel','Skeleton','name: x','2026-01-01T00:00:00+00:00');
     """)
     conn.commit()
     conn.close()
@@ -317,7 +317,8 @@ def test_the_band_shows_each_camera_and_times_the_trial_under_the_pointer(beacon
     view.seek_synced(41.5)
     action.trigger()
     assert not band.menu(42).actions()[0].isEnabled()       # one at a time
-    wait_until(qapp, lambda: band._job is None, timeout_s=90)
+    assert "Fine timing for 40.0–44.0 s" in band.status.text() and band.stop_button.isVisible()
+    wait_until(qapp, lambda: not band.job.busy, timeout_s=90)
     assert band.status.text() == "Timing: fine · 3 of 3 cameras" and band.stop_button.isHidden()
     assert set(_colours(band, 42).values()) == {"fine"} and set(_colours(band, 60).values()) == {"quick"}
     assert "left: fine" in band.words_at(42)
@@ -389,7 +390,7 @@ def test_the_marked_range_goes_before_the_trial(capture_view, reading, qapp):
     assert band.status.text() == "Fine timing for 50.0–53.0 s: 2 of 4 cameras" and band.stop_button.isVisible()
     assert reading.asked[0][1:3] == (50.0, 53.0)
     band.stop_button.click()
-    wait_until(qapp, lambda: band._job is None)
+    wait_until(qapp, lambda: not band.job.busy)
     assert band.status.text() == "Stopped. What was read is kept." and band.stop_button.isHidden()
 
 
@@ -397,9 +398,9 @@ def test_closing_the_capture_view_stops_the_reading(capture_view, reading, qapp)
     band = capture_view._timing_band
     band.time_range(40.0, 44.0)
     wait_until(qapp, lambda: reading.asked)
-    job = band._job
+    thread = band.job._thread
     capture_view.shutdown()
-    assert job.isFinished() and band._job is None
+    assert thread.isFinished() and not band.job.busy
 
 
 def test_no_band_for_a_timing_that_cannot_be_fine(sequence, tmp_path, qapp):  # noqa: F811
@@ -411,3 +412,111 @@ def test_no_band_for_a_timing_that_cannot_be_fine(sequence, tmp_path, qapp):  # 
     panel._scrubber.load_timing()
     assert panel._timing_band.isHidden()
     panel.shutdown()
+
+
+# -- fine timing on a trial in the tree --------------------------------------------------------------
+
+
+@pytest.fixture
+def window(beacon, qapp, tmp_path, monkeypatch):
+    """The main window on the drawn capture, with no page open."""
+    from PySide6.QtCore import QSettings
+
+    import app.ui.main_window as main_window
+    from posetrak.db.db import create_registry
+
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(main_window, "QSettings", lambda *a: settings)
+    monkeypatch.setattr(main_window.MainWindow, "_read_whole_videos", lambda *a: None)
+    win = main_window.MainWindow(create_registry(tmp_path / "registry.db"))
+    win.show()
+    assert win.open_session_file(Path(beacon[1]))
+    yield win
+    win.close()
+
+
+def _trial_action(window):
+    from PySide6.QtWidgets import QMenu
+
+    menu = QMenu(window)
+    window._tree._trial_menu(menu, "trial")
+    return next(a for a in menu.actions() if a.text().startswith("Fine timing"))
+
+
+def test_a_trial_in_the_tree_is_timed_finely_without_its_capture_open(beacon, window, qapp):
+    from posetrak.db.trial_sync import set_trial_effective_config, trial_effective_config
+
+    conn, _, quick = beacon
+    set_trial_effective_config(conn, "trial", quick)
+    conn.commit()
+    action = _trial_action(window)
+    assert action.text() == "Fine timing" and action.isEnabled()
+    action.trigger()
+    assert window._fine_label.text() == "Fine timing for Trial…" and window._fine_stop.isVisible()
+    again = _trial_action(window)
+    assert again.text() == "Fine timing (another one is running)" and not again.isEnabled()
+    wait_until(qapp, lambda: not window._fine_job.busy, timeout_s=90)
+    assert window._fine_label.text() == "Timing: fine · 3 of 3 cameras" and window._fine_stop.isHidden()
+    done = _trial_action(window)
+    assert done.text() == "Fine timing (already fine)" and not done.isEnabled()
+    assert trial_effective_config(conn, "trial") == fine.range_timing(conn, "capture", 40, 44).sync_config_id != quick
+
+
+def test_the_open_trial_page_shows_the_finer_timing(beacon, window, qapp):
+    from posetrak.db.trial_sync import set_trial_effective_config
+
+    conn, _, quick = beacon
+    set_trial_effective_config(conn, "trial", quick)
+    conn.commit()
+    window._tree.restore_selection("trial")
+    page = window._content.widget(1)
+    page.show_timing()
+    table = page._support[0].camera_table
+    assert table.item(0, 1).text() == "quick"
+    window._fine_job.start_trial(window._session_conn, "trial")
+    wait_until(qapp, lambda: not window._fine_job.busy, timeout_s=90)
+    assert window._content.widget(1) is page and table.item(0, 1).text() == "fine"
+
+
+def test_the_open_capture_follows_a_trial_started_from_the_tree(window, reading, qapp):
+    window._tree.restore_selection("capture")
+    page = window._content.widget(1)
+    window._fine_job.start_trial(window._session_conn, "trial")
+    wait_until(qapp, lambda: "2 of 4 cameras" in window._fine_label.text())
+    assert page._timing_band.status.text() == "Fine timing for Trial: 2 of 4 cameras"
+    assert not page._timing_band.menu(42).actions()[0].isEnabled()  # one at a time
+    window._tree.restore_selection("trial")  # another page: the reading goes on
+    assert window._fine_job.busy
+    window._tree.restore_selection("capture")
+    page = window._content.widget(1)
+    view = page._scrubber
+    reading.go.set()
+    wait_until(qapp, lambda: not window._fine_job.busy)
+    assert page._scrubber is not view and page._timing_band.stop_button.isHidden()
+
+
+def test_stopping_a_trial_and_closing_the_window_end_the_reading(window, reading, qapp):
+    window._fine_job.start_trial(window._session_conn, "trial")
+    wait_until(qapp, lambda: reading.asked)
+    window._fine_stop.click()
+    wait_until(qapp, lambda: not window._fine_job.busy)
+    assert window._fine_label.text() == "Stopped. What was read is kept."
+    window._fine_job.start_trial(window._session_conn, "trial")
+    wait_until(qapp, lambda: len(reading.asked) == 2)
+    thread = window._fine_job._thread
+    window.close()
+    assert thread.isFinished() and not window._fine_job.busy
+
+
+def test_a_trial_without_such_a_timing_says_so(beacon, window):
+    conn, _, _ = beacon
+    conn.execute("UPDATE trials SET time_start_s = 900, time_end_s = 910")
+    conn.commit()
+    assert _trial_action(window).text() == "Fine timing (no timing in its range)"
+    conn.execute("DELETE FROM sync_wand_analyses")
+    conn.commit()
+    action = _trial_action(window)
+    assert action.text() == "Fine timing (no timing that can be made fine)" and not action.isEnabled()
+    conn.execute("ALTER TABLE sync_map_policies RENAME TO gone")  # stands for damaged rows
+    conn.commit()
+    assert _trial_action(window).text() == "Fine timing (no timing that can be made fine)"

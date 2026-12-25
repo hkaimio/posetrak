@@ -74,6 +74,7 @@ class SessionTreeWidget(QTreeWidget):
         self.itemClicked.connect(self._on_item_clicked)
         self._kept_over_reload = False  # the current item's panel may be older than the tree
         self._conn: sqlite3.Connection | None = None
+        self.fine_job = None  # the window's FineTimingJob, for "Fine timing" on a trial
         self._filter = ""
 
     # ------------------------------------------------------------------
@@ -438,6 +439,11 @@ class SessionTreeWidget(QTreeWidget):
         if calibration.isChecked():
             menu.addAction("Calibrate subject…").triggered.connect(
                 lambda: self.subject_calibration_requested.emit(trial_id, ""))
+        if self.fine_job is not None:
+            why = self.fine_job.trial_refusal(self._conn, trial_id)
+            fine = menu.addAction("Fine timing" + (f" ({why})" if why else ""))
+            fine.setEnabled(not why)
+            fine.triggered.connect(lambda: self.fine_job.start_trial(self._conn, trial_id))
         menu.addSeparator()
         menu.addAction("Delete trial").triggered.connect(
             lambda: self._delete(Kind.TRIAL, trial_id)

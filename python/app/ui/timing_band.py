@@ -7,7 +7,7 @@ from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QStyle, QToolTip, QVBoxLayout, QWidget
 
-from app.fine_timing import FineTiming
+from app.fine_timing import FineTimingJob
 
 _LANE_PX = 4  # height of one camera's line
 _FINE, _WHOLE, _QUICK = QColor("#40b070"), QColor("#afd7b9"), QColor("#c4c4c4")
@@ -66,13 +66,15 @@ class TimingBand(QWidget):
 
     timed = Signal()  # a range was timed finely: the view can take the finer timing
 
-    def __init__(self, conn, session_path, capture_id: str, marked) -> None:
+    def __init__(self, conn, session_path, capture_id: str, marked, job: FineTimingJob | None = None) -> None:
         """
         Args:
             conn: The session.
             session_path: Its file, for the connection of the worker.
             capture_id: ``captures.id``.
             marked: Called for the range marked in the view, ``(start, end)`` in seconds, or None.
+            job: The window's fine timing, which goes on when this page is closed; None makes one that ends
+                with the page.
         """
         super().__init__()
         self._conn, self._session_path, self._capture_id, self._marked = conn, session_path, capture_id, marked
@@ -81,14 +83,13 @@ class TimingBand(QWidget):
         self.whole: set[str] = set()  # the cameras whose whole video was read
         self.fine: dict[str, list[tuple[float, float]]] = {}
         self._config_id: str | None = None
-        self._job = None
-        self._words = ""
-        self._timing = FineTiming()
-        self._timing.waiting.connect(self._show_waiting)
+        self._message = ""  # how the last reading ended
+        self._own_job = job is None
+        self.job = job or FineTimingJob()
+        self.job.changed.connect(self._on_job_changed)
+        self.job.ended.connect(self._on_job_ended)
         self.lanes, self.status, self.stop_button = _Lanes(self), QLabel(), QPushButton("Stop")
-        self.stop_button.clicked.connect(self._stop)
-        self.stop_button.hide()
-        self.status.hide()
+        self.stop_button.clicked.connect(self.job.stop)
         row = QHBoxLayout()
         row.setContentsMargins(6, 0, 6, 0)
         row.addWidget(self.status, 1)
@@ -127,6 +128,7 @@ class TimingBand(QWidget):
         self.lanes.setFixedHeight(max(1, len(self.cameras) * _LANE_PX))
         self.setVisible(now is not None)
         self.lanes.update()
+        self._show_line()
 
     def _range(self, start_s: float, end_s: float):
         """The ``RangeTiming`` of a range; None for a timing that cannot be made fine."""
@@ -136,6 +138,15 @@ class TimingBand(QWidget):
             return range_timing(self._conn, self._capture_id, start_s, end_s, config_id=self._config_id)
         except (ValueError, OSError, ImportError):  # not such a timing, or its files or the decoder are not here
             return None
+
+    def _show_line(self) -> None:
+        """Show the progress of the reading, or how the last one ended."""
+        reading = self.job.busy and self.job.capture_id == self._capture_id
+        text = self.job.text if reading else self._message
+        self.status.setText(text)
+        self.status.setVisible(bool(text))
+        self.stop_button.setVisible(reading)
+        self.stop_button.setEnabled(reading and text != "Stopping…")
 
     def _trial_at(self, time_s: float):
         """(name, start, end) of the shortest trial at a time, or None."""
@@ -161,57 +172,32 @@ class TimingBand(QWidget):
         wanted = self._marked() or (tuple(trial)[1:] if trial else None)
         action = menu.addAction(f"Fine timing for this range ({wanted[0]:.1f}–{wanted[1]:.1f} s)" if wanted else
                                 "Fine timing for this range (mark a range, or point at a trial)")
-        action.setEnabled(wanted is not None and self._job is None)
+        action.setEnabled(wanted is not None and not self.job.busy)
         action.triggered.connect(lambda: self.time_range(*wanted))
         return menu
 
     def time_range(self, start_s: float, end_s: float) -> None:
         """Time a range finely in the background."""
-        from app.ui.marker_windows import JobThread
+        self.job.start(self._session_path, self._capture_id, start_s, end_s, self._config_id,
+                       f"{start_s:.1f}–{end_s:.1f} s")
 
-        capture_id, config_id, timing, said = self._capture_id, self._config_id, self._timing, []
+    def _on_job_changed(self, text: str) -> None:
+        if self.job.capture_id != self._capture_id:
+            return
+        if not self.job.busy:
+            self._message = text
+        self._show_line()
 
-        def job(conn, _progress, cancelled):
-            timing.timing(conn, capture_id, start_s, end_s, config_id, cancelled=cancelled, say=said.append)
-            return " ".join(said)
-
-        self._job = JobThread(self._session_path, job)
-        self._job.done.connect(self._done)
-        self._job.failed.connect(self._ended)
-        self._job.cancelled_.connect(self._cancelled)
-        self._words = f"Fine timing for {start_s:.1f}–{end_s:.1f} s"
-        self._show_waiting("", 0.0)
-        self.stop_button.setEnabled(True)
-        self.stop_button.show()
-        self._job.start()
-
-    def _show_waiting(self, text: str, _share: float) -> None:
-        if self._job is not None and not self._job.cancelling:
-            self.status.setText(f"{self._words}: {text.removeprefix('Fine timing… ')}" if text else f"{self._words}…")
-            self.status.show()
-
-    def _stop(self) -> None:
-        self.stop_button.setEnabled(False)
-        self.status.setText("Stopping…")
-        self._job.cancel()
-
-    def _ended(self, text: str) -> None:
-        self._job.wait()
-        self._job = None
-        self.stop_button.hide()
-        self.status.setText(text)
-        self.refresh()
-
-    def _cancelled(self) -> None:
-        self._ended("Stopped. What was read is kept.")
-
-    def _done(self, text: str) -> None:
-        self._ended(text)
-        self.timed.emit()
+    def _on_job_ended(self, whole: bool) -> None:
+        if self.job.capture_id == self._capture_id:
+            self.refresh()
+            if whole:
+                self.timed.emit()
 
     def shutdown(self) -> None:
-        """Stop the reading, if any; what was read is kept."""
-        if self._job is not None:
-            self._job.cancel()
-            self._job.wait()
-            self._job = None
+        """Leave the fine timing; one that belongs to this page is stopped, and what was read is kept."""
+        if self._own_job:
+            self.job.shutdown()
+        else:
+            self.job.changed.disconnect(self._on_job_changed)
+            self.job.ended.disconnect(self._on_job_ended)

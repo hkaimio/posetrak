@@ -11,7 +11,7 @@ import functools
 import json
 import logging
 import sqlite3
-from app.fine_timing import RunTiming
+from app.fine_timing import FineTimingJob, RunTiming
 from app.ui.calibration_panel import CalibrationPanel, Method
 from app.ui.timeline_nav import slid_into_extent
 from app.ui.capture_steps import Action, CaptureSteps, page_state, set_primary
@@ -1126,9 +1126,11 @@ class CapturePanel(QWidget):
     def __init__(self, conn: sqlite3.Connection, capture_id: str,
                  session_path: Path, parent=None, *,
                  registry_conn: sqlite3.Connection | None = None,
-                 settings: QSettings | None = None) -> None:
+                 settings: QSettings | None = None, fine_job: FineTimingJob | None = None) -> None:
+        """*fine_job* is the window's fine timing; None makes one that ends with this page."""
         super().__init__(parent)
         self._settings = settings
+        self._fine_job = fine_job
         self._conn = conn
         self._capture_id = capture_id
         self._session_path = session_path
@@ -1224,7 +1226,8 @@ class CapturePanel(QWidget):
         if videos:
             if timing is not None:
                 timing = (self._list_scrubber_configs(timing), timing[1])
-            self._timing_band = TimingBand(self._conn, self._session_path, self._capture_id, self._marked_range)
+            self._timing_band = TimingBand(self._conn, self._session_path, self._capture_id, self._marked_range,
+                                           self._fine_job)
             self._timing_band.timed.connect(self._take_finer_timing)
             root.addWidget(self._make_video_view(timing), 1)
             root.addWidget(self._timing_band)
@@ -1955,6 +1958,7 @@ class TrialPanel(QWidget):
         self._conn = conn
         self._trial_id = trial_id
         self._session_path = session_path
+        self._support = None  # (view, range), for a trial with a timing of its own
         self._build()
 
     def _build(self) -> None:
@@ -2023,7 +2027,7 @@ class TrialPanel(QWidget):
         info_form.addRow("Timing:", config_label)
         vbox.addLayout(info_form)
         if config_id:
-            vbox.addWidget(self._make_support_section(config_id, start_s, end_s))
+            vbox.addWidget(self._make_support_section(start_s, end_s))
 
         # Default tracker config (config-improvements design doc, phase 3)
         from app.pose.run_tracker import build_default_config_row
@@ -2155,9 +2159,12 @@ class TrialPanel(QWidget):
         self.layout().setContentsMargins(0, 0, 0, 0)
         self.layout().addWidget(_scrollable(inner))
 
-    def _make_support_section(
-        self, config_id: str, start_s: float | None, end_s: float | None
-    ) -> QWidget:
+    def show_timing(self) -> None:
+        """Show how the trial is timed now; its timing gets finer while the page is open."""
+        if self._support is not None:
+            self._support[0].show_config(trial_effective_config(self._conn, self._trial_id), self._support[1])
+
+    def _make_support_section(self, start_s: float | None, end_s: float | None) -> QWidget:
         """Whether the trial's range can be used on its timing, with each camera's timing behind Details."""
         from app.setup.solutions_dialog import SupportView
 
@@ -2172,10 +2179,11 @@ class TrialPanel(QWidget):
                 return None
             return check_trial_range(timing, start_s, end_s)
 
+        self._support = view, selection
         # Loading takes seconds on long captures, so the panel is painted first.
         timer = QTimer(view)
         timer.setSingleShot(True)
-        timer.timeout.connect(lambda: view.show_config(config_id, selection))
+        timer.timeout.connect(self.show_timing)
         timer.start(_SUPPORT_LOAD_DELAY_MS)
         return box
 

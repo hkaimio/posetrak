@@ -49,6 +49,7 @@ from posetrak.db.db import (
     seed_bundled_defaults,
     update_mocap_session,
 )
+from app.fine_timing import FineTimingJob
 from app.ui.about import show_about
 from app.ui.session_tree import SessionTreeWidget
 from app.ui.upgrade_notice import backup_text, show_upgrade_notice
@@ -119,6 +120,7 @@ class MainWindow(QMainWindow):
         self._session_path: Optional[Path] = None
         self._session_id: Optional[str] = None
         self._whole = None  # the WholeFallback of the open session
+        self._fine_job = FineTimingJob()
 
         self._settings = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
         self._recent: list[str] = self._load_recent()
@@ -183,6 +185,7 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
         self._tree = SessionTreeWidget()
+        self._tree.fine_job = self._fine_job
         self._tree.capture_selected.connect(self._show_capture)
         self._tree.trial_selected.connect(self._show_trial)
         self._tree.segmentation_run_selected.connect(self._show_segmentation_run)
@@ -349,6 +352,13 @@ class MainWindow(QMainWindow):
             widget.hide()
             bar.addPermanentWidget(widget)
         self._whole_shown.connect(self._show_whole)
+        self._fine_label, self._fine_stop = QLabel(), QPushButton("Stop")
+        self._fine_stop.clicked.connect(self._fine_job.stop)
+        for widget in (self._fine_label, self._fine_stop):
+            widget.hide()
+            bar.addPermanentWidget(widget)
+        self._fine_job.changed.connect(self._show_fine)
+        self._fine_job.ended.connect(self._on_fine_ended)
         self._registry_label = QLabel()
         bar.addPermanentWidget(self._registry_label)
         self._show_registry()
@@ -478,7 +488,24 @@ class MainWindow(QMainWindow):
         if read and getattr(page, "capture_id", None) == capture_id:
             page.take_new_timing()
 
+    def _show_fine(self, text: str) -> None:
+        """Show how far the fine timing is, or how it ended, whatever page is open."""
+        self._fine_label.setText(text)
+        self._fine_label.setVisible(bool(text))
+        self._fine_stop.setVisible(self._fine_job.busy)
+        self._fine_stop.setEnabled(text != "Stopping…")
+
+    def _on_fine_ended(self, _whole: bool) -> None:
+        page = self._content.widget(1)
+        if hasattr(page, "show_timing"):  # a trial's page; the capture's follows the job itself
+            page.show_timing()
+
+    def _end_fine_timing(self) -> None:
+        self._fine_job.shutdown()
+        self._show_fine("")
+
     def _set_session(self, conn: sqlite3.Connection, path: Path) -> None:
+        self._end_fine_timing()
         if self._session_conn is not None:
             self._close_content()
             self._session_conn.close()
@@ -604,7 +631,7 @@ class MainWindow(QMainWindow):
         from app.ui.content_panels import CapturePanel
         panel = CapturePanel(
             self._session_conn, capture_id, self._session_path,
-            registry_conn=self._registry_conn, settings=self._settings,
+            registry_conn=self._registry_conn, settings=self._settings, fine_job=self._fine_job,
         )
         panel.data_changed.connect(self.reload_tree)
         panel.navigate_segmentation.connect(self._show_segmentation_run)
@@ -821,6 +848,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._read_whole_videos(None)
+        self._end_fine_timing()
         # Panels own decoder threads, which must end before the widgets are destroyed.
         self._remove_content()
         self._tree.unload()

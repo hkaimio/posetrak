@@ -11,8 +11,7 @@ from app.fine_timing import FineTimingJob
 from posetrak.db.trial_sync import capture_camera_labels
 
 _LANE_PX = 6  # height of one camera's line
-_AROUND_S = 1.0  # what the pointer shows outside every trial: this much on each side of it
-FINE, WHOLE, QUICK, NO_TIMING = "fine", "whole video", "quick", "no timing"
+FINE, WHOLE, QUICK, NO_TIMING, NO_VIDEO = "fine", "whole video", "quick", "no timing", "no video"
 # Told apart also without red and green, by lightness and by height: a quick timing is half as high as the
 # others, and no timing is a dashed line. All stand out from a light and from a dark window.
 _COLOURS = {FINE: QColor("#12804a"), WHOLE: QColor("#4a98dc"), QUICK: QColor("#cf8a00"), NO_TIMING: QColor("#8a8a8a")}
@@ -57,6 +56,7 @@ class _Lanes(_AlongBar):
         super().__init__(band)
         self._band = band
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
+        self.setMouseTracking(True)
 
     def paintEvent(self, _event) -> None:
         slider = self.slider
@@ -74,11 +74,18 @@ class _Lanes(_AlongBar):
                     x, gap = self._x(a), height // 2 if kind == QUICK else 0
                     painter.fillRect(QRectF(x, top + gap, max(self._x(b) - x, 1), height - gap), _COLOURS[kind])
 
+    def _tell(self, x: float, place: QPoint) -> None:
+        QToolTip.showText(place, self._band.words_at(self.time_at(x)), self)
+
     def event(self, event) -> bool:
         if event.type() == QEvent.Type.ToolTip:
-            QToolTip.showText(event.globalPos(), self._band.words_at(self.time_at(event.pos().x())), self)
+            self._tell(event.pos().x(), event.globalPos())
             return True
         return super().event(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if QToolTip.isVisible():  # it follows the pointer
+            self._tell(event.position().x(), event.globalPosition().toPoint())
 
     def contextMenuEvent(self, event) -> None:
         self._band.menu(self.time_at(event.pos().x())).exec(event.globalPos())
@@ -151,6 +158,20 @@ class TimingBand(QWidget):
         self.lanes.update()
         self._show_line()
 
+    def states_at(self, time_s: float) -> dict[str, str]:
+        """Camera label -> how it is timed at a moment."""
+        def state(videos):
+            there = [v for v in videos if v and v.span[0] <= time_s <= v.span[1]]
+            if not there:
+                return NO_TIMING if None in videos else NO_VIDEO
+            return FINE if any(a <= time_s <= b for v in there for a, b in v.fine) else WHOLE if there[0].whole else QUICK
+
+        return {label: state(videos) for label, videos in self.cameras.items()}
+
+    def words_at(self, time_s: float) -> str:
+        """The state of every camera at a moment, a line for each."""
+        return "\n".join(f"{label} - {state}" for label, state in self.states_at(time_s).items())
+
     def _show_line(self) -> None:
         """Show the progress of the reading, or how the last one ended."""
         reading = self.job.busy and self.job.capture_id == self._capture_id
@@ -160,37 +181,17 @@ class TimingBand(QWidget):
         self.stop_button.setVisible(reading)
         self.stop_button.setEnabled(reading and text != "Stopping…")
 
-    def _range(self, start_s: float, end_s: float):
-        """The ``RangeTiming`` of a range; None for a timing that cannot be made fine."""
-        from posetrak.analysis.fine_timing import range_timing
-
-        try:
-            return range_timing(self._conn, self._capture_id, start_s, end_s, config_id=self._config_id)
-        except (ValueError, OSError, ImportError):  # not such a timing, or its files or the decoder are not here
-            return None
-
     def _trial_at(self, time_s: float):
-        """(name, start, end) of the shortest trial at a time, or None."""
+        """(start, end) of the shortest trial at a time, or None."""
         return self._conn.execute(
-            "SELECT COALESCE(name, 'Trial'), time_start_s, time_end_s FROM trials WHERE capture_id = ? AND"
+            "SELECT time_start_s, time_end_s FROM trials WHERE capture_id = ? AND"
             " time_start_s <= ? AND time_end_s >= ? ORDER BY time_end_s - time_start_s LIMIT 1",
             (self._capture_id, time_s, time_s)).fetchone()
-
-    def words_at(self, time_s: float) -> str:
-        """The state of every camera in the trial at a time, or just around it."""
-        trial = self._trial_at(time_s)
-        name, start, end = trial or ("", max(0.0, time_s - _AROUND_S), time_s + _AROUND_S)
-        timing = self._range(start, end)
-        if timing is None:
-            return ""
-        return "\n".join([f"{name} · {start:.1f}–{end:.1f} s".removeprefix(" · "),
-                          *(f"{c.camera}: {timing.words_of(c)}" for c in timing.cameras)])
 
     def menu(self, time_s: float) -> QMenu:
         """The menu at a time: fine timing for the marked range, else for the trial there."""
         menu = QMenu(self)
-        trial = self._trial_at(time_s)
-        wanted = self._marked() or (tuple(trial)[1:] if trial else None)
+        wanted = self._marked() or self._trial_at(time_s)
         action = menu.addAction(f"Fine timing for this range ({wanted[0]:.1f}–{wanted[1]:.1f} s)" if wanted else
                                 "Fine timing for this range (mark a range, or point at a trial)")
         action.setEnabled(wanted is not None and not self.job.busy)

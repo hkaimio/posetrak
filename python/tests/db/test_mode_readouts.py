@@ -38,7 +38,7 @@ def test_set_and_read_a_mode_readout(stored_fixture):  # noqa: F811
     set_mode_readout(conn, "mode", 7.6)
     stored = mode_readout(conn, "mode")
     assert (stored.readout_ms, stored.source, stored.sync_config_id) == (7.6, USER, None)
-    assert stored.describe() == "7.60 ms, entered by hand"
+    assert stored.describe() == "7.60 ms, entered manually"
     set_mode_readout(conn, "mode", 7.36, WAND_ANALYSIS, "7e7ab656-config")
     assert mode_readout(conn, "mode").describe() == "7.36 ms, kept from wand analysis 7e7ab656"
 
@@ -136,7 +136,7 @@ def test_readout_commands(stored_fixture, tmp_path):  # noqa: F811
     result = _cli(database, "set", "--mode", "mode", "--ms", "7.6",
                   registry=tmp_path / "registry.db")
     assert result.exit_code == 0, result.output
-    assert "7.60 ms, entered by hand (stored in the session and registry)" in result.output
+    assert "7.60 ms, entered manually (stored in the session and registry)" in result.output
     registry = open_registry(tmp_path / "registry.db")
     assert mode_readout(registry, "mode").readout_ms == 7.6
     registry.close()
@@ -171,5 +171,5 @@ def test_the_cli_skips_a_camera_without_readout_loudly(stored_fixture, tmp_path,
 
     assert "WARNING: no timing for this camera. Skipping" in result.output
     assert "camera mode mode2 has no readout" in result.output
-    assert "uses readout 7.60 ms, entered by hand" in result.output
+    assert "uses readout 7.60 ms, entered manually" in result.output
     assert [v["video_id"] for v in seen[0]["videos"]] == ["v0", "v2"]

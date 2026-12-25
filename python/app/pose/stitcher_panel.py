@@ -676,7 +676,7 @@ class StitcherPanel(QWidget):
                       "not overwrite" if isinstance(error, AssignmentsExist) else str(error))
             QMessageBox.warning(
                 self, "Auto-assign",
-                f"Auto-assign refused: {reason}.\n\nAssign by hand instead: select a track "
+                f"Auto-assign refused: {reason}.\n\nAssign manually instead: select a track "
                 "segment, choose the person and press “Assign”.")
             return
         if not result.rows:

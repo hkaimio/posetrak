@@ -5711,7 +5711,7 @@ class PersonCropGridWidget(QWidget):
             "background and clears any earlier \"disable\" edits on its fingers\n"
             "(a deliberate reposition edit is never touched). Uncheck for\n"
             "\"keep existing state\": nothing is redetected or touched\n"
-            "automatically -- useful while troubleshooting by hand (e.g.\n"
+            "automatically -- useful while troubleshooting manually (e.g.\n"
             "disabling a camera's keypoints to see if that alone fixes tracking)."
         )
 

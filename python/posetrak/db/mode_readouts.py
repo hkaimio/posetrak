@@ -34,15 +34,18 @@ class ModeReadout:
     sync_config_id: str | None  # the analysis it was fitted in; None for USER
     set_at: str
 
-    def describe(self):
+    def describe(self, entered="entered manually"):
         """The value and where it came from, in words.
+
+        Args:
+            entered: What to say of a value that a person entered.
 
         Returns:
             Such as ``7.60 ms, kept from wand analysis 7e7ab656``.
         """
         if self.source == WAND_ANALYSIS:
             return f"{self.readout_ms:.2f} ms, kept from wand analysis {(self.sync_config_id or '?')[:8]}"
-        return f"{self.readout_ms:.2f} ms, entered by hand"
+        return f"{self.readout_ms:.2f} ms, {entered}"
 
 
 def mode_readout(conn, camera_mode_id):
@@ -86,7 +89,7 @@ def set_mode_readout(conn, camera_mode_id, readout_ms, source=USER, sync_config_
     if not low <= readout_ms <= high:
         raise ValueError(f"Readout {readout_ms} ms is outside {low:g}-{high:g} ms")
     if (source == WAND_ANALYSIS) != (sync_config_id is not None) or source not in (USER, WAND_ANALYSIS):
-        raise ValueError("A kept readout names its analysis; a value entered by hand names none")
+        raise ValueError("A kept readout names its analysis; a value entered manually names none")
     value = ModeReadout(camera_mode_id, float(readout_ms), source, sync_config_id,
                         datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))
     conn.execute(

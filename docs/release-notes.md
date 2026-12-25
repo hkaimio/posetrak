@@ -456,7 +456,7 @@ kept beside the new ones: change scripts that use them.
     before. The first line printed says which session is used. See
     [Recording a session](user-guide/recording-a-session.md).
   - A Hero11 is started and stopped over Bluetooth (`posetrak-capture pair LABEL` links it); its
-    videos are copied by hand. An Insta360 Ace Pro 2 is started and stopped through an ESP32 board
+    videos are copied manually. An Insta360 Ace Pro 2 is started and stopped through an ESP32 board
     on USB that acts as its remote (`method = "insta360_ble"` and `serial_port` in the camera's
     configuration).
   - A capture can be given a name and comments in the web UI. A capture whose copy stopped halfway

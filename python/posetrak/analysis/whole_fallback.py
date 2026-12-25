@@ -193,6 +193,55 @@ def read_whole(session_path, row, *, cancelled=lambda: False, pause=None, progre
             time.sleep(2)
 
 
+def readings(session, capture_id, request, sources):
+    """How :func:`analyze` will get the timing of each camera, from the stored rows alone.
+
+    Args:
+        session: The session database.
+        capture_id: ``captures.id``.
+        request: The decode request of the capture's videos.
+        sources: Their sources.
+
+    Returns:
+        Video id -> "timed" or "untimed" for a stored timing that is kept, "quick" or "whole" for a video to read.
+    """
+    options, plan = request["options"], {}
+    quick = "quick" in options
+    for key, source in sources.items():
+        inputs = [camera_timings.camera_input(dict(request, options=camera_timings.own_options(options, fast)), source, key)
+                  for fast in (False, quick)]
+        stored = {r[0] for r in session.execute(
+            "SELECT status FROM camera_timings WHERE video_id=? AND input_sha256 IN (?,?) "
+            "AND json_extract(options_json,'$.validation_windows')>=?",
+            (key, *inputs, 0 if quick else options["validation_windows"]))}
+        plan[key] = ("timed" if "fine_decoded" in stored else "untimed" if stored else "quick" if quick else "whole")
+    if quick and "untimed" in plan.values():
+        plan.update((row.video_id, "whole") for row in waiting(session) if row.video_id in plan)
+    return plan
+
+
+def analyze(session, capture_id, *, request, sources, output, progress, **options):
+    """:func:`~posetrak.analysis.wand_demonstrator.analyze`, then whole videos where a quick timing failed for want
+    of pictures. While another program reads whole videos, that is left to it."""
+    options.update(sources=sources, progress=progress)
+    if not request["options"].get("quick"):
+        return demo.analyze(session, capture_id, request=request, output=output, **options)
+    only = file_lock.FileLock(file_lock.COMPUTER / "posetrak-whole-timing.lock")
+    alone = only.acquire()  # before the quick timings are stored, which the application's own reader looks for
+    try:
+        result = demo.analyze(session, capture_id, request=request, output=output, **options)
+        again = {row.video_id for row in waiting(session) if row.video_id in sources} if alone else ()
+        if not again:
+            return result
+        for key in again:
+            progress(dict(stage="whole_instead", video_id=key, message="read whole: its quick timing failed"))
+        whole = dict(request, options=camera_timings.own_options(request["options"], False))
+        return demo.analyze(session, capture_id, request=whole, output=output.with_name(output.name + "-whole"),
+                            keep=frozenset(sources) - again, **options)
+    finally:
+        only.release()
+
+
 def _work(session_path, row, cancel, pause, messages):
     """:func:`read_whole` in a process of its own, which ends with the program that started it."""
     yield_to_others()

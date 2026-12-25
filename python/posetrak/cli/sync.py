@@ -116,7 +116,7 @@ def analyze(
     camera read whole before keeps that timing.
 
     With neither --bundle nor --request and --sources, the capture's videos are
-    analyzed as the "Create wand sync" dialog does by default: every video with
+    analyzed as the "Timing" window does by default: every video with
     a camera mode, lens and file, automatic check windows, and without --target
     the target chosen from the markers seen in the capture: a beacon target stored
     with the session (beacon calibrate) whose markers are seen, else the target the capture
@@ -573,7 +573,7 @@ def readout_show(database, config_id):
 @click.pass_context
 @guarded
 def readout_set(ctx, database, mode_id, readout_ms):
-    """Enter a camera mode's readout by hand, such as a bench measurement."""
+    """Enter a camera mode's readout manually, such as a bench measurement."""
     from posetrak.db.db import resolve_id_prefix
     from posetrak.db.mode_readouts import USER
 

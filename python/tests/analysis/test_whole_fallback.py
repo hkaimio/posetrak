@@ -17,6 +17,7 @@ pytest.importorskip("sync_device.wand_fine")
 
 from posetrak.analysis import fine_timing, whole_fallback as whole
 from posetrak.analysis import wand_demonstrator as demo
+from posetrak.db import camera_timings
 from posetrak.db.camera_timings import OTHER_TAKE
 from posetrak.db.db import create_session, open_session
 from posetrak.db.wand_analysis import selected_wand_config_id, wand_qualification
@@ -86,6 +87,27 @@ def test_a_camera_that_saw_the_beacon_briefly_is_read_whole_once_and_joins_the_t
         assert session.execute("SELECT mode,COUNT(*) FROM camera_timings GROUP BY mode").fetchall() == [
             ("quick", 3), ("whole", 1)]
     assert cameras(path) == []
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_an_analysis_by_a_person_reads_whole_only_what_a_quick_timing_missed(failed_capture, tmp_path, busy):
+    path, events = copy(failed_capture, tmp_path), []
+    reader = whole.file_lock.FileLock(whole.file_lock.COMPUTER / "posetrak-whole-timing.lock")
+    assert not busy or reader.acquire()
+    with demo.connect(path) as session:
+        request, sources = demo.default_inputs(
+            session, "capture", target_path=failed_capture[0].parent / "target.json", quick=True)
+        assert whole.readings(session, "capture", request, sources) == {
+            "left-video": "whole", "middle-video": "untimed", "right-video": "timed"}
+        result = whole.analyze(session, "capture", request=request, sources=sources, output=tmp_path / "out",
+                               progress=events.append, camera_dir=tmp_path / "cameras")
+        levels = {c: v["level"] for c, v in result["cameras"].items()}
+        assert levels == dict(left="none" if busy else "fine", middle="none", right="fine")
+        assert {e["video_id"] for e in events if e.get("percent") is not None} == (set() if busy else {"left-video"})
+        assert whole.readings(session, "capture", request, sources)["left-video"] == ("whole" if busy else "timed")
+        both = dict(request, options=camera_timings.own_options(request["options"], False))
+        assert whole.readings(session, "capture", both, sources)["right-video"] == "whole"
+    reader.release()
 
 
 @pytest.mark.parametrize("case", ["file", "readout", "lens", "video", "other take", "disagrees", "evidence"])

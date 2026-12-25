@@ -4,13 +4,15 @@
 window says how far it is."""
 from __future__ import annotations
 
+import sqlite3
 import threading
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
 from posetrak.db.sync_repository import finest_timing
-from posetrak.db.trial_sync import timing_name
+from posetrak.db.trial_sync import default_trial_timing, timing_name, trial_effective_config
+from posetrak.db.video_hashes import database_path
 
 
 class FineTiming(QObject):
@@ -98,6 +100,131 @@ class FineTiming(QObject):
         capture_id, config_id = conn.execute("SELECT shot_id, sync_config_id FROM detection_runs WHERE id = ?",
                                              (detection_run,)).fetchone()
         self.timing(conn, capture_id, start_s, end_s, config_id, cancelled=cancelled)
+
+
+def _trial(conn, trial_id):
+    """(name, capture id, start, end, timing) of a trial; the timing is its own, else the capture's.
+
+    Raises:
+        ValueError: If the capture has several timings and none is selected.
+    """
+    name, capture_id, start_s, end_s = conn.execute(
+        "SELECT COALESCE(name, 'Trial'), capture_id, time_start_s, time_end_s FROM trials WHERE id = ?",
+        (trial_id,)).fetchone()
+    return name, capture_id, start_s, end_s, (
+        trial_effective_config(conn, trial_id) or default_trial_timing(conn, capture_id))
+
+
+class FineTimingJob(QObject):
+    """Times ranges finely in the background, one at a time, for all pages of a window."""
+
+    changed = Signal(str)  # what is read and how far it is, or what it ended with
+    ended = Signal(bool)  # after the last ``changed``: whether it went to its end
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.capture_id: str | None = None  # of the range read last
+        self.text = ""  # as sent by ``changed``
+        self._name, self._thread = "", None
+        self._timing = FineTiming()
+        self._timing.waiting.connect(self._show)
+
+    @property
+    def busy(self) -> bool:
+        """Whether a range is being read."""
+        return self._thread is not None
+
+    def trial_refusal(self, conn, trial_id: str) -> str:
+        """Why a trial cannot be timed finely now, in a few words; "" if it can."""
+        from posetrak.analysis.fine_timing import FINE, NO_CLOCK, NO_VIDEO, NOT_READ, OUTSIDE, range_timing
+
+        if self.busy:
+            return "another one is running"
+        try:
+            _, capture_id, start_s, end_s, config_id = _trial(conn, trial_id)
+            if None in (start_s, end_s):
+                return "the trial has no range"
+            timing = range_timing(conn, capture_id, start_s, end_s, config_id=config_id)
+        except (ValueError, OSError, ImportError, sqlite3.Error):
+            # Not such a timing, its files or the decoder are not here, or its rows are damaged: the trial's menu
+            # must open all the same.
+            return "no timing that can be made fine"
+        states = {c.state for c in timing.cameras} - {NO_CLOCK, NO_VIDEO}
+        if NOT_READ in states:
+            return ""
+        return "no timing in its range" if not states else "already fine" if states <= {FINE, OUTSIDE} else "already read"
+
+    def start_trial(self, conn, trial_id: str) -> None:
+        """Time the range of a trial finely."""
+        name, *what = _trial(conn, trial_id)
+        self.start(database_path(conn), *what, name)
+
+    def start(self, session_path, capture_id: str, start_s: float, end_s: float, config_id: str, name: str) -> None:
+        """Time a range finely; nothing happens while another one is read.
+
+        Args:
+            session_path: The session's file, for the worker's own connection.
+            capture_id: ``captures.id``.
+            start_s: Start of the range in seconds.
+            end_s: Its end.
+            config_id: The timing to make fine.
+            name: What the range is called in the progress text.
+        """
+        from app.ui.marker_windows import JobThread
+
+        if self.busy:
+            return
+        timing, said = self._timing, []
+
+        def job(conn, _progress, cancelled):
+            timing.timing(conn, capture_id, start_s, end_s, config_id, cancelled=cancelled, say=said.append)
+            return " ".join(said)
+
+        self.capture_id, self._name = capture_id, name
+        self._thread = JobThread(session_path, job)
+        self._thread.done.connect(self._done)
+        self._thread.failed.connect(self._failed)
+        self._thread.cancelled_.connect(self._cancelled)
+        self._show("", 0.0)
+        self._thread.start()
+
+    def _say(self, text: str) -> None:
+        self.text = text
+        self.changed.emit(text)
+
+    def _show(self, text: str, _share: float) -> None:
+        if self.busy and not self._thread.cancelling:
+            self._say(f"Fine timing for {self._name}" + (f": {text.removeprefix('Fine timing… ')}" if text else "…"))
+
+    def stop(self) -> None:
+        """Stop the reading; what was read is kept."""
+        if self.busy:
+            self._thread.cancel()
+            self._say("Stopping…")
+
+    def _end(self, text: str, whole: bool) -> None:
+        if self.busy:  # not after ``shutdown``
+            self._thread.wait()
+            self._thread = None
+            self._say(text)
+            self.ended.emit(whole)
+
+    def _done(self, text: str) -> None:
+        self._end(text, True)
+
+    def _failed(self, text: str) -> None:
+        self._end(f"Fine timing failed: {text}", False)
+
+    def _cancelled(self) -> None:
+        self._end("Stopped. What was read is kept.", False)
+
+    def shutdown(self) -> None:
+        """Stop the reading, if any, and wait for its end; nothing more is sent."""
+        if self.busy:
+            self._thread.cancel()
+            self._thread.wait()
+            self._thread = None
+            self.text = ""
 
 
 class SkipButton(QPushButton):

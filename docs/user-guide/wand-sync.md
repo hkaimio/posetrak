@@ -291,15 +291,16 @@ code earlier, from about 0.2. The target records the acceptance with its numbers
 and the notes on the phone page repeat it for every timing made with it.
 
 **Analyze.** Store the camera readouts (above) and start the analysis without a target. The command
-line prints which target it chose and why. **Create wand sync** shows the same reason above the
-target's description:
+line prints which target it chose and why. The **Timing** window says *Using beacon: …* or *Using wand: …*, with
+**Change…** to take another one, and shows the same reason under **Details**:
 
 - *Target: the bundled T-wand (the session has no surveyed beacon target).*
 - *Looking for the markers of the session's surveyed beacon targets in the capture…* while it searches
-  five frames of each video; **Start analysis** waits for it.
+  five frames of each video; **Start** waits for it.
 - *Target chosen from the markers seen in the capture: stored target ID: 2 of its 2 markers (70, 71)
   seen.* or *… bundled T-wand target: no stored beacon target's markers seen (markers seen: …)*. A session that a
   capture daemon with a target records says *the capture daemon's target ID* instead of the T-wand.
+- When none of its markers were seen, the window says so on its page.
 - A target you typed or browsed to before the search ended is kept, and the line says which target
   the markers suggest.
 

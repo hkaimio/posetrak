@@ -148,7 +148,7 @@ request or artifact is mutated to repair a stale result.
 
 ## Create a wand timing in the UI
 
-**Find timing from wand…** in the capture page's Timing step opens **Create wand sync**, which runs the same analysis on the open session. The dialog
+**Find timing from wand…** in the capture page's Timing step opens the **Timing** window, which runs the same analysis on the open session. The dialog
 takes a wand target file (or a decode request, whose target and options are used) and builds the
 request and sources from the capture's videos, camera modes, intrinsics and stored hashes, so no
 JSON is written by hand. A video lacking one of these is listed with the reason and cannot be
@@ -161,6 +161,11 @@ not read again (see [One timing per camera](wand-capture-ingestion.md#one-timing
 `cameras/` beside the analysis directory and must be kept too. An earlier analysis that was not
 compared is named in the result. To keep the application away from the user's registry, set
 `POSETRAK_REGISTRY` as described under [Analyze](#analyze).
+
+The page of the window has one line per camera: its length before the start, a bar while it is read, and then
+*timed*, or in amber why it is not. *Ready · 4 of 4 cameras* is green only when every camera with a video is
+timed; otherwise the headline is an amber *3 of 4 cameras timed*. The target file, the files' facts, check
+windows, result folder, stages, ids and shares are behind **Details**.
 
 ## Static targets and the camera readout
 
@@ -345,7 +350,7 @@ five frames spread over each video for tags of the stored targets' dictionaries.
 with at least two of its tags seen (all of them if it has fewer) wins, the one with the most tags seen and
 then the newest; else the T-wand. One tag is not enough because a fixed room marker may share its id. A beacon wins over the T-wand even when the wand's tags are seen, because a beacon is
 surveyed while the wand rests in its view. The dialog fills in the T-wand at once, searches in a
-background job while **Start analysis** waits, then fills in the choice with its reason, unless the
+background job while **Start** waits, then fills in the choice with its reason, unless the
 user changed the target meanwhile, in which case the reason is shown and the user's target is kept.
 
 ## Inspect and select

@@ -17,6 +17,7 @@ from posetrak.db.capture_status import (
     TimingKind,
     TimingStatus,
 )
+from posetrak.db.manual_sync import ManualSync
 from posetrak.db.missing_videos import CameraState, CaptureCamera, ExpectedFile
 
 _WAND = TimingStatus(TimingKind.WAND, "w", "policy-time-map-v2", None, True, 4, 4, "Ready · 4 of 4 cameras")
@@ -78,6 +79,37 @@ def test_a_camera_without_timing_is_to_do_with_its_reason():
         "Video of cam 3 missing"]
     manual = replace(_NONE, kind=TimingKind.MANUAL, cameras_timed=3, untimed=(("cam 2", ""),))
     assert _labels(_state(manual).lines[0]) == ["Edit manually…"]
+
+
+def _said_of(state, moments=(), **options):
+    return ManualSync("2", "cam 2", state, "cam 1" if moments else None, moments, None, **{"why": "", **options})
+
+
+def test_the_ways_for_a_camera_without_timing_and_back(qapp):
+    line, = _state(replace(_BRIEF, ids={"cam 2": "2"})).lines
+    assert _labels(line) == ["Time again…", "Other ways"]
+    assert [(b.label, b.action, b.cameras) for b in line.buttons[1].menu] == [
+        ("Manual sync…", Action.MANUAL_SYNC, ("2",)), ("Leave out", Action.LEAVE_OUT, ("2",))]
+    two = _state(replace(_BRIEF, untimed=(("cam 1", ""), ("cam 2", "")))).lines[0].buttons[1].menu
+    assert [b.label for b in two] == [
+        "Manual sync of cam 1…", "Leave cam 1 out", "Manual sync of cam 2…", "Leave cam 2 out"]
+
+    linked = _state(replace(_WAND, manual=(_said_of("used", ((1, 2), (3, 4))),)))
+    assert _said(linked) == [("ok", "All ready", "1 manual sync")]
+    assert _labels(linked.cameras[0]) == ["Change…", "Remove"] and "accuracy not known" in linked.cameras[0].facts
+    left_out = _state(replace(_WAND, manual=(_said_of("left_out"),)), replace(_ALL, missing=("cam 2",)))
+    assert _said(left_out) == [("ok", "All ready", "cam 2 left out")]  # nor is its position waited for
+    back, = left_out.cameras[0].buttons
+    assert (back.label, back.action, back.cameras) == ("Use cam 2", Action.USE_CAMERA, ("2",))
+    assert _labels(_state(replace(_WAND, manual=(_said_of("beacon", ((1, 2), (3, 4))),))).cameras[0]) == ["Remove"]
+
+    steps, asked = CaptureSteps(), []
+    steps.requested.connect(lambda action, cameras: asked.append((action, cameras)))
+    steps.show_state(_state(replace(_BRIEF, ids={"cam 2": "2"})))
+    ways, = [b for b in steps.findChildren(QPushButton) if b.text() == "Other ways"]
+    for action in ways.menu().actions():
+        action.trigger()
+    assert asked == [(Action.MANUAL_SYNC, ("2",)), (Action.LEAVE_OUT, ("2",))]
 
 
 def test_video_lines():

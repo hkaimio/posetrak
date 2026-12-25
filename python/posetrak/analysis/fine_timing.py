@@ -580,6 +580,7 @@ class VideoTiming:
     whole: bool  # its timing outside the fine stretches comes from the whole video, not a few stretches
     span: tuple[float, float] | None  # its first and last frame, in seconds; None without a clock
     fine: tuple[tuple[float, float], ...] = ()  # the stretches timed finely, in seconds
+    manual: bool = False  # a manual sync, which is neither quick nor whole
 
 
 def video_timings(session, capture_id, config_id=None):
@@ -591,14 +592,23 @@ def video_timings(session, capture_id, config_id=None):
         config_id: The timing, or a version of it; None takes the capture's.
 
     Returns:
-        A ``VideoTiming`` for every video in the timing. Stretches in which the beacon could not be read
+        A ``VideoTiming`` for every video in the timing or with a manual sync. Stretches in which the beacon could not be read
         are not fine.
 
     Raises:
         NotRefinable: If the timing cannot be made fine in ranges.
     """
-    _, cameras = _cameras(session, _base(session, capture_id, config_id))
-    found = []
+    base = _base(session, capture_id, config_id)
+    _, cameras = _cameras(session, base)
+    manual, found = manual_videos(session, base), []
+    if manual:
+        clock = SyncConfigRepository(session).load_policy(finest_timing(session, base)).clock()
+        for video, (_, label) in manual.items():
+            part = clock.videos[video].intervals[0]
+            found.append(VideoTiming(label, video, False, tuple(
+                clock.time_for_frame(clock.address(video, n)).time_s for n in (part.first_frame, part.end_frame - 1)),
+                manual=True))
+        cameras = [c for c in cameras if c.video_id not in manual]
     for camera in cameras:
         make = functools.partial(VideoTiming, camera.label, camera.video_id, camera.whole)
         if not camera.model:

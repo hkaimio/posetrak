@@ -272,6 +272,14 @@ def _timing(session, capture_id):
     return config_id if config_id and SyncConfigRepository(session)._header(config_id)[1] == POLICY else None
 
 
+def timed_videos(session, capture_id):
+    """The ids of the videos that the beacon or wand timed in the capture's timing."""
+    config_id = _timing(session, capture_id)
+    return {r[0] for r in session.execute(
+        "SELECT DISTINCT shot_video_id FROM sync_clock_models WHERE sync_config_id=?",
+        (resolve_config_id(session, base_timing(session, config_id)),))} if config_id else set()
+
+
 def _changed(session, capture_id):
     """Renew the timings in use: that of the capture, and those its trials are on."""
     from .trial_sync import trial_effective_config

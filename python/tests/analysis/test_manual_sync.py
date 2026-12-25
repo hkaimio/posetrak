@@ -9,13 +9,19 @@ from pathlib import Path
 import shutil
 
 from click.testing import CliRunner
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 import numpy as np
 import pytest
+import shiboken6
 
 pytest.importorskip("sync_device.wand_fine")
 
 from app.fine_timing import FineTimingJob, RunTiming
+from app.setup.manual_sync_dialog import ManualSyncDialog
 from app.setup.wand_sync_dialog import CreateWandSyncDialog
+from app.ui.capture_steps import Action
+from app.ui.content_panels import CapturePanel
 from pipeline.capture.wand_ingestion import stored_record, timing_view, with_manual
 from posetrak.analysis import fine_timing as fine, wand_demonstrator as service
 from posetrak.analysis.whole_fallback import readings
@@ -258,6 +264,7 @@ def test_the_timing_window_has_nothing_left_to_do(session, capture, qapp, tmp_pa
             return text, re.sub("<[^>]*>", "", row.text.text()), row.tick.isChecked()
         finally:
             dialog.close()
+            shiboken6.delete(dialog)  # else it reads the closed session when another test hashes a video
 
     assert shown()[0] == "⚠ 2 of 3 cameras timed"
     link(session)
@@ -266,6 +273,94 @@ def test_the_timing_window_has_nothing_left_to_do(session, capture, qapp, tmp_pa
     assert readings(session, "capture", request, sources)["middle-video"] == "whole"  # it can still be read
     manual.leave_out(session, "capture", "middle")
     assert shown() == ("✓ Ready · 2 of 3 cameras, middle left out", "left out", False)
+
+
+@pytest.fixture
+def page(session, tmp_path, qapp):  # noqa: F811
+    panel = CapturePanel(session, "capture", tmp_path / "session.db")
+    panel.resize(1000, 900)
+    panel.show()
+    panel._scrubber.load_timing()
+    qapp.processEvents()
+    yield panel
+    panel.shutdown()
+    panel.close()
+
+
+def headline(page):
+    return [(line.level, line.headline, line.detail) for line in page._steps.state.lines
+            if "position" not in line.headline]
+
+
+def test_the_page_leaves_a_camera_out_and_takes_it_back(session, page):
+    assert headline(page) == [("todo", "middle has no timing", "it was not in the timing")] or (
+        headline(page)[0][1] == "middle has no timing")
+    page._on_step_action(Action.LEAVE_OUT, ("middle",))
+    assert headline(page) == [] and page._steps.state.timing.state == "Ready · quick · 2 of 3 cameras, middle left out"
+    assert list(page._timing_band.cameras) == ["left", "right"]
+    page._on_step_action(Action.USE_CAMERA, ("middle",))
+    assert headline(page)[0][1] == "middle has no timing" and len(page._timing_band.cameras) == 3
+
+
+def test_a_manual_sync_in_its_window_and_on_the_page(session, page, qapp, monkeypatch):  # noqa: F811
+    session.executemany("INSERT INTO capture_events(capture_id,camera_instance_id,confidence,status,start_cmd_ts,start_ack_ts) "
+                        "VALUES ('capture',?,'commanded','ok',?,?)", [
+                            (c, *(f"2026-01-01T10:00:{START_S[c] + late:09.6f}+00:00" for late in (0, .1)))
+                            for c in ("left", "middle", "right")])
+    session.commit()
+    seen = []
+
+    def use(dialog):
+        dialog.show()
+        assert [dialog.other_box.itemText(n) for n in range(dialog.other_box.count())] == ["left", "right"]
+        # It opens where both cameras recorded, as far apart as they were started.
+        own, other = dialog.pair.ref_frame, dialog.pair.target_frame
+        assert abs(other - own - AHEAD) <= 1 and own > 0
+        assert not dialog.use_button.isEnabled()
+        for frames in pairs(60, 4000):
+            dialog._go_to(*frames)
+            dialog.pair._mark_btn.click()
+        assert dialog.moment_list.count() == 2 and not dialog.other_box.isEnabled()
+        dialog.use_button.click()
+        assert "manual sync with left" in dialog.text.text() and "accuracy not known" in dialog.text.text()
+        dialog._player.load_timing()
+        dialog._player.seek_synced(30.0)
+        own, other = dialog._player.current_frames
+        assert abs(other - own - AHEAD) <= 1
+        seen.append(dialog)
+        dialog.close()
+
+    monkeypatch.setattr(ManualSyncDialog, "exec", use)
+    page._on_step_action(Action.MANUAL_SYNC, ("middle",))
+    assert seen and page._steps.state.timing.state == "Ready · quick · 2 of 3 cameras, 1 manual sync"
+    assert headline(page) == []
+    band = page._timing_band
+    page._scrubber.load_timing()
+    page._scrubber.seek_synced(30.0)
+    qapp.processEvents()
+    assert band.words_at(30) == "left - quick\nmiddle - manual sync\nright - quick"
+    assert band.status.text() == "Quick: 2 of 3 cameras, 1 manual sync"
+    assert None not in page._scrubber.current_frames  # the pictures of the page follow it at once
+
+    # Opened again it has the moments, and stepping works while the list has the focus.
+    dialog = ManualSyncDialog(session, "capture", "middle")
+    dialog.show()
+    dialog.activateWindow()
+    assert QTest.qWaitForWindowActive(dialog)
+    dialog.moment_list.setCurrentRow(1)
+    dialog.moment_list.setFocus()
+    assert (dialog.pair.ref_frame, dialog.pair.target_frame) == pairs(4000)[0]
+    QTest.keyClick(dialog.moment_list, Qt.Key.Key_A)
+    QTest.keyClick(dialog.moment_list, Qt.Key.Key_L, Qt.KeyboardModifier.ShiftModifier)
+    assert (dialog.pair.ref_frame, dialog.pair.target_frame) == (3999, pairs(4000)[0][1] + 10)
+    dialog.remove_button.click()
+    dialog.pair._mark_btn.click()
+    dialog._moments = [(0, 0), (1, 1)]
+    dialog.use_button.click()
+    assert dialog._player is None and dialog.text.text() and "Stored" not in dialog.text.text()  # refused, and says why
+    dialog.close()
+    page._on_step_action(Action.REMOVE_SYNC, ("middle",))
+    assert headline(page)[0][1] == "middle has no timing" and band.words_at(30).split("\n")[1] == "middle - no timing"
 
 
 def test_the_same_frame_has_the_same_time_in_a_moved_and_in_another_session(capture, tmp_path):

@@ -99,8 +99,8 @@ hardware sync signal. The same video also gives camera positions (see
   timing** (**Go on with quick timing** in the other windows) ends the wait and uses what was measured so
   far. What has been read is kept and never read again.
 - **Where the timing is fine:** the band under the time bar of the capture page has a line per camera: green
-  where it is timed finely, blue where its whole video was read, thin orange where its timing is quick, and grey
-  dashes for a camera without timing. Nothing is drawn where a camera has no video. Point at it for each camera's
+  where it is timed finely, blue where its whole video was read, thin orange where its timing is quick, a row of
+  purple beads for a camera with a manual sync, and grey dashes for a camera without timing. Nothing is drawn where a camera has no video. Point at it for each camera's
   timing at that moment; the line below it says how the moment shown is timed. Right-click it for **Fine timing
   for this range**, which takes the marked range, or else the trial under the pointer. The band is not shown for a
   timing that cannot be made fine in ranges, such as one from a moving wand.

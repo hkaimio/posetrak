@@ -1475,6 +1475,12 @@ class CapturePanel(QWidget):
     def _on_step_action(self, action: Action, cameras: tuple[str, ...] = ()) -> None:
         if action is Action.NO_VIDEO:
             self._give_up_videos(cameras)
+        elif action is Action.MANUAL_SYNC:
+            from app.setup.manual_sync_dialog import ManualSyncDialog
+            ManualSyncDialog(self._conn, self._capture_id, cameras[0], parent=self).exec()
+            self._take_changed_timing()
+        elif action in (Action.LEAVE_OUT, Action.USE_CAMERA, Action.REMOVE_SYNC):
+            self._change_camera(action, cameras[0])
         elif action in (Action.CHANGE_CALIBRATION, Action.OPEN_CALIBRATIONS):
             self._panel_open = (action is Action.OPEN_CALIBRATIONS) or not self._panel_open
             self._refresh_state()
@@ -1491,6 +1497,26 @@ class CapturePanel(QWidget):
              Action.TIMING_DETAILS: self._open_solutions,
              Action.REVIEW_RESULT: self._open_solutions,
              Action.CALIBRATE: self._open_extrinsics}[action]()
+
+    def _change_camera(self, action: Action, camera_id: str) -> None:
+        """Leave a camera out, take that back, or take its manual sync away."""
+        from posetrak.db import manual_sync
+
+        try:
+            with self._conn:
+                if action is Action.REMOVE_SYNC:
+                    manual_sync.remove(self._conn, self._capture_id, camera_id)
+                else:
+                    manual_sync.leave_out(self._conn, self._capture_id, camera_id, action is Action.LEAVE_OUT)
+        except (ValueError, OSError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "Not changed", str(error))
+        self._take_changed_timing()
+
+    def _take_changed_timing(self) -> None:
+        """Show the page and the pictures by the timing in which a single camera was changed."""
+        self._after_window()
+        if self._shown_timing is not None and self._shown_timing[1] == POLICY:
+            self._take_finer_timing()
 
     def _on_calibration_used(self) -> None:
         if self._calibration_id != positions_status(

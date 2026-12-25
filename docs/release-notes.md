@@ -361,7 +361,7 @@ wand from its file, and says in one line whether the result is good and what to 
 excluding a stop no longer reads the videos again. See [the steps](user-guide/wand-extrinsics.md#steps).
 
 A camera that the beacon could not time can be synced manually with a timed one, or left out:
-`posetrak sync link` and `posetrak sync leave-out`. See
+**Other ways** in the camera's line on the capture page, or `posetrak sync link` and `posetrak sync leave-out`. See
 [Manual sync of one camera](user-guide/synchronizing-videos.md#manual-sync-of-one-camera).
 
 Manual timing is still available. The following do **not** work on a capture with wand timing:

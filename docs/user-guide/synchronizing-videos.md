@@ -49,25 +49,34 @@ Sometimes the timing beacon or wand times all cameras but one: the beacon was
 hidden from it, or it is too far away. You can sync that camera manually with
 one that is timed. The timing of the other cameras does not change.
 
-1. Find a moment that both cameras show clearly, near the start of the
-   recording: a clap, a foot that meets the floor, a ball that bounces. Note the
-   frame number in each video, counted from 0.
-2. Do the same near the end. The two moments must be at least half of the
-   recording apart. More moments between them are welcome.
-3. Store them, first the frame of the camera without timing, then the frame of
-   the timed camera:
+1. On the capture page, in the line *gopro13_02 has no timing*, choose **Other
+   ways**, **Manual sync…**. The camera is on the left, a timed one on the right;
+   choose the timed camera that sees the same things best. The pictures open near
+   the same time if Posetrak started both cameras.
+2. Find a moment that both cameras show clearly, near the start of the
+   recording: a clap, a foot that meets the floor, a ball that bounces. Step the
+   left picture with **A** and **D** and the right one with **J** and **L**, with
+   Shift ten frames at a time. Press **These show the same moment**.
+3. Press **Near the end** and do the same there. The two moments must be at least
+   half of the recording apart. More moments between them are welcome.
+4. Press **Use as manual sync**. The two cameras then stand side by side on one
+   time bar: play them, and look at quick movements near the start, in the middle
+   and near the end. If they do not fit, press **Change the moments**.
 
-   ```
-   posetrak --session SESSION sync link --capture 5 --camera gopro13_02 --with gopro13_01 --at 310=1204 --at 7630=8525
-   ```
+From the command line, give for each moment the frame of the camera without
+timing, then the frame of the timed camera, both counted from 0:
+
+```
+posetrak --session SESSION sync link --capture 5 --camera gopro13_02 --with gopro13_01 --at 310=1204 --at 7630=8525
+```
 
 The capture then says, for example, "Ready · quick · 3 of 4 cameras, 1 manual
 sync". The camera is used for detection and tracking like the others.
 
 **Accuracy.** It is not known, and Posetrak does not guess it. It is about as
 good as the frames you matched: one frame at 120 fps is 8 ms, in which a fast
-hand moves several centimetres. With three moments or more, `sync show` tells by
-how much they disagree with each other; that does not tell how far all of them
+hand moves several centimetres. With three moments or more, **Details** on the
+capture page and `sync show` tell by how much they disagree with each other; that does not tell how far all of them
 are off.
 
 **What happens later**
@@ -78,8 +87,9 @@ are off.
   manual sync. Fine timing passes over the camera.
 - It goes with the capture to another session or computer.
 - Tracking runs you have made keep the timing they were made with.
-- `sync link … --remove` takes the manual sync away. To correct it, give the
-  moments again.
+- **Change…** and **Remove** beside the camera under **Details** correct the
+  manual sync or take it away; on the command line, give the moments again, or
+  `sync link … --remove`.
 
 **When it is refused**
 
@@ -93,14 +103,15 @@ are off.
 
 ### Leave a camera out
 
-If you do not need the camera, say so, and it is no longer reported as missing:
+If you do not need the camera, choose **Other ways**, **Leave out** in its line on
+the capture page. It is no longer reported as missing. On the command line:
 
 ```
 posetrak --session SESSION sync leave-out --capture 5 --camera gopro13_02
 ```
 
 The capture says "3 of 4 cameras, gopro13_02 left out", and tracking does not use
-the camera. `--undo` takes it back, and a manual sync it had is used again. The
+the camera. **Use gopro13_02** under **Details**, or `--undo`, takes it back, and a manual sync it had is used again. The
 **Timing** window does not tick a camera that is left out, and its whole video is
 not read in the background. If you tick it and the beacon can be read, it is timed.
 

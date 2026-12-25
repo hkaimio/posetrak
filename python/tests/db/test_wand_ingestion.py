@@ -871,6 +871,36 @@ def test_a_daemon_stopped_between_two_cameras_times_both_after_the_restart(camer
     run(go())
 
 
+def test_a_camera_arriving_just_after_the_videos_were_looked_up_is_timed_too(cameras, monkeypatch):
+    make, state = cameras
+    prepare = hook.prepare
+
+    async def go():
+        job, loop = make(), asyncio.get_running_loop()
+        looked_up = []
+
+        def then_arrives(*args, **kw):
+            found = prepare(*args, **kw)
+            if not looked_up:
+                looked_up.append(True)
+                _arrived(state, 2)
+                asyncio.run_coroutine_threadsafe(late(), loop).result()
+            return found
+
+        async def late():
+            job.enqueue("capture", state.requested, copying=[])
+
+        monkeypatch.setattr(hook, "prepare", then_arrives)
+        job.start()
+        _arrived(state, 1)
+        job.enqueue("capture", state.requested, copying=_on_their_way(state, 1))
+        await job.wait()
+        assert _view(job)["count"] == "2 of 3 cameras" and state.calls == ["v0", "v1"]
+        await job.close()
+
+    run(go())
+
+
 def test_a_camera_noted_for_another_analysis_is_not_lost_by_a_stop(cameras):
     make, state = cameras
 

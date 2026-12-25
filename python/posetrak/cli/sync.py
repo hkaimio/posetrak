@@ -573,7 +573,7 @@ def readout_show(database, config_id):
 @click.pass_context
 @guarded
 def readout_set(ctx, database, mode_id, readout_ms):
-    """Enter a camera mode's readout by hand, such as a bench measurement."""
+    """Enter a camera mode's readout manually, such as a bench measurement."""
     from posetrak.db.db import resolve_id_prefix
     from posetrak.db.mode_readouts import USER
 

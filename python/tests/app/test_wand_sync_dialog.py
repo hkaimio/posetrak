@@ -509,6 +509,7 @@ def test_a_stored_beacon_whose_tags_are_seen_is_filled_in(
     assert names == ["wand beacon-70", "wand T-wand", "From a file…"]
     dialog.change_button.menu().actions()[0].trigger()
     assert dialog.target_edit.text() == str(path) and "beacon-70" in dialog.using_label.text()
+    assert dialog.choice_label.text() == "Chosen manually."
     dialog.close()
 
     monkeypatch.setattr(wand_targets, "capture_tag_ids", lambda paths, dictionaries: set())

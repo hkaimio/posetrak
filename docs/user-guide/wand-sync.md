@@ -157,7 +157,7 @@ in either of two ways:
   the cameras of the mode agree within 2 ms. It keeps their median. Fits of one camera mode can
   differ by a few milliseconds between analyses. Look at them with `show` and keep the analysis
   you trust. Never keep an analysis of a static target.
-- **Enter it by hand**, for example from a bench measurement:
+- **Enter it manually**, for example from a bench measurement:
 
   ```sh
   posetrak -s session.db sync readout set --mode MODE --ms 7.6

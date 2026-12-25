@@ -364,7 +364,7 @@ class CreateWandSyncDialog(QDialog):
 
     def _use_target(self, path):
         self.target_edit.setText(str(path))
-        self.choice_label.setText("Chosen by hand.")
+        self.choice_label.setText("Chosen manually.")
         self._show_unseen("")
         self._load_target()
 
@@ -396,7 +396,7 @@ class CreateWandSyncDialog(QDialog):
         if record and status.selected and record.camera_levels:
             self._show_timed(record.camera_levels)
         else:
-            self._show_headline({TimingKind.NONE: "Not timed yet", TimingKind.MANUAL: "Timing set manually"}.get(
+            self._show_headline({TimingKind.NONE: "Not timed yet", TimingKind.MANUAL: "Manual sync"}.get(
                 status.kind, status.words or "The timing cannot be read"))
 
     def _fill_videos(self):

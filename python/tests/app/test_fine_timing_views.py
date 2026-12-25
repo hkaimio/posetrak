@@ -324,7 +324,8 @@ def test_the_band_shows_each_camera_and_times_the_trial_under_the_pointer(beacon
     assert not band.menu(42).actions()[0].isEnabled()       # one at a time
     assert "Fine timing for 40.0–44.0 s" in band.status.text() and band.stop_button.isVisible()
     wait_until(qapp, lambda: not band.job.busy, timeout_s=90)
-    assert band.status.text() == "Timing: fine · 3 of 3 cameras" and band.stop_button.isHidden()
+    wait_until(qapp, lambda: band.status.text() == "Fine: 3 of 3 cameras")
+    assert band.stop_button.isHidden()
     assert set(_colours(band, 42).values()) == {"fine"} and set(_colours(band, 60).values()) == {"quick"}
     assert "left - fine" in band.words_at(42) and "left - quick" in band.words_at(60)
     # The pictures follow the finer timing, at the time they were at.
@@ -385,6 +386,23 @@ def test_the_tooltip_is_that_moment_only(beacon, capture_view):
     assert _colours(band, 3.5) == dict(left=None, middle=None, right="quick")
 
 
+def test_the_line_under_the_band_follows_the_playhead(beacon, capture_view, qapp):
+    conn, _, _ = beacon
+    band = capture_view._timing_band
+    fine.refine_range(conn, "capture", 24.5, 26)
+    band.refresh()
+
+    def line(time_s):
+        capture_view._scrubber.seek_synced(time_s)
+        qapp.processEvents()
+        return band.status.text()
+
+    assert line(25) == "Fine: 2 of 3 cameras"
+    assert line(60) == "Quick: 3 of 3 cameras"
+    assert line(25) == "Fine: 2 of 3 cameras"
+    assert line(3.5) == "Quick: 1 of 1 cameras"
+
+
 def test_a_camera_without_timing_has_its_line(beacon, capture_view, qapp):
     conn, _, _ = beacon
     conn.execute("INSERT INTO camera_instances (id, camera_model_id, label) VALUES ('late', 'model', 'late')")
@@ -395,6 +413,7 @@ def test_a_camera_without_timing_has_its_line(beacon, capture_view, qapp):
     qapp.processEvents()
     assert band.words_at(42) == "late - no timing\nleft - quick\nmiddle - quick\nright - quick"
     assert _colours(band, 42) == dict(late="no timing", left="quick", middle="quick", right="quick")
+    assert band.status.text() == "Quick: 3 of 4 cameras"
 
 
 def test_the_tooltip_reads_nothing(beacon, capture_view):
@@ -439,6 +458,9 @@ def test_the_marked_range_goes_before_the_trial(capture_view, reading, qapp):
     band.stop_button.click()
     wait_until(qapp, lambda: not band.job.busy)
     assert band.status.text() == "Stopped. What was read is kept." and band.stop_button.isHidden()
+    capture_view._scrubber.seek_synced(60)
+    qapp.processEvents()
+    assert band.status.text() == "Quick: 3 of 3 cameras"
 
 
 def test_closing_the_capture_view_stops_the_reading(capture_view, reading, qapp):

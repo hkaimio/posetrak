@@ -3,6 +3,8 @@
 """What is shown along the time bar of the capture view: how each camera is timed."""
 from __future__ import annotations
 
+from collections import Counter
+
 from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QStyle, QToolTip, QVBoxLayout, QWidget
@@ -92,7 +94,8 @@ class _Lanes(_AlongBar):
 
 
 class TimingBand(QWidget):
-    """How a capture's cameras are timed along the time bar, and "Fine timing for this range". Hidden for a timing that cannot be made fine in ranges."""
+    """How a capture's cameras are timed along the time bar, and at the time shown, and "Fine timing for this
+    range". Hidden for a timing that cannot be made fine in ranges."""
 
     timed = Signal()  # a range was timed finely: the view can take the finer timing
 
@@ -111,7 +114,7 @@ class TimingBand(QWidget):
         self.slider = None
         self.cameras: dict[str, list] = {}  # label -> the ``VideoTiming`` of each video, None for one without timing
         self._config_id: str | None = None
-        self._message = ""  # how the last reading ended
+        self._message, self._message_at = "", 0  # how the reading ended, shown until the playhead leaves this place
         self._own_job = job is None
         self.job = job or FineTimingJob()
         self.job.changed.connect(self._on_job_changed)
@@ -138,7 +141,16 @@ class TimingBand(QWidget):
         """
         self.slider, self._config_id = slider, config_id
         self.lanes.follow(slider)
+        slider.installEventFilter(self)
         self.refresh()
+
+    def eventFilter(self, watched, event) -> bool:
+        # The view moves its time bar without a signal; it is painted for every move.
+        if watched is self.slider and event.type() == QEvent.Type.Paint:
+            if self.slider.value() != self._message_at:
+                self._message = ""
+            self._show_line()
+        return False
 
     def refresh(self) -> None:
         """Read again how the cameras are timed."""
@@ -173,11 +185,15 @@ class TimingBand(QWidget):
         return "\n".join(f"{label} - {state}" for label, state in self.states_at(time_s).items())
 
     def _show_line(self) -> None:
-        """Show the progress of the reading, or how the last one ended."""
+        """Show the progress of the reading, else how the moment shown is timed."""
         reading = self.job.busy and self.job.capture_id == self._capture_id
         text = self.job.text if reading else self._message
+        if not text and self.slider is not None:
+            states = Counter(self.states_at(self.slider.value() / 1000).values())
+            best = next((s for s in (FINE, WHOLE, QUICK) if states[s]), None)
+            there = states.total() - states[NO_VIDEO]
+            text = f"{best.capitalize()}: {states[best]} of {there} cameras" if best else "No timing here"
         self.status.setText(text)
-        self.status.setVisible(bool(text))
         self.stop_button.setVisible(reading)
         self.stop_button.setEnabled(reading and text != "Stopping…")
 
@@ -206,8 +222,10 @@ class TimingBand(QWidget):
     def _on_job_changed(self, text: str) -> None:
         if self.job.capture_id != self._capture_id:
             return
-        if not self.job.busy:
-            self._message = text
+        if not self.job.busy and self.slider is not None:
+            # That every camera is fine is what the line says by itself; anything else must be read by the user.
+            done = text.startswith("Timing: fine ·") and "," not in text
+            self._message, self._message_at = "" if done else text, self.slider.value()
         self._show_line()
 
     def _on_job_ended(self, whole: bool) -> None:

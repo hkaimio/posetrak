@@ -98,7 +98,8 @@ hardware sync signal. The same video also gives camera positions (see
 - **Where the timing is fine:** the band under the time bar of the capture page has a line per camera: green
   where it is timed finely, blue where its whole video was read, thin orange where its timing is quick, and grey
   dashes for a camera without timing. Nothing is drawn where a camera has no video. Point at it for each camera's
-  timing at that moment. Right-click it for **Fine timing for this range**, which takes the marked range, or else the trial under the pointer. The band is not shown for a
+  timing at that moment; the line below it says how the moment shown is timed. Right-click it for **Fine timing
+  for this range**, which takes the marked range, or else the trial under the pointer. The band is not shown for a
   timing that cannot be made fine in ranges, such as one from a moving wand.
 - **Fine timing of a trial:** right-click the trial in the tree and choose **Fine timing**. The status bar shows how
   far it is, with **Stop**, also when another page is open. One range is read at a time.

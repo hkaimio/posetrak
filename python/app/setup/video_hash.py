@@ -189,14 +189,17 @@ def video_hasher() -> VideoHasher:
 class VideoHashRow(QWidget):
     """The capture's videos that lack a file hash; hidden when none does."""
 
+    failed_changed = Signal()
+
     def __init__(self, conn, capture_id, labels, parent):
         """*labels* maps capture_videos.id to the camera's display label."""
         super().__init__(parent)
         self._conn = conn
         self._capture_id = capture_id
         self._labels = labels
+        self.failed = {}  # camera label -> why the check of its file failed
         row = QHBoxLayout(self)
-        row.setContentsMargins(6, 2, 6, 2)
+        row.setContentsMargins(0, 0, 0, 0)
         self.label = QLabel()
         self.label.setWordWrap(True)
         row.addWidget(self.label, 1)
@@ -224,3 +227,8 @@ class VideoHashRow(QWidget):
         self.check_button.setEnabled(any(s is None or s.status not in _ACTIVE for s in states))
         self.cancel_button.setEnabled(any(s and s.status in _ACTIVE for s in states))
         self.setHidden(not pending)
+        failed = {self._labels.get(video_id, Path(path).name): state.reason
+                  for (video_id, path), state in zip(pending, states) if state and state.status is HashStatus.FAILED}
+        if failed != self.failed:
+            self.failed = failed
+            self.failed_changed.emit()

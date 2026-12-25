@@ -82,7 +82,8 @@ def test_manual_timing_needs_sync_points(conn):
     conn.execute("INSERT INTO sync_points VALUES ('manual','A','video-A',0,0.0)")
     timing = capture_status(conn, "c").timing
     assert (timing.kind, timing.cameras_timed, timing.cameras) == (TimingKind.MANUAL, 1, 2)
-    assert timing.support is None and timing.selected
+    assert timing.support is None and timing.selected and timing.untimed == (("cam B", ""),)
+    assert tree_label(conn, "c") == "timing 1/2"
 
 
 @pytest.mark.parametrize("fmt", ["policy-time-map-v1", "policy-recording-map-v1"])
@@ -99,6 +100,15 @@ def test_wand_timing_counts_frames_by_support(conn):
     assert timing.kind is TimingKind.WAND and timing.selected and timing.cameras_timed == 2
     assert timing.support == SupportShares(0.10, 0.05, 0.85)
     assert tree_label(conn, "c") == "no calibration"
+
+
+def test_a_camera_that_is_not_in_a_wand_timing_is_named(conn):
+    _wand_timing(conn)
+    _calibration(conn, "cal", "AB", use=True)
+    assert capture_status(conn, "c").timing.untimed == ()
+    conn.execute("DELETE FROM sync_map_videos WHERE shot_video_id = 'video-B'")
+    assert [label for label, _ in capture_status(conn, "c").timing.untimed] == ["cam B"]
+    assert tree_label(conn, "c") == "timing 1/2"
 
 
 def test_wand_timing_without_a_selection_is_not_in_use(conn):

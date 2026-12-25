@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from app.setup.job_runner import BackgroundJob, confirm_stop_and_close
 from app.setup.solutions_dialog import SolutionsDialog, SupportView, _button, _label, _table, camera_names
 from app.setup.video_hash import HashStatus, VideoHashRow, hash_text, video_hasher
-from app.ui.capture_steps import set_primary
+from app.ui.capture_steps import set_primary, tone_colour
 from app.ui.content_panels import _CollapsibleBox
 from posetrak.analysis import wand_demonstrator, whole_fallback
 from posetrak.analysis.wand_demonstrator import check_windows
@@ -58,9 +58,7 @@ _STAGES = {
     "store": "Storing (the source files are hashed again)…",
     "complete": "Done.",
 }
-_MARKS = {"ok": "✓", "warn": "⚠"}
-# Text colours that can be read on a light and on a dark window.
-_TONES = {False: {"ok": "#17692f", "warn": "#8a5300"}, True: {"ok": "#6fce8c", "warn": "#f0b052"}}
+_MARKS = {"ok": "✓", "todo": "⚠"}
 
 
 def estimated_minutes(durations_s, workers=_WORKERS, quick=0):
@@ -357,7 +355,7 @@ class CreateWandSyncDialog(QDialog):
         self._show_unseen("The videos could not be searched for a beacon.")
 
     def _show_unseen(self, text):
-        self.unseen_label.setText(self._marked("warn", text) if text else "")
+        self.unseen_label.setText(self._marked("todo", text) if text else "")
         self.unseen_label.setVisible(bool(text))
 
     def _fill_change_menu(self):
@@ -380,9 +378,9 @@ class CreateWandSyncDialog(QDialog):
 
     def _marked(self, tone, text=""):
         """The mark of a tone, and *text* in its colour, as rich text; the plain text without a tone."""
-        dark = self.palette().window().color().lightness() < 128
-        colour = _TONES[dark].get(tone)
-        return f"<span style='color:{colour}'>{_MARKS[tone]} {escape(text)}</span>" if colour else escape(text)
+        if not tone:
+            return escape(text)
+        return f"<span style='color:{tone_colour(self.palette(), tone)}'>{_MARKS[tone]} {escape(text)}</span>"
 
     def _show_headline(self, text, tone=""):
         self.headline.setText(self._marked(tone) + escape(text))
@@ -396,7 +394,7 @@ class CreateWandSyncDialog(QDialog):
         aside = aside_words(dealt.count(MANUAL_WORD),
                             [cameras[c] for c, word in zip(rest, dealt) if word == LEFT_OUT_WORD])
         if None in dealt:
-            self._show_headline(f"{timed} of {len(cameras)} cameras timed{aside}", "warn")
+            self._show_headline(f"{timed} of {len(cameras)} cameras timed{aside}", "todo")
         else:
             self._show_headline(f"Ready · {timed} of {len(cameras)} cameras{aside}", "ok")
 
@@ -467,11 +465,11 @@ class CreateWandSyncDialog(QDialog):
             if self._phase == "choose":
                 duration = video.duration_s
                 text, tone = ((self._dealt[video.camera_id], "") if video.camera_id in self._dealt else
-                              (self._problems[key], "warn") if self._problems[key] else
+                              (self._problems[key], "todo") if self._problems[key] else
                               ("timed", "") if self._plan.get(key) == "timed" else
                               ("" if duration is None else f"{duration:.0f} s", ""))
             elif self._phase == "done":
-                text, tone = self._outcome.get(key, ("not timed: not chosen", "warn"))
+                text, tone = self._outcome.get(key, ("not timed: not chosen", "todo"))
             elif key not in self._running:
                 text, tone = "not chosen", ""
             else:
@@ -536,7 +534,7 @@ class CreateWandSyncDialog(QDialog):
         if self._tag_search is None:
             what, name, surveyed = _target_name(self._session_path, self._target[0]) if self._target else ("", "", "")
             self.using_label.setText(f"Using {what}: <b>{escape(name)}</b> {surveyed}" if self._target else
-                                     self._marked("warn", "No beacon or wand: the file cannot be read."))
+                                     self._marked("todo", "No beacon or wand: the file cannot be read."))
         if static != self._static:
             self._static = static
             self._refresh_videos()  # the cameras' problems depend on it
@@ -658,7 +656,7 @@ class CreateWandSyncDialog(QDialog):
         self._job.start()
 
     def _refuse(self, text):
-        self.message_label.setText(self._marked("warn", text))
+        self.message_label.setText(self._marked("todo", text))
         self._update()
 
     def _choose_again(self):
@@ -769,7 +767,7 @@ class CreateWandSyncDialog(QDialog):
         if usable:
             self._show_timed(levels)
         else:
-            self._show_headline("This timing cannot be used", "warn")
+            self._show_headline("This timing cannot be used", "todo")
         advice = wand_demonstrator.summary_advice(self._conn, result) or (
             "" if usable else " ".join(explain(reasons, names)))
         self.message_label.setText(escape(" ".join(filter(None, [
@@ -794,9 +792,9 @@ class CreateWandSyncDialog(QDialog):
         why = left_out.get(camera) or problem_words(
             camera_problem(reasons, camera, analysed=True, left_out=()), 1, self._static).removeprefix("it ")
         if camera in left_out or level == "none":
-            return "not timed" + (f": {why}" if why else ""), "warn"
+            return "not timed" + (f": {why}" if why else ""), "todo"
         if not usable:
-            return (why, "warn") if why else ("read", "")
+            return (why, "todo") if why else ("read", "")
         return ("timed roughly, to about 5–10 ms" if level == "coarse" else "timed"), ""
 
     def _select_result(self):
@@ -812,9 +810,9 @@ class CreateWandSyncDialog(QDialog):
         output = self._job.output
         self._end_job("choose")
         text = f"Cancelled. {message}" if self._cancelled else message
-        self._show_headline("Stopped" if self._cancelled else "Not timed", "warn")
+        self._show_headline("Stopped" if self._cancelled else "Not timed", "todo")
         self.message_label.setText("Cameras that were done are not read again." if self._cancelled else
-                                   self._marked("warn", message))
+                                   self._marked("todo", message))
         self._update()
         if output.exists():
             text += f"\nPartial files may remain in {output}"

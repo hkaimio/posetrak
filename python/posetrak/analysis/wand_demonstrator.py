@@ -301,6 +301,22 @@ def write_json(path, value):
     )
 
 
+def replace_json(path, value):
+    """Write a JSON file that other programs may be reading.
+
+    Windows refuses to replace an open file. One that stays open is written in place, which is allowed.
+    """
+    temporary = Path(path).with_suffix(".tmp")
+    write_json(temporary, value)
+    for _ in range(20):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:
+            time.sleep(0.005)
+    write_json(path, value)
+
+
 def copy_session(source, database):
     """SQLite backup includes committed WAL content; never opens the source writable."""
     source, database = Path(source).resolve(), Path(database).resolve()

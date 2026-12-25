@@ -70,7 +70,7 @@ A few terms this guide uses throughout:
 
 - **Control point (CP)** — a point in the scene used to relate camera
   views to each other: when it's visible in two or more cameras, Posetrak
-  can use it to match those views. You can place control points by hand
+  can use it to match those views. You can place control points manually
   (clicking the same physical detail in each camera view), or get them
   automatically from detected fiducial markers — each marker corner
   becomes its own CP. SIFT feature matching (see Solve, below) is a
@@ -135,16 +135,15 @@ Before opening extrinsics calibration:
 1. Make sure the session's cameras are registered with intrinsics
    calibration (**Cameras → Manage cameras…**).
 2. Load the capture's videos and, if using multiple cameras, set up sync
-   (**Set manually…** in the capture page's Timing step) so frames line up
+   (**Details**, **Set manually…** on the capture page) so frames line up
    across cameras.
 
 ## Calibration workflow
 
 ### 1. Open the calibration panel
 
-Select the capture. While it has no calibration, the calibration panel is open
-below the three steps of its page; with a calibration, press **Change…** in the
-Camera positions step. The panel lists the session's calibrations and, beside
+Select the capture and press **Set camera positions…** at the top of its page.
+With a calibration in use, open **Details** and press **Change…**. The panel lists the session's calibrations and, beside
 them, the ways to make a new one. A method that cannot be used says why:
 
 - **Wand video…** — review a detached candidate from a synchronized wand
@@ -156,7 +155,7 @@ them, the ways to make a new one. A method that cannot be used says why:
   markers with **Load markers…**;
 - **Import file (TOML)…** — an externally produced calibration.
 
-**Details…** in the step shows the position of each camera in the calibration in
+**Check…** under **Details** shows the position of each camera in the calibration in
 use.
 
 > 📷 **Screenshot 2:** the capture page with the calibration panel open.
@@ -390,7 +389,7 @@ the dots: their own per-camera bias bends the cameras by a few pixels.
 
 A calibration box (a [rig definition](#calibration-rig-definition-format)
 with markers on several faces) can be calibrated from, instead of placing
-points by hand. Film the box with every camera running: carry it through
+points manually. Film the box with every camera running: carry it through
 the scene so that each camera sees it, pause now and then, and finally set it
 down where it stays for a moment. Pauses can be short, and a phone-held box
 need not be held still on purpose; any moment when the box is at rest in the

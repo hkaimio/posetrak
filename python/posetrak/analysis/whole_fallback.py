@@ -9,6 +9,7 @@ capture. Each camera is tried once per quick timing: a new video or a new survey
 """
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
 import json
 import logging
@@ -63,11 +64,30 @@ def held():
     battery = psutil.sensors_battery()
     if battery is not None and battery.power_plugged is False:
         return "waits for mains power"
-    lock = daemon_lock()
-    if not lock.acquire():
-        return "waits while captures are recorded or timed"
-    lock.release()
-    return ""
+    return "waits while captures are recorded or timed" if daemon_lock().taken() else ""
+
+
+def _reading_lock():
+    """The lock of the one program of this computer that reads a whole video."""
+    return file_lock.FileLock(file_lock.COMPUTER / "posetrak-whole-timing.lock")
+
+
+def _running_path(session_path):
+    return first_pass_dir(session_path).with_name("whole-running.json")
+
+
+def being_read(session_path, capture_id):
+    """``(what is done, percent or None)`` of the whole video of a capture that a program of this computer reads.
+
+    None when none is read. Raises OSError or ValueError while the state is being written.
+    """
+    if not _running_path(session_path).exists():
+        return None
+    record = demo.read_json(_running_path(session_path))
+    # The file of a program that was killed stays, its lock does not.
+    if record["capture_id"] != capture_id or not _reading_lock().taken():
+        return None
+    return record["doing"], record["percent"]
 
 
 def _tried_path(session_path):
@@ -227,7 +247,7 @@ def analyze(session, capture_id, *, request, sources, output, progress, **option
     options.update(sources=sources, progress=progress)
     if not request["options"].get("quick"):
         return demo.analyze(session, capture_id, request=request, output=output, **options)
-    only = file_lock.FileLock(file_lock.COMPUTER / "posetrak-whole-timing.lock")
+    only = _reading_lock()
     alone = only.acquire()  # before the quick timings are stored, which the application's own reader looks for
     try:
         result = demo.analyze(session, capture_id, request=request, output=output, **options)
@@ -287,7 +307,7 @@ class WholeFallback(threading.Thread):
     def run(self):
         if not decoder_reads_quick():
             return
-        only, seen = file_lock.FileLock(file_lock.COMPUTER / "posetrak-whole-timing.lock"), None
+        only, seen = _reading_lock(), None
         try:
             with demo.connect(self._path, readonly=True) as session:
                 while not self._closing.wait(POLL_S):
@@ -305,6 +325,12 @@ class WholeFallback(threading.Thread):
                         only.release()
         except (OSError, ValueError, sqlite3.Error):
             _log.exception("No whole videos are read for the timing of %s", self._path)
+
+    def _note(self, record):
+        """Write *record* down for :func:`being_read`; the reading goes on when that fails."""
+        with suppress(OSError):
+            _running_path(self._path).parent.mkdir(exist_ok=True)
+            demo.replace_json(_running_path(self._path), record)
 
     def _read(self, row):
         """Read one video in a child process, and hold it while :func:`held` says so."""
@@ -329,10 +355,13 @@ class WholeFallback(threading.Thread):
                 if time.monotonic() - looked >= HELD_POLL_S:
                     looked, waits = time.monotonic(), held()
                     (pause.set if waits else pause.clear)()
-                line = (f"{row.camera}: " + ("reading the whole video" if percent is not None else step)
-                        + (f", {waits}" if waits else f", {percent} %" if percent is not None else ""))
+                doing = (f"{row.camera}: " + ("reading the whole video" if percent is not None else step)
+                         + (f", {waits}" if waits else ""))
+                done = None if waits else percent
+                line = doing if done is None else f"{doing}, {done} %"
                 if line != shown:
                     shown = line
+                    self._note(dict(capture_id=row.capture_id, doing=doing, percent=done))
                     self._show(row.capture_id, line, False)
                 try:
                     kind, value = messages.get(timeout=0.2)
@@ -351,4 +380,5 @@ class WholeFallback(threading.Thread):
                 demo.write_json(path, {**_tried(self._path), row.timing_id: error})
         finally:
             self.capture_id = None
+            self._note(dict(capture_id=None))
             self._show(row.capture_id, "", error is not None)

@@ -1,15 +1,16 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""The step strip on the capture page: its windows, what it shows after them, and
-what the page keeps under Advanced."""
+"""The to-do lines and "Details" of the capture page: their windows, and what they show after them."""
 import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
 from app.setup import page_extrinsics, page_sync, solutions_dialog, wand_sync_dialog
 from app.ui.content_panels import CapturePanel
-from app.ui.main_window import MainWindow
+from pipeline.capture import wand_ingestion
+from posetrak.analysis import wand_demonstrator as demo
+from tests.app.conftest import wait_until
 from tests.app.test_policy_scrub import _import_policy, _legacy_config, _select, _session
 
 _WINDOWS = {"wand": (wand_sync_dialog, "CreateWandSyncDialog"),
@@ -98,14 +99,12 @@ def _filled(panel):
 
 
 @pytest.mark.parametrize("timing, presses", [
-    ("none", {"Find timing from wand…": "wand", "Set manually…": "manual",
-              "Details…": "solutions"}),
-    ("manual", {"Find from wand instead…": "wand", "Edit manually…": "manual",
-                "Details…": "solutions"}),
-    ("wand", {"Find again from wand…": "wand", "Details…": "solutions"}),
-    ("old", {"Find timing from wand…": "wand", "Details…": "solutions"}),
+    ("none", {"Find timing…": "wand", "Set manually…": "manual", "All timings…": "solutions"}),
+    ("manual", {"Find timing…": "wand", "Edit manually…": "manual", "All timings…": "solutions"}),
+    ("wand", {"Time again…": "wand", "All timings…": "solutions"}),
+    ("old", {"Find timing…": "wand", "All timings…": "solutions"}),
 ])
-def test_every_window_opens_from_the_strip(
+def test_every_window_opens_from_details(
         qapp, conn, videos, open_panel, opened, timing, presses):
     if timing == "manual":
         _legacy_config(conn, videos)
@@ -118,9 +117,12 @@ def test_every_window_opens_from_the_strip(
     old = {"Set up sync…", "Create wand sync…", "Solutions…"}
     assert not old & {b.text() for b in panel.findChildren(QPushButton)}
     assert not any(b.text().startswith("Extrinsics") for b in panel.findChildren(QPushButton))
+    panel._steps.details_button.click()
     for text, window in presses.items():
         opened.clear()
-        _press(qapp, panel, text)
+        qapp.processEvents()
+        button = [b for b in panel.findChildren(QPushButton) if b.text() == text and b.isVisible()][-1]
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
         assert opened == [window], text
 
 
@@ -130,14 +132,20 @@ def test_page_follows_a_calibration_made_in_the_window(
     panel = open_panel()
     changes = []
     panel.data_changed.connect(lambda: changes.append(1))
-    assert panel._steps.state.positions.state == "no calibration"
+    assert panel._steps.state.lines[0].headline == "No camera positions"
+    assert _filled(panel) == ["Set camera positions…"] and not panel._calibrations.isVisible()
+    _press(qapp, panel, "Set camera positions…")
     assert _filled(panel) == ["Control points and markers…"]  # no registry for the wand
 
     monkeypatch.setattr(page_extrinsics, "open_calibration_window",
                         lambda *_args: _calibrate(conn, "ab"))
     _press(qapp, panel, "Control points and markers…")
 
-    assert panel._steps.state.positions.state == "✓ 2 of 2 cameras"
+    assert panel._steps.state.positions.state.endswith("2 of 2 cameras")
+    wait_until(qapp, lambda: not panel._videos.busy)
+    assert panel._steps.state.lines[0].headline == "All ready"
+    panel._steps.details_button.click()
+    qapp.processEvents()
     assert changes == [1] and _filled(panel) == []
     assert not panel._calibrations.isVisible()
 
@@ -147,6 +155,10 @@ def test_page_follows_a_calibration_made_in_the_window(
     assert not panel._calibrations.isVisible()
 
 
+def _unplaced(panel):
+    return [line for line in panel._steps.state.lines if "no position" in line.headline]
+
+
 def test_message_about_a_missing_camera_is_dismissed_per_calibration(
         qapp, tmp_path, conn, videos, open_panel):
     _select(conn, _import_policy(conn, videos))
@@ -154,17 +166,19 @@ def test_message_about_a_missing_camera_is_dismissed_per_calibration(
                  "first_video_frame,last_video_frame,actual_fps) "
                  "VALUES ('video-c','capture','cam-c','none.mp4',0,9,30.0)")
     _calibrate(conn, "ab")
+    conn.commit()  # the videos are looked at on another connection
     settings = QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)
     panel = open_panel(settings=settings)
-    assert panel._steps.state.message.headline == "cam-c is not in the calibration in use."
+    wait_until(qapp, lambda: not panel._videos.busy)
+    assert [line.headline for line in panel._steps.state.lines] == ["Video of cam-c missing", "cam-c has no position"]
 
     _press(qapp, panel, "Dismiss")
-    assert panel._steps.state.message is None
-    assert panel._steps.state.positions.state == "⚠ 2 of 3 cameras"
-    assert open_panel(settings=settings)._steps.state.message is None
+    assert not _unplaced(panel)
+    assert panel._steps.state.positions.state.endswith("2 of 3 cameras")
+    assert not _unplaced(open_panel(settings=settings))
 
     _calibrate(conn, "ab", "newer")
-    assert open_panel(settings=settings)._steps.state.message is not None
+    assert _unplaced(open_panel(settings=settings))
 
 
 def test_new_trial_is_filled_once_the_range_is_marked(qapp, conn, videos, open_panel):
@@ -181,47 +195,83 @@ def test_new_trial_is_filled_once_the_range_is_marked(qapp, conn, videos, open_p
     assert _filled(panel) == ["New trial…"]
 
 
-def test_manual_sync_under_advanced_says_why_it_cannot_be_used(
-        qapp, conn, videos, open_panel, opened):
-    panel = open_panel()
-    panel._sections.open_section("advanced")
-    qapp.processEvents()
-    _press(qapp, panel, "Set up manually…")
-    _press(qapp, panel, "Timing details…")
-    assert opened == ["manual", "solutions"] and panel._sync_hint.text() == ""
-
+def test_nothing_is_offered_twice(qapp, conn, videos, open_panel):
     _select(conn, _import_policy(conn, videos))
     panel = open_panel()
     panel._sections.open_section("advanced")
     qapp.processEvents()
-    assert not _button(panel, "Set up manually…").isEnabled()
-    assert panel._sync_hint.isVisible() and "wand timing" in panel._sync_hint.text()
-    assert panel._config_row.isVisible()
+    texts = {b.text() for b in panel._sections.findChildren(QPushButton) if b.isVisible()}
+    assert not texts & {"Set up manually…", "Timing details…", "Missing videos…"}
+    assert {"Fix camera assignment…", "Set intrinsics…"} <= texts and panel._config_row.isVisible()
 
 
-def test_a_trial_opens_from_the_strip(qapp, conn, videos, open_panel):
-    conn.execute("INSERT INTO trials(id,capture_id,name,time_start_s,time_end_s) "
-                 "VALUES ('trial','capture','Walk',0.1,1.0)")
-    panel = open_panel()
-    asked = []
-    panel.navigate_trial.connect(asked.append)
-    _press(qapp, panel, "Open Walk")
-    assert asked == ["trial"]
+@pytest.fixture
+def daemon(tmp_path):
+    """Writes the state of the capture as a living daemon does."""
+    root = wand_ingestion.default_root(tmp_path / "session.db")
+    root.mkdir()
+    lock = wand_ingestion._alive_lock(root)
+    assert lock.acquire()
+
+    def write(state, **values):
+        demo.replace_json(wand_ingestion.state_path(root, "capture"),
+                          dict(capture_id="capture", state=state, cameras=[], **values))
+
+    yield write
+    lock.release()
 
 
-def test_main_window_shows_the_trial_opened_on_the_capture_page(qapp, tmp_path, conn):
-    conn.execute("DELETE FROM capture_videos")
-    conn.execute("INSERT INTO trials(id,capture_id,name,time_start_s,time_end_s) "
-                 "VALUES ('trial','capture','Walk',0.1,1.0)")
+def _said(panel):
+    line = panel._steps.state.lines[0]
+    return line.headline, line.percent
+
+
+def test_a_timing_of_the_daemon_is_shown_and_its_result_taken_at_the_same_moment(
+        qapp, conn, videos, open_panel, daemon):
+    _select(conn, _import_policy(conn, videos))
     conn.commit()
-    window = MainWindow(None)
-    try:
-        assert window.open_session_file(tmp_path / "session.db")
-        window._tree.restore_selection("capture")
-        capture = window._content.currentWidget()
-        _button_hidden, = [b for b in capture.findChildren(QPushButton)
-                           if b.text() == "Open Walk"]
-        _button_hidden.click()
-        assert window._tree._current_id() == "trial"
-    finally:
-        window.close()
+    panel = open_panel()
+    panel._scrubber.load_timing()
+    panel._scrubber.seek_synced(moment := panel._scrubber.current_timestamp + 0.1)
+    daemon("running", percent=45, step="reading the videos")
+    wait_until(qapp, lambda: _said(panel) == ("Timing…", 45))  # by its own look
+    daemon("running", percent=60, step="reading the videos")
+    panel._look_at_timing()
+    assert _said(panel) == ("Timing…", 60)
+    view = panel._video_view
+    newer = _import_policy(conn, videos)
+    conn.execute("UPDATE capture_sync_selections SET sync_config_id=? WHERE capture_id='capture'", (newer,))
+    conn.commit()
+    daemon("stored")
+    panel._look_at_timing()
+    assert _said(panel)[0] != "Timing…" and panel._status.timing.config_id == newer
+    assert panel._video_view is not view and panel._scrubber.current_timestamp == pytest.approx(moment)
+
+
+def test_a_result_waits_for_an_open_window_and_a_visible_page(qapp, conn, videos, open_panel, monkeypatch):
+    panel = open_panel()
+    _select(conn, wanted := _import_policy(conn, videos))
+    window = QDialog(panel)
+    monkeypatch.setattr(QApplication, "activeModalWidget", lambda: window)
+    panel._look_at_timing()
+    assert panel._status.timing.config_id != wanted
+    monkeypatch.setattr(QApplication, "activeModalWidget", lambda: None)
+    panel.hide()
+    panel._look_at_timing()
+    assert panel._status.timing.config_id != wanted
+    panel.show()
+    panel._look_at_timing()
+    assert panel._status.timing.config_id == wanted
+
+
+def test_a_state_that_cannot_be_read_just_now_changes_nothing(qapp, conn, open_panel, daemon, monkeypatch):
+    panel = open_panel()
+    daemon("running", percent=45, step="reading the videos")
+    panel._look_at_timing()
+
+    def refused(*_args):
+        raise PermissionError("written just now")
+
+    monkeypatch.setattr(wand_ingestion, "read_state", refused)
+    panel._look_at_timing()
+    assert _said(panel) == ("Timing…", 45)

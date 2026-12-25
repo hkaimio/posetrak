@@ -17,7 +17,7 @@ from posetrak.db.calibrations import calibration_for_capture
 from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
 from posetrak.db.wand_analysis import wand_qualification
 from posetrak.db.wand_candidates import list_wand_candidates
-from posetrak.sync.qualification_text import timing_words
+from posetrak.sync.qualification_text import camera_problem, timing_words
 
 # Time map format written before the current one; no reader accepts it.
 OLD_POLICY = "policy-time-map-v1"
@@ -53,6 +53,8 @@ class TimingStatus:
     cameras_timed: int = 0  # cameras of the capture the timing covers
     cameras: int = 0        # cameras of the capture
     words: str = ""  # a wand timing's state as it is shown everywhere; empty for a record that cannot be read
+    # (label, code of qualification_text.PROBLEMS or "") of the cameras that have a video but no time in the timing.
+    untimed: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -114,7 +116,8 @@ def _cameras(conn: sqlite3.Connection, capture_id: str) -> dict[str, str]:
 
 
 def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
-    cameras = len(_cameras(conn, capture_id))
+    labels = _cameras(conn, capture_id)
+    cameras = len(labels)
     config = capture_sync_config(conn, capture_id)
     if config is None:
         return TimingStatus(TimingKind.NONE, cameras=cameras)
@@ -123,7 +126,9 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
         stored = SyncConfigRepository(conn).load_legacy(config_id, consumer="capture status")
         timed = sum(video.capture_id == capture_id for video in stored.videos)
         kind = TimingKind.MANUAL if timed else TimingKind.NONE
-        return TimingStatus(kind, config_id, fmt, cameras_timed=timed, cameras=cameras)
+        connected = {video.camera_id for video in stored.videos}
+        untimed = tuple((label, "") for key, label in labels.items() if key not in connected) if timed else ()
+        return TimingStatus(kind, config_id, fmt, cameras_timed=timed, cameras=cameras, untimed=untimed)
     if fmt != POLICY:
         return TimingStatus(TimingKind.UNREADABLE, config_id, fmt, cameras=cameras)
     try:
@@ -139,15 +144,19 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
     support = SupportShares(*(
         frames[name] / total for name in ("observed", "predicted", "unqualified", "coarse", "quick")
     )) if total else None
-    timed = conn.execute(
-        "SELECT COUNT(*) FROM sync_map_videos WHERE sync_config_id = ?",
-        (config_id,)).fetchone()[0]
+    in_map = [row[0] for row in conn.execute(
+        "SELECT v.camera_instance_id FROM sync_map_videos m JOIN capture_videos v ON v.id = m.shot_video_id "
+        "WHERE m.sync_config_id = ?", (config_id,))]
+    levels = (record.camera_levels if record else None) or {}
+    untimed = tuple(
+        (label, camera_problem(record.reasons, key, analysed=key in levels, left_out=record.left_out) if levels else "")
+        for key, label in labels.items() if key not in in_map or levels.get(key) == "none")
     selected = conn.execute(
         "SELECT 1 FROM capture_sync_selections WHERE capture_id = ? AND sync_config_id = ?",
         (capture_id, config_id)).fetchone() is not None
     words = "" if record is None else timing_words(
         record.status, record.camera_levels, bool(record.quick), cameras, len(record.manual), record.unwanted.values())
-    return TimingStatus(TimingKind.WAND, config_id, fmt, support, selected, timed, cameras, words)
+    return TimingStatus(TimingKind.WAND, config_id, fmt, support, selected, len(in_map), cameras, words, untimed)
 
 
 def _calibration_in_use(conn: sqlite3.Connection, capture_id: str):
@@ -213,6 +222,8 @@ def tree_label(conn: sqlite3.Connection, capture_id: str) -> str:
         return "timing cannot be read"
     if not timing.selected:
         return "no timing selected"
+    if timing.untimed:
+        return f"timing {timing.cameras - len(timing.untimed)}/{timing.cameras}"
     cameras = _cameras(conn, capture_id).keys()
     covered = len(_calibration_in_use(conn, capture_id)[1] & cameras)
     if not covered:

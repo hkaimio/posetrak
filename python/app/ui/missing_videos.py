@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""The cameras of a capture without a video: a line on the capture page and the windows to add the videos.
+"""The cameras of a capture without a video: what the capture page tells of them and the windows to add the videos.
 
 ``posetrak.db.missing_videos`` says how each camera stands, finds files and adds them; this module shows it.
 Everything that touches a drive runs in a :class:`Task` with database connections of its own, because a drive
@@ -16,6 +16,7 @@ import atexit
 import contextlib
 import errno
 import functools
+import logging
 import os
 import sqlite3
 import threading
@@ -24,7 +25,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import psutil
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup, QComboBox, QDialog, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
     QLineEdit, QMessageBox, QProgressBar, QPushButton, QRadioButton, QScrollArea, QTreeWidget, QTreeWidgetItem,
@@ -42,6 +43,8 @@ from posetrak.db.missing_videos import (
     read_file, skip_camera, summary,
 )
 from posetrak.db.video_hashes import database_path
+
+_log = logging.getLogger(__name__)
 
 DRIVE_POLL_S = 2.0
 _FILTER = f"Video files ({' '.join(f'*{s} *{s.upper()}' for s in VIDEO_SUFFIXES)});;All files (*)"
@@ -757,54 +760,57 @@ class AddVideoDialog(_VideoWindow):
             self._look()
 
 
-class MissingVideosRow(QWidget):
-    """The line on the capture page that says which videos are missing; hidden when none is."""
+class VideosLook(QObject):
+    """How the cameras of a capture stand for a video, found out in the background for the capture page."""
 
-    find_requested = Signal()
+    changed = Signal()  # there is another answer, or none could be had
 
     def __init__(self, conn: sqlite3.Connection, capture_id: str, registry: sqlite3.Connection | None = None,
-                 parent: QWidget | None = None) -> None:
-        """Show the state of ``captures.id`` *capture_id* once a task has found it out."""
+                 parent: QObject | None = None) -> None:
+        """Look at the cameras of ``captures.id`` *capture_id*."""
         super().__init__(parent)
         self._databases, self._capture_id = Databases.of(conn, registry), capture_id
         self._task: Task | None = None
-        row = QHBoxLayout(self)
-        row.setContentsMargins(6, 2, 6, 2)
-        self.label = _plain()
-        self.label.setStyleSheet("color: #8a5300;")
-        self.find_button = QPushButton("Find videos…")
-        self.find_button.clicked.connect(self.find_requested)
-        self.later_button = QPushButton("Later")
-        self.later_button.setToolTip("Hides this line until the capture is opened again")
-        self.later_button.clicked.connect(self.hide)
-        row.addWidget(self.label, 1)
-        for button in (self.find_button, self.later_button):
-            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-            row.addWidget(button)
-        self.hide()
+        self.cameras: list[CaptureCamera] | None = None  # None until the first answer
+        self.problem = ""  # why cameras could not be given up
         self.refresh()
 
-    def refresh(self) -> None:
-        """Find out again how the cameras stand."""
+    @property
+    def busy(self) -> bool:
+        """Whether the cameras are being looked at."""
+        return self._task is not None
+
+    def refresh(self, skip: tuple[str, ...] = ()) -> None:
+        """Find out again how the cameras stand, after noting that no video of *skip* (camera ids) will come."""
         self.shutdown()
         if self._databases is None:
             return
-        self._task = Task(functools.partial(look, self._databases, self._capture_id))
+
+        def work(task: Task) -> Overview:
+            for camera in skip:
+                _skip(self._databases, self._capture_id, camera, True, task)
+            return look(self._databases, self._capture_id, task)
+
+        self._task = Task(work)
         self._task.finished.connect(self._show)
+        self._task.error.connect(self._failed)
+        self._giving_up = bool(skip)
         start(self._task)
 
     def shutdown(self) -> None:
         """Stop listening; the task may still wait for a drive."""
         if self._task is not None:
             self._task.finished.disconnect(self._show)
+            self._task.error.disconnect(self._failed)
             self._task = None
 
     def _show(self, overview: Overview) -> None:
-        """Show the line if a video is missing."""
         self.shutdown()
-        missing = sum(c.is_missing for c in overview.cameras)
-        further = [c.label for c in overview.cameras if c.lacks_file and not c.is_missing]
-        count = len(overview.cameras)
-        self.label.setText(f"⚠ {missing} of {count} cameras {'has' if missing == 1 else 'have'} no video." if missing
-                           else f"⚠ A further video of {', '.join(further)} is missing.")
-        self.setVisible(bool(missing or further))
+        self.cameras, self.problem = overview.cameras, ""
+        self.changed.emit()
+
+    def _failed(self, text: str) -> None:
+        self.shutdown()
+        self.problem = text if self._giving_up else ""
+        _log.warning("The videos of capture %s: %s", self._capture_id, text)
+        self.changed.emit()

@@ -642,6 +642,7 @@ class WandQualification:
     bundle: str | None  # analysis directory recorded at admission or import, if any
     camera_levels: dict | None = None  # camera id -> fine, coarse or none; None in older records
     quick: frozenset[str] = frozenset()  # ids of the cameras timed from a few stretches of their videos
+    left_out: tuple[str, ...] = ()  # ids of the cameras analysed with the others, but kept out of the timing
     manual: frozenset[str] = frozenset()  # ids of the cameras with a manual sync, which camera_levels does not time
     unwanted: dict[str, str] = field(default_factory=dict)  # id -> label of the cameras a person left out
 
@@ -668,6 +669,7 @@ def wand_qualification(session, config_id):
         or stored["manifest"].get("carried", {}).get("path"),
         record.get("camera_levels"),
         _quick_cameras(record),
+        tuple(stored["manifest"].get("offline_admission", {}).get("left_out", {})),
         manual_cameras(session, asked),
         {c: label for c, label in left_out_cameras(session, stored["manifest"]["capture_id"]).items()
          if record.get("camera_levels", {}).get(c, "none") == "none"},

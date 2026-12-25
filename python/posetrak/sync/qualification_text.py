@@ -48,8 +48,8 @@ _CAMERA = {
     "code_not_read": "the beacon is seen, but its code could not be read.",
     "beacon_not_still": "the beacon did not stay in one place.",
     "only_quick": "only a few seconds of its video were read. To read the whole video: posetrak --session DB "
-                  "sync analyze --capture CAPTURE --whole --camera CAMERA, or in the main app the Timing step's "
-                  "“Find again from wand…”.",
+                  "sync analyze --capture CAPTURE --whole --camera CAMERA, or in the main app “Time again…” on "
+                  "the capture's page, with “Read whole videos” ticked under Details.",
     "none_timing": "has no timing and is left out. Make sure this camera sees the lit wand "
                    "steadily, face-on, for a few seconds.",
     "coarse_held_out_contradiction": "a check window reads a different wand time than the "

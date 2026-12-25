@@ -9,6 +9,7 @@ import gc
 import json
 from pathlib import Path
 import sqlite3
+import threading
 import time
 import pytest
 from click.testing import CliRunner
@@ -1567,3 +1568,78 @@ def test_a_camera_read_whole_is_shown_and_put_together_with_the_others(rig, monk
         await job.close()
 
     run(go())
+
+
+def _reading(database, stop, seen):
+    """A program that looks at the state of a capture all the time."""
+    while not stop.is_set():
+        try:
+            seen.append(hook.running_timing(database, "capture"))
+        except (OSError, ValueError):
+            seen.append("written just now")
+
+
+@pytest.mark.parametrize("reader", ["looks all the time", "keeps the file open"])
+def test_a_reader_never_makes_the_daemon_fail_or_lose_a_state(rig, reader):
+    db, target, requested, bundle = rig
+    states, stop, seen, opened = [], threading.Event(), [], []
+
+    async def go():
+        async def worker(c, p, f, cancel, progress):
+            if reader == "keeps the file open":
+                opened.append(path.open())
+            for percent in range(0, 100, 20):
+                job._record(c, percent=percent, step="reading the videos")
+                states.append(json.loads(path.read_text())["percent"])
+            return bundle(p, f, c)
+
+        job = hook.WandIngestion(db, EventBus(), target=target, runner=worker, settling_s=0)
+        path = hook.state_path(job.root, "capture")
+        job.start()
+        job.enqueue("capture", requested)
+        await job.wait()
+        assert job.records["capture"]["state"] == "stored" and job.records["capture"]["attempts"] == 1
+        await job.close()
+        assert json.loads(path.read_text()) == json.loads(json.dumps(job.records["capture"]))
+
+    threads = [threading.Thread(target=_reading, args=(db, stop, seen)) for _ in range(2)]
+    if reader == "looks all the time":
+        [t.start() for t in threads]
+    try:
+        run(go())
+    finally:
+        stop.set()
+        [t.join() for t in threads if t.is_alive()]
+        [file.close() for file in opened]
+    assert states == [0, 20, 40, 60, 80]
+
+
+def test_a_running_timing_is_told_while_its_daemon_lives(rig):
+    db, target, requested, bundle = rig
+    seen = []
+
+    async def go():
+        async def worker(c, p, f, cancel, progress):
+            job._record(c, percent=45, step="reading the videos")
+            seen.append(hook.running_timing(db, "capture"))
+            return bundle(p, f, c)
+
+        job = hook.WandIngestion(db, EventBus(), target=target, runner=worker, settling_s=0)
+        job.start()
+        assert hook.running_timing(db, "capture") is None
+        job.enqueue("capture", requested)
+        seen.append(hook.running_timing(db, "capture"))
+        await job.wait()
+        assert hook.running_timing(db, "capture") is None
+        job._record("capture", state="queued")
+        assert hook.running_timing(db, "capture")
+        await job.close()
+
+    run(go())
+    assert seen[0][0] == "Queued"
+    assert seen[1] == ("Timing…", "3 of 3 cameras · reading the videos", 45)
+    # The next start goes on with it; another session's daemon does not.
+    assert hook.read_state(db, "capture")["state"] == "queued"
+    busy = hook.daemon_lock()
+    assert busy.acquire() and hook.running_timing(db, "capture") is None
+    busy.release()

@@ -288,3 +288,26 @@ def test_two_programs_read_one_video_at_a_time_and_each_only_once(host):
     a, b = host(), host()
     a.until(lambda: len(a.log) == 4)
     assert a.log == ["start quick-id", "end quick-id", "start second", "end second"]
+
+
+def test_every_program_can_see_what_is_read(host):
+    h = host()
+    h.until(lambda: h.line and h.line.endswith(" 40 %"))
+    doing, percent = whole.being_read(h.path, "capture")
+    assert doing == "Left: reading the whole video" and percent >= 40
+    assert whole.being_read(h.path, "another") is None
+    path = whole._running_path(h.path)
+    left_behind = path.read_bytes()
+    h.until(lambda: h.shown[-1][1] == "")
+    assert whole.being_read(h.path, "capture") is None
+    h.reader.close()
+    path.write_bytes(left_behind)  # as after the program was killed
+    assert whole.being_read(h.path, "capture") is None
+
+
+def test_a_reader_of_its_state_does_not_stop_the_reading(host):
+    h = host()
+    h.until(lambda: h.line and h.line.endswith(" %"))
+    with whole._running_path(h.path).open():
+        h.until(lambda: "end quick-id" in h.log)
+    h.until(lambda: h.shown[-1] == ("capture", "", True))

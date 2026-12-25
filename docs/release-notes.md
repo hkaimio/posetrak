@@ -304,7 +304,8 @@ when neither the trial nor the capture has a default of its own.
   "Create capture". Timing and camera positions are set on the capture page.
 - The **capture page** shows what is still to do, a line for each thing, in the words of the phone page:
   a missing video, a camera without timing with the reason, missing camera positions. Nothing left: *All ready*.
-  **Details** has the rest: folder and export, timing again or manual sync, all timings, camera positions. The buttons
+  **Details** has the rest: folder and export, timing again or manual sync, all timings, camera positions. A timing that
+  is being made in the background is shown with its progress, and the page takes the result by itself. The buttons
   "Set up sync…", "Extrinsics…" and "Cameras…" are replaced by these and the "Advanced" section ("Fix camera
   assignment…", "Default tracker settings"). Trials are opened from the session tree. Persons, objects and segmentations are sections that open on demand.
 - The session tree says what a capture is missing. Menu entries that were always greyed out are

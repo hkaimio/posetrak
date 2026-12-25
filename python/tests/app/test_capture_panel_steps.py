@@ -4,10 +4,12 @@
 import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
 from app.setup import page_extrinsics, page_sync, solutions_dialog, wand_sync_dialog
 from app.ui.content_panels import CapturePanel
+from pipeline.capture import wand_ingestion
+from posetrak.analysis import wand_demonstrator as demo
 from tests.app.conftest import wait_until
 from tests.app.test_policy_scrub import _import_policy, _legacy_config, _select, _session
 
@@ -201,3 +203,75 @@ def test_nothing_is_offered_twice(qapp, conn, videos, open_panel):
     texts = {b.text() for b in panel._sections.findChildren(QPushButton) if b.isVisible()}
     assert not texts & {"Set up manually…", "Timing details…", "Missing videos…"}
     assert {"Fix camera assignment…", "Set intrinsics…"} <= texts and panel._config_row.isVisible()
+
+
+@pytest.fixture
+def daemon(tmp_path):
+    """Writes the state of the capture as a living daemon does."""
+    root = wand_ingestion.default_root(tmp_path / "session.db")
+    root.mkdir()
+    lock = wand_ingestion._alive_lock(root)
+    assert lock.acquire()
+
+    def write(state, **values):
+        demo.replace_json(wand_ingestion.state_path(root, "capture"),
+                          dict(capture_id="capture", state=state, cameras=[], **values))
+
+    yield write
+    lock.release()
+
+
+def _said(panel):
+    line = panel._steps.state.lines[0]
+    return line.headline, line.percent
+
+
+def test_a_timing_of_the_daemon_is_shown_and_its_result_taken_at_the_same_moment(
+        qapp, conn, videos, open_panel, daemon):
+    _select(conn, _import_policy(conn, videos))
+    conn.commit()
+    panel = open_panel()
+    panel._scrubber.load_timing()
+    panel._scrubber.seek_synced(moment := panel._scrubber.current_timestamp + 0.1)
+    daemon("running", percent=45, step="reading the videos")
+    wait_until(qapp, lambda: _said(panel) == ("Timing…", 45))  # by its own look
+    daemon("running", percent=60, step="reading the videos")
+    panel._look_at_timing()
+    assert _said(panel) == ("Timing…", 60)
+    view = panel._video_view
+    newer = _import_policy(conn, videos)
+    conn.execute("UPDATE capture_sync_selections SET sync_config_id=? WHERE capture_id='capture'", (newer,))
+    conn.commit()
+    daemon("stored")
+    panel._look_at_timing()
+    assert _said(panel)[0] != "Timing…" and panel._status.timing.config_id == newer
+    assert panel._video_view is not view and panel._scrubber.current_timestamp == pytest.approx(moment)
+
+
+def test_a_result_waits_for_an_open_window_and_a_visible_page(qapp, conn, videos, open_panel, monkeypatch):
+    panel = open_panel()
+    _select(conn, wanted := _import_policy(conn, videos))
+    window = QDialog(panel)
+    monkeypatch.setattr(QApplication, "activeModalWidget", lambda: window)
+    panel._look_at_timing()
+    assert panel._status.timing.config_id != wanted
+    monkeypatch.setattr(QApplication, "activeModalWidget", lambda: None)
+    panel.hide()
+    panel._look_at_timing()
+    assert panel._status.timing.config_id != wanted
+    panel.show()
+    panel._look_at_timing()
+    assert panel._status.timing.config_id == wanted
+
+
+def test_a_state_that_cannot_be_read_just_now_changes_nothing(qapp, conn, open_panel, daemon, monkeypatch):
+    panel = open_panel()
+    daemon("running", percent=45, step="reading the videos")
+    panel._look_at_timing()
+
+    def refused(*_args):
+        raise PermissionError("written just now")
+
+    monkeypatch.setattr(wand_ingestion, "read_state", refused)
+    panel._look_at_timing()
+    assert _said(panel) == ("Timing…", 45)

@@ -47,6 +47,12 @@ Rules:
 - A camera that has a video but no timing is a thing to do, with its reason, and the page is not "All ready". It
   blocks nothing: the capture's other cameras stay usable for trials and tracking. The same holds for missing camera
   positions. A camera of which no video will come does not count.
+- A timing that is being made takes the place of the timing lines, whichever program of the computer makes it. The page
+  looks once a second at two small files: the state the capture daemon keeps per capture, and what the reading of whole
+  videos writes down. A program that was killed leaves its file, so a file counts only while its writer holds a lock.
+  The lock of the daemon is one per session: that of the whole computer is also held by the daemon of another session.
+  The page never makes the writer fail: Windows refuses to replace a file that is being read, so the writer tries
+  again, and in the end writes the file in place.
 - A refusal names what failed per camera and what to do. Numbers are behind "Details…".
 - A method or button that cannot be used stays visible and says why.
 - Without timing there is no shared time slider, so each picture keeps its own slider. With

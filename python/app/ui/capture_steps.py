@@ -10,13 +10,13 @@ alone. A camera that cannot be used is a thing to do, but the other cameras stay
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from html import escape
 
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QPalette
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QToolButton, QVBoxLayout, QWidget
 
 from posetrak.db.capture_status import OLD_POLICY, CaptureStatus, PositionsStatus, TimingKind, TimingStatus
 from posetrak.db.missing_videos import CaptureCamera, summary
@@ -48,10 +48,11 @@ class Button:
 
 @dataclass(frozen=True)
 class Line:
-    level: str  # "todo", "bad" (something cannot be used), "ok" or "quiet"
+    level: str  # "todo", "bad" (something cannot be used), "ok", "quiet" or "busy" (goes on by itself)
     headline: str
     detail: str = ""
     buttons: tuple[Button, ...] = ()
+    percent: int | None = field(default=None, compare=False)  # of a "busy" one
 
 
 @dataclass(frozen=True)
@@ -176,7 +177,7 @@ def _positions_detail(positions: PositionsStatus, panel_open: bool) -> Detail:
 def page_state(status: CaptureStatus, *, refusal: str = "", dismissed: bool = False, panel_open: bool = False,
                cameras: list[CaptureCamera] | None = None, looking: bool = False,
                unreadable: dict[str, str] | None = None, export_problem: str = "",
-               target: dict | None = None) -> PageState:
+               target: dict | None = None, running: tuple[str, str, int | None] | None = None) -> PageState:
     """What is still to do for a capture, in the order to do it, and what "Details" shows.
 
     Args:
@@ -189,11 +190,13 @@ def page_state(status: CaptureStatus, *, refusal: str = "", dismissed: bool = Fa
         unreadable: Camera label -> why the check of its file failed.
         export_problem: Why the export that was asked for failed.
         target: What the capture was timed with, as ``describe_target`` tells it; None if not known.
+        running: State, what is done and percent of a timing that is being made: there is nothing to do about it.
     """
     timing, positions = status.timing, status.positions
     missing = {c.label for c in cameras or () if c.is_missing}
     lines = [*_video_lines(cameras or [], unreadable or {}),
-             *_timing_lines(timing, refusal, target is None or target["beacon"], missing),
+             *([Line("busy", running[0], running[1], percent=running[2])] if running else
+               _timing_lines(timing, refusal, target is None or target["beacon"], missing)),
              *_positions_lines(positions, dismissed, panel_open)]
     if export_problem:
         lines.append(Line("todo", "Not exported", export_problem))
@@ -217,9 +220,9 @@ _PRIMARY_STYLE = (
     "QPushButton:disabled { background-color: #9db7d9; border-color: #9db7d9; }")
 # On a light and on a dark background, each with a contrast of at least 4.5 to it.
 _TONES = {"ok": ("#17692f", "#6fcf8a"), "todo": ("#8a5300", "#f0b35a"), "bad": ("#a4161a", "#ff9a9a"),
-          "quiet": ("#5c5c5c", "#ababab")}
+          "quiet": ("#5c5c5c", "#ababab"), "busy": ("#5c5c5c", "#ababab")}
 _GAP = 6  # pixels between the columns
-_MARKS = {"todo": "⚠ To do", "bad": "✗", "ok": "✓", "quiet": "–"}
+_MARKS = {"todo": "⚠ To do", "bad": "✗", "ok": "✓", "quiet": "–", "busy": "…"}
 
 
 def tone_colour(palette: QPalette, tone: str) -> str:
@@ -284,7 +287,9 @@ class CaptureSteps(QFrame):
         self._rows.insertLayout(self._rows.count() - 1, row)
 
     def show_state(self, state: PageState) -> None:
-        self.state = state
+        before, self.state = self.state, state
+        if before == state:  # but for a percent; the buttons stay, as one may be pressed just now
+            return self._show_progress()
         self._lines = self._replaced(self._lines, [self._line(line) for line in state.lines])
         self._parts = [self._replaced(self._parts[0], [self._detail(state.videos)]),
                        self._replaced(self._parts[1], [self._detail(state.timing), self._detail(state.positions)])]
@@ -303,7 +308,8 @@ class CaptureSteps(QFrame):
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
         if event.type() == QEvent.Type.PaletteChange and self.state is not None:
-            self.show_state(self.state)
+            state, self.state = self.state, None
+            self.show_state(state)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -340,10 +346,27 @@ class CaptureSteps(QFrame):
     def _coloured(self, text: str, tone: str) -> str:
         return f"<span style='color:{tone_colour(self.palette(), tone)}'>{escape(text)}</span>"
 
+    def _said(self, line: Line) -> str:
+        headline = line.headline if line.percent is None else f"{line.headline} {line.percent} %"
+        return (f"{self._coloured(_MARKS[line.level], line.level)}&ensp;<b>{escape(headline)}"
+                f"</b>&ensp;{self._coloured(line.detail, 'quiet')}")
+
+    def _show_progress(self) -> None:
+        for line in self.state.lines:
+            if line.level == "busy":
+                text, bar = self._busy
+                text.setText(self._said(line))
+                bar.setVisible(line.percent is not None)
+                bar.setValue(line.percent or 0)
+
     def _line(self, line: Line) -> QHBoxLayout:
         row = QHBoxLayout()
-        row.addWidget(self._text(f"{self._coloured(_MARKS[line.level], line.level)}&ensp;<b>{escape(line.headline)}"
-                                 f"</b>&ensp;{self._coloured(line.detail, 'quiet')}"), 1)
+        row.addWidget(text := self._text(self._said(line)), 1)
+        if line.level == "busy":
+            self._busy = text, QProgressBar(textVisible=False)
+            self._busy[1].setFixedSize(220, 10)
+            row.addWidget(self._busy[1])
+            self._show_progress()
         self._add_buttons(row, line.buttons)
         return row
 

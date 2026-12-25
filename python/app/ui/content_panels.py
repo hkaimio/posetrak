@@ -1154,9 +1154,14 @@ class CapturePanel(QWidget):
         # The calibration whose missing cameras the user has been told about enough.
         self._dismissed_key = f"capture_page/dismissed_positions/{capture_id}"
         self._dismissed = "" if settings is None else settings.value(self._dismissed_key, "")
+        self._running: tuple | None = None  # the timing that is made in the background
         self._build()
+        self._timing_look = QTimer(self)
+        self._timing_look.timeout.connect(self._look_at_timing)
+        self._timing_look.start(1000)
 
     def shutdown(self) -> None:
+        self._timing_look.stop()
         self._videos.shutdown()
         if self._timing_band is not None:
             self._timing_band.shutdown()
@@ -1438,7 +1443,7 @@ class CapturePanel(QWidget):
             self._status, refusal=self._timing_refusal, dismissed=self._calibration_id == self._dismissed,
             panel_open=self._panel_open, cameras=self._videos.cameras, looking=self._videos.busy,
             unreadable=self._files.failed if self._video_cells else {}, export_problem=self._export_problem,
-            target=self._target[1])
+            target=self._target[1], running=self._running)
         self._steps.show_state(state)
         self._calibrations.setVisible(self._panel_open)
         if self._panel_open:
@@ -1530,6 +1535,25 @@ class CapturePanel(QWidget):
     def take_new_timing(self) -> None:
         """Show a timing that was stored in the background."""
         self._after_window()
+
+    def _look_at_timing(self) -> None:
+        """Show a timing that is made in the background, and take its result when it is there."""
+        from app.setup.policy_scrub import capture_sync_config
+        from pipeline.capture.wand_ingestion import running_timing
+
+        # The page may be made again for the result, which must not happen under a window of it.
+        if not self.isVisible() or QApplication.activeModalWidget() is not None:
+            return
+        try:
+            running = running_timing(self._session_path, self._capture_id)
+            config = capture_sync_config(self._conn, self._capture_id)
+        except (OSError, ValueError, sqlite3.Error):  # written just now: the next look finds it
+            return
+        was, self._running = self._running, running
+        if was and not running or (config and config[0]) != self._status.timing.config_id:
+            self.take_new_timing()
+        elif running != was:
+            self._show_lines()
 
     def _after_window(self, find_timing: bool = False) -> None:
         """A window that can change the videos, the timing or the positions was closed."""
@@ -1704,6 +1728,9 @@ class CapturePanel(QWidget):
                 # The same pictures take sync points that were added or edited.
                 self._shown_timing = view
                 self._load_sync_points(view[0])
+            elif view != was and was is not None and was[1] == view[1] and not self._timing_refusal:
+                self._shown_timing = view
+                self._take_finer_timing()
             elif view != was:
                 self._replace_video_view(lambda: self._make_video_view(view))
         self._update_timing_buttons(timing)

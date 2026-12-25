@@ -479,14 +479,11 @@ class MainWindow(QMainWindow):
         if self._whole is not None:
             self._whole.start()
 
-    def _show_whole(self, capture_id: str, line: str, read: bool) -> None:
-        """Show which video is being read whole, and the finished timing on the page of its capture."""
+    def _show_whole(self, _capture_id: str, line: str, _read: bool) -> None:
+        """Show which video is being read whole; the page of its capture takes the finished timing by itself."""
         self._whole_label.setText(line)
         for widget in (self._whole_label, self._whole_stop):
             widget.setVisible(bool(line))
-        page = self._content.widget(1)
-        if read and getattr(page, "capture_id", None) == capture_id:
-            page.take_new_timing()
 
     def _show_fine(self, text: str) -> None:
         """Show how far the fine timing is, or how it ended, whatever page is open."""

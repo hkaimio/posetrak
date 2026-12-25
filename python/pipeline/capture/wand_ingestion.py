@@ -32,7 +32,7 @@ import threading
 from pipeline.capture.timing_targets import TimingTargets
 from posetrak.analysis import wand_demonstrator as demo
 from posetrak.analysis.wand_targets import keep_daemon_target
-from posetrak.analysis.whole_fallback import WholeFallback, daemon_lock
+from posetrak.analysis.whole_fallback import WholeFallback, being_read, daemon_lock
 from posetrak.db.camera_timings import camera_input, register
 from posetrak.db.file_lock import FileLock
 from posetrak.db.folder_writer import yield_to_others
@@ -96,6 +96,25 @@ def read_state(database, capture_id, root=None):
             reason="No ingestion analysis recorded",
         )
     return demo.read_json(path)
+
+
+def _alive_lock(root):
+    """The lock a daemon holds as long as it goes on with the captures whose states are in *root*."""
+    return FileLock(Path(root) / "daemon.lock")
+
+
+def running_timing(database, capture_id):
+    """``(state, what is done, percent or None)`` of a timing that a program of this computer makes, from two small files.
+
+    None when none is made, also when a daemon that has ended left one unfinished. Raises OSError or ValueError
+    while a state is being written.
+    """
+    record = read_state(database, capture_id)
+    if record["state"] in ("queued", "running") and _alive_lock(default_root(database)).taken():
+        view = timing_view(record)
+        return view["word"], " · ".join(filter(None, (view["count"], view["step"]))), view["percent"]
+    whole = being_read(database, capture_id)
+    return whole and ("Timing…", *whole)
 
 
 class NotAnalyzed(ValueError):
@@ -590,7 +609,7 @@ class WandIngestion:
         self._current = None  # captures.id of the one being analysed
         self._cancel = {}
         self._publication = asyncio.Lock()
-        self._busy = daemon_lock()
+        self._busy, self._alive = daemon_lock(), _alive_lock(self.root)
         self._whole = None  # the WholeFallback while started
         self._whole_line = (None, None)  # captures.id and line of the camera being read whole
 
@@ -621,10 +640,8 @@ class WandIngestion:
             if ended:
                 record["newest_then"] = newest
         self.root.mkdir(parents=True, exist_ok=True)
-        path = state_path(self.root, capture)
-        temporary = path.with_suffix(".tmp")
-        demo.write_json(temporary, record)
-        temporary.replace(path)
+        demo.replace_json(state_path(self.root, capture), record)
+        self._alive.acquire()  # again with the next state if a reader is just looking whether it is taken
         self._claim()
         self._publish(record)
 
@@ -854,6 +871,7 @@ class WandIngestion:
             await asyncio.to_thread(self._whole.close)
         self._whole = None
         self._busy.release()
+        self._alive.release()
 
     async def wait(self):
         await self._queue.join()

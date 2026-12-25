@@ -4,10 +4,10 @@
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtWidgets import QLabel, QProgressBar, QPushButton
 
 from app.ui.capture_steps import Action, CaptureSteps, page_state, tone_colour
 from posetrak.db.calibrations import calibration_name
@@ -181,7 +181,7 @@ def _luminance(colour):
 def test_every_tone_can_be_read_in_a_light_and_a_dark_theme(qapp, background):
     palette = QPalette()
     palette.setColor(QPalette.ColorRole.Base, QColor(background))
-    for tone in ("ok", "todo", "bad", "quiet"):
+    for tone in ("ok", "todo", "bad", "quiet", "busy"):
         low, high = sorted((_luminance(tone_colour(palette, tone)), _luminance(background)))
         assert (high + 0.05) / (low + 0.05) >= 4.5, tone
 
@@ -194,3 +194,25 @@ def test_the_colours_follow_a_changed_theme(qapp):
         palette.setColor(QPalette.ColorRole.Base, QColor(background))
         steps.setPalette(palette)
         assert any(tone_colour(palette, "todo") in label.text() for label in steps.findChildren(QLabel))
+
+
+def test_a_running_timing_has_no_button_and_leaves_the_others_alone(qapp):
+    def state(percent, what="4 of 4 cameras · reading the videos"):
+        return _state(_BRIEF, _NO_POSITIONS, running=("Timing…", what, percent))
+
+    assert [(line.level, line.buttons == ()) for line in state(45).lines] == [("busy", True), ("todo", False)]
+    assert not state(45).filled
+    assert [line.level for line in _state(running=("Queued", "", None)).lines] == ["busy"]  # not "All ready"
+    steps = CaptureSteps()
+    steps.show_state(state(None))
+    steps.show()
+    bar, = steps.findChildren(QProgressBar)
+    button = next(b for b in steps.findChildren(QPushButton) if b.text() == "Set camera positions…")
+    assert not bar.isVisible()
+    steps.show_state(state(45))
+    assert bar.isVisible() and bar.value() == 45
+    assert any("Timing… 45 %" in label.text() for label in steps.findChildren(QLabel))
+    assert button is next(b for b in steps.findChildren(QPushButton) if b.text() == "Set camera positions…")
+    steps.show_state(_state())
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert steps.findChildren(QProgressBar) == []

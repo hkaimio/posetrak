@@ -261,7 +261,7 @@ def default_output(session_path, now=None):
 
 def default_inputs(session, capture_id, *, videos=None, target_path=None, validation_windows=None,
                    quick=False):
-    """``analyze``'s request and sources as the "Create wand sync" dialog makes them.
+    """``analyze``'s request and sources as the "Timing" window makes them.
 
     Args:
         session: The session database.

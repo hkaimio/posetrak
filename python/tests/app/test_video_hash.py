@@ -7,7 +7,6 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import Qt
 
 from app.setup import video_hash
 from app.setup.video_hash import HashStatus, video_hasher
@@ -214,13 +213,13 @@ def test_wand_sync_dialog_says_why_a_camera_is_off_and_enables_it_when_checked(
     dialog = CreateWandSyncDialog(conn, tmp_path / "session.db", "capture", {"v1": "cam 1"})
     row = dialog.findChild(video_hash.VideoHashRow)
     table = dialog.video_table
-    table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
+    dialog._rows["v0"].tick.setChecked(False)
     assert "press Check files now" in table.item(1, 7).text()
 
     row.check_button.click()
     wait_until(qapp, lambda: "(50 %)" in table.item(1, 7).text())
     assert "wait until it finishes" in row.label.text() and row.cancel_button.isEnabled()
-    assert "1 file(s) are still being checked" in dialog.notice_label.text()
+    assert "wait until it finishes" in dialog._rows["v1"].text.text()
     release.set()
     wait_until(qapp, lambda: table.item(1, 7).text() == "")
 

@@ -45,7 +45,7 @@ hardware sync signal. The same video also gives camera positions (see
   others again, and their clocks stay exactly as they were. After a stop or a failure the analysis goes on
   with the cameras that are missing, also on another computer. On the command line,
   `posetrak -s DB sync analyze --capture 40` times what is not timed yet, `--camera LABEL` only that camera.
-- **Quick timing:** with a static target (a beacon), the capture computer and `sync analyze` do not read whole
+- **Quick timing:** with a static target (a beacon), the capture computer, `sync analyze` and the Timing window do not read whole
   videos. They look for the beacon in a few single pictures and read three stretches of 6 seconds: the very start,
   the very end, and one in the middle that checks the clock made from the other two. Where the beacon is hidden,
   other stretches are tried, up to six. Every frame of the video still gets its time. The state says so: *Ready ·
@@ -56,8 +56,8 @@ hardware sync signal. The same video also gives camera positions (see
   another problem. The whole video of that camera is then read by itself, while the session is open in the application
   or on the capture computer: *13_02: reading the whole video, 40 %* in the status bar and on the phone, and on the capture's page. You can go on working;
   it waits while a capture is recorded and while the computer runs on battery. Each video is tried once. To read it at once or once more:
-  `posetrak -s DB sync analyze --capture 40 --whole --camera LABEL`, or all cameras with **Time again…**
-  on the capture page. A camera timed whole keeps that timing; a later quick analysis never replaces it. A whole
+  `posetrak -s DB sync analyze --capture 40 --whole --camera LABEL`, or **Time again…** on the capture page with
+  **Read whole videos** ticked under Details in the Timing window, for all ticked cameras. A camera timed whole keeps that timing; a later quick analysis never replaces it. A whole
   timing takes the place of a quick one that was selected by itself, never of one you selected.
 - **Time a camera again:** `sync analyze --again` reads the videos although they are timed, for example after an
   update of the decoder; with `--camera LABEL` only that camera's.
@@ -291,15 +291,18 @@ code earlier, from about 0.2. The target records the acceptance with its numbers
 and the notes on the phone page repeat it for every timing made with it.
 
 **Analyze.** Store the camera readouts (above) and start the analysis without a target. The command
-line prints which target it chose and why. **Create wand sync** shows the same reason above the
-target's description:
+line prints which target it chose and why. The **Timing** window says *Using beacon: …* or *Using wand: …*, with
+**Change…** to take another one, and shows the same reason under **Details**:
 
 - *Target: the bundled T-wand (the session has no surveyed beacon target).*
 - *Looking for the markers of the session's surveyed beacon targets in the capture…* while it searches
-  five frames of each video; **Start analysis** waits for it.
+  five frames of each video; **Start** waits for it.
 - *Target chosen from the markers seen in the capture: stored target ID: 2 of its 2 markers (70, 71)
   seen.* or *… bundled T-wand target: no stored beacon target's markers seen (markers seen: …)*. A session that a
   capture daemon with a target records says *the capture daemon's target ID* instead of the T-wand.
+- At the end the window says *The capture uses this timing.*, or offers **Use this timing…** when you had selected
+  another one or this one has notes to accept.
+- When none of its markers were seen, the window says so on its page.
 - A target you typed or browsed to before the search ended is kept, and the line says which target
   the markers suggest.
 

@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Creating a wand timing from the capture panel, on a synthetic session."""
 
+from dataclasses import replace
 import json
 from pathlib import Path
+import re
 import threading
 import time
 
 import pytest
 from click.testing import CliRunner
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
 
 from app.setup.wand_sync_dialog import CreateWandSyncDialog, estimated_minutes
@@ -25,7 +26,8 @@ from posetrak.db.wand_analysis import (
     store_wand_candidate,
 )
 from tests.app.conftest import close_window, wait_until
-from tests.db.test_wand_analysis import stored_fixture  # noqa: F401 -- fixture
+from tests.db.test_wand_analysis import stored_fixture, write_bundle  # noqa: F401 -- fixture
+from tests.db.wand_fixture import make_bundle
 
 _LABELS = {"v0": "cam 0", "v1": "cam 1", "v2": "cam 2"}
 _TARGET = {"id": "wand-1", "dictionary": "DICT_4X4_1000", "markers": [{}], "banks": [{}]}
@@ -50,8 +52,40 @@ def wand(qapp, stored_fixture, tmp_path):  # noqa: F811
     dialog.close()
 
 
+def _tick(dialog, video):
+    return dialog._rows[video].tick
+
+
+def _said(dialog, video):
+    """What the page says of a camera, without its colour."""
+    return re.sub("<[^>]*>", "", dialog._rows[video].text.text())
+
+
+def _headline(dialog):
+    return re.sub("<[^>]*>", "", dialog.headline.text())
+
+
 def _configs(conn):
     return SyncConfigRepository(conn).list_capture_configs("capture")
+
+
+def _choose_another(conn, tmp_path, selected_by):
+    """Store another timing of the capture and select it, by a person ("manual") or by itself."""
+    (tmp_path / "other-media").mkdir()
+    write_bundle(tmp_path / "other", *make_bundle(tmp_path / "other-media", contradictory=True))
+    key = store_wand_candidate(conn, "capture", tmp_path / "other")
+    conn.execute("INSERT INTO capture_sync_selections(capture_id,sync_config_id,selected_by) VALUES ('capture',?,?)",
+                 (key, selected_by))
+    conn.commit()
+    return key
+
+
+def _bundle_known(monkeypatch, bundle):
+    """Let a stored timing name its bundle folder, as the service records it."""
+    from posetrak.db.wand_analysis import wand_qualification
+
+    monkeypatch.setattr("app.setup.wand_sync_dialog.wand_qualification",
+                        lambda conn, key: replace(wand_qualification(conn, key), bundle=str(bundle)))
 
 
 def _finish(qapp, dialog):
@@ -92,10 +126,14 @@ def test_shows_what_will_be_read_and_excludes_incomplete_videos(
     assert table.item(1, 2).toolTip().endswith("v1.bin") and len(table.item(1, 2).toolTip()) > 6
     assert row[4].endswith(" s") and row[6] == "unknown"
     assert row[7] == "file hash (SHA-256) not recorded; press Check files now"
-    assert table.item(1, 0).checkState() == Qt.CheckState.Unchecked
-    assert not table.item(1, 0).flags() & Qt.ItemFlag.ItemIsEnabled
+    assert not _tick(dialog, "v1").isChecked() and not _tick(dialog, "v1").isEnabled()
+    assert _said(dialog, "v1") == "⚠ file hash (SHA-256) not recorded; press Check files now"
+    assert dialog._page_check.indexOf(dialog.hash_row) >= 0  # the user has to act
     assert [v.video_id for v in dialog.chosen_videos()] == ["v0", "v2"]
-    assert "decodes 2 file(s)" in dialog.notice_label.text()
+    assert "up to 2 file(s) at once" in dialog.work_label.text()
+    assert dialog.windowTitle() == "Timing" and _headline(dialog) == "Not timed yet"
+    assert "Using wand: <b>T-wand</b>" in dialog.using_label.text()
+    assert not dialog.details._btn.isChecked() and (dialog.width(), dialog.height()) == (720, 480)
     assert dialog.target_edit.text() == str(TARGET_PATH)  # the standard wand is filled in
     assert "t-wand-six-marker" in dialog.target_label.text()
     dialog.target_edit.setText("")
@@ -107,14 +145,15 @@ def test_shows_what_will_be_read_and_excludes_incomplete_videos(
     assert "wand-1" in dialog.target_label.text()
     assert "provenance: unknown" in dialog.target_label.text()
     assert dialog.start_button.isEnabled()
-    table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
-    table.item(2, 0).setCheckState(Qt.CheckState.Unchecked)
+    _tick(dialog, "v0").setChecked(False)
+    _tick(dialog, "v2").setChecked(False)
     assert not dialog.start_button.isEnabled()
-    assert dialog.notice_label.text() == "No camera chosen."
+    assert dialog.note_label.text() == "No camera chosen."
 
     dialog.target_edit.setText(str(tmp_path / "missing.json"))
     dialog.target_edit.editingFinished.emit()
     assert "missing.json" in dialog.target_label.text()
+    assert "the file cannot be read" in dialog.using_label.text()
     dialog.close()
 
 
@@ -130,12 +169,14 @@ def test_a_static_target_refuses_cameras_whose_mode_has_no_readout(qapp, wand, t
 
     assert "WARNING: camera mode(s) mode have no readout" in dialog.target_label.text()
     assert "has no readout" in dialog.video_table.item(0, 7).text()
+    assert _said(dialog, "v0") == "⚠ no readout for its mode"
+    assert "sync readout set" in dialog._rows["v0"].text.toolTip()
     assert dialog.chosen_videos() == [] and not dialog.start_button.isEnabled()
 
     set_mode_readout(conn, "mode", 7.6)
     dialog._refresh_videos()
     dialog.target_edit.editingFinished.emit()
-    assert "Static target" in dialog.target_label.text()
+    assert "Using beacon: <b>wand-1</b>" in dialog.using_label.text()
     assert "WARNING" not in dialog.target_label.text()
     assert [v.video_id for v in dialog.chosen_videos()] == ["v0", "v1", "v2"]
 
@@ -143,6 +184,8 @@ def test_a_static_target_refuses_cameras_whose_mode_has_no_readout(qapp, wand, t
 def test_estimate_is_bounded_by_the_longest_file_and_the_workers():
     assert estimated_minutes([60.0]) == (2.5, 4.0)
     assert estimated_minutes([60.0] * 6) == (5.0, 8.0)
+    assert estimated_minutes([], quick=2) == (20 / 60, 1.0)  # whatever their length
+    assert estimated_minutes([60.0], quick=1) == (2.5, 4.0)
 
 
 def test_service_refusal_is_shown_verbatim(qapp, wand, monkeypatch):
@@ -163,15 +206,19 @@ def test_service_refusal_is_shown_verbatim(qapp, wand, monkeypatch):
     _finish(qapp, dialog)
 
     assert dialog.status.text().splitlines()[0] == "Ordered complete chapters required"
+    assert "Ordered complete chapters required" in dialog.message_label.text()
+    assert _headline(dialog) == "⚠ Not timed" and not dialog.start_button.isHidden()
     assert seen["sources"] == {"v0", "v1", "v2"}
     assert Path(output).parent / "cameras" in seen["output"].parents
     assert dialog.output_edit.text() != "" and _configs(conn) == before
     assert dialog.start_button.isEnabled()
 
 
-def test_stored_candidate_is_reported_with_shares_and_not_selected(
-        qapp, wand, monkeypatch):
+def test_a_result_does_not_take_the_place_of_a_persons_choice(
+        qapp, wand, monkeypatch, tmp_path):
     dialog, conn, bundle = wand
+    chosen = _choose_another(conn, tmp_path, "manual")
+    _bundle_known(monkeypatch, bundle)
     release = threading.Event()
 
     def analyze(session, capture_id, *, progress, **_):
@@ -188,17 +235,17 @@ def test_stored_candidate_is_reported_with_shares_and_not_selected(
     dialog.start_button.click()
     wait_until(qapp, lambda: dialog.video_table.item(0, 1).text() == "scanning 50 %")
     assert dialog.status.text() == "Decoding the videos…"
-    assert dialog.cancel_button.isEnabled() and not dialog.start_button.isEnabled()
-    assert not dialog.video_table.isEnabled()
+    assert not dialog.cancel_button.isHidden() and dialog.start_button.isHidden()
+    assert _tick(dialog, "v0").isHidden() and not dialog.target_edit.isEnabled()
     release.set()
     _finish(qapp, dialog)
 
-    (config,) = _configs(conn)
+    (config,) = [c for c in _configs(conn) if c.config_id != chosen]
     text = dialog.status.text()
     assert f"Stored timing configuration {config.config_id}." in text
-    assert "The analysis does not select it" in text and "Use this timing…" in text
+    assert dialog.note_label.text() == "The capture does not use this timing yet."
     assert "Earlier analysis old1 not compared: old format" in text
-    assert selected_wand_config_id(conn, "capture") is None
+    assert selected_wand_config_id(conn, "capture") == chosen
     assert not dialog.support.isHidden()
     table = dialog.support.camera_table
     assert [table.item(r, 0).text() for r in range(table.rowCount())] == list(_LABELS.values())
@@ -219,7 +266,30 @@ def test_stored_candidate_is_reported_with_shares_and_not_selected(
     monkeypatch.setattr("app.setup.wand_sync_dialog.SolutionsDialog.exec", choose)
     dialog.select_button.click()
     assert opened == [config.config_id] and dialog.select_button.isHidden()
-    assert "uses this timing now" in dialog.status.text()
+    assert dialog.note_label.text() == "The capture uses this timing."
+
+
+@pytest.mark.parametrize("refusal", [None, "Wand artifact identity mismatch"])
+def test_a_ready_result_is_taken_into_use_by_itself(qapp, wand, monkeypatch, refusal):
+    dialog, conn, bundle = wand
+    _bundle_known(monkeypatch, bundle)
+    monkeypatch.setattr(wand_demonstrator, "analyze", lambda session, capture_id, **_: wand_demonstrator.summary(
+        session, store_wand_candidate(session, capture_id, bundle)))
+    if refusal:
+        def refuse(*_, **__):
+            raise ValueError(refusal)
+        monkeypatch.setattr("app.setup.wand_sync_dialog.select_ready_timing", refuse)
+
+    dialog.start_button.click()
+    _finish(qapp, dialog)
+
+    (config,) = _configs(conn)
+    chosen = [tuple(r) for r in conn.execute("SELECT sync_config_id, selected_by FROM capture_sync_selections")]
+    assert chosen == ([] if refusal else [(config.config_id, "daemon")])
+    assert dialog.note_label.text() == ("The capture does not use this timing yet." if refusal else
+                                        "The capture uses this timing.")
+    assert dialog.select_button.isHidden() is (refusal is None)
+    assert (f"Not taken into use: {refusal}" in dialog.status.text()) is bool(refusal)
 
 
 def test_skipped_earlier_analysis_is_shown_while_running(wand):
@@ -261,7 +331,8 @@ def test_cancel_and_close_stop_the_job(qapp, wand, monkeypatch, stop_question, c
     _finish(qapp, dialog)
 
     assert dialog.status.text().startswith(
-        "Cancelled; nothing was stored. Wand capture cancelled\nPartial files may remain in ")
+        "Cancelled. Wand capture cancelled\nPartial files may remain in ")
+    assert _headline(dialog) == "⚠ Stopped"
     assert dialog.isVisible() is (close is None)
     assert dialog.start_button.isEnabled()
 
@@ -382,7 +453,7 @@ def test_short_memory_runs_fewer_files_at_once(qapp, wand, monkeypatch):
     monkeypatch.setattr(wand_demonstrator, "_decoder_required", lambda: None)
     monkeypatch.setattr(wand_capture, "analyze_reusable_wand_capture", run)
     dialog._update()
-    assert "Only 2 file(s) at once fit in the free memory" in dialog.notice_label.text()
+    assert "Only 2 file(s) at once fit in the free memory" in dialog.work_label.text()
 
     dialog.start_button.click()
     _finish(qapp, dialog)
@@ -393,12 +464,12 @@ def test_no_start_without_memory_for_one_file(qapp, wand, monkeypatch):
     dialog, conn, _ = wand
     monkeypatch.setattr("app.setup.wand_sync_dialog._available_memory", lambda: 2**20)
     dialog._update()
-    assert "Not enough free memory" in dialog.notice_label.text()
+    assert "Not enough free memory" in dialog.note_label.text()
     assert not dialog.start_button.isEnabled()
 
     before = _configs(conn)
     dialog._start()  # memory may run short between the last look and the click
-    assert dialog._job is None and "Not enough free memory" in dialog.status.text()
+    assert dialog._job is None and "Not enough free memory" in dialog.note_label.text()
     assert _configs(conn) == before
 
 
@@ -424,6 +495,7 @@ def test_a_stored_beacon_whose_tags_are_seen_is_filled_in(
     assert dialog.choice_label.text() == ("Target chosen from the markers seen in the capture: stored "
                                           "target beacon-70: 1 of its 1 markers (70) seen.")
     assert "beacon-70" in dialog.target_label.text() and dialog.start_button.isEnabled()
+    assert dialog.unseen_label.isHidden()
     dialog.close()
 
     monkeypatch.setattr(wand_targets, "capture_tag_ids", lambda paths, dictionaries: {51})
@@ -432,6 +504,19 @@ def test_a_stored_beacon_whose_tags_are_seen_is_filled_in(
     wait_until(qapp, lambda: dialog._tag_search is None)
     assert dialog.target_edit.text() == str(TARGET_PATH)
     assert "bundled T-wand target: no stored beacon target's markers seen" in dialog.choice_label.text()
+    assert dialog.unseen_label.isHidden()  # one of the wand's markers is seen
+    dialog.change_button.menu().aboutToShow.emit()
+    names = [action.text() for action in dialog.change_button.menu().actions()]
+    assert names == ["wand beacon-70", "wand T-wand", "From a file…"]
+    dialog.change_button.menu().actions()[0].trigger()
+    assert dialog.target_edit.text() == str(path) and "beacon-70" in dialog.using_label.text()
+    assert dialog.choice_label.text() == "Chosen manually."
+    dialog.close()
+
+    monkeypatch.setattr(wand_targets, "capture_tag_ids", lambda paths, dictionaries: set())
+    dialog = CreateWandSyncDialog(conn, tmp_path / "session.db", "capture", _LABELS)
+    wait_until(qapp, lambda: dialog._tag_search is None)
+    assert "None of its markers were seen" in dialog.unseen_label.text() and not dialog.unseen_label.isHidden()
     dialog.close()
 
 
@@ -452,3 +537,139 @@ def test_without_a_stored_beacon_the_dialog_says_it_uses_the_wand(qapp, wand):
     dialog, *_ = wand
     assert dialog.choice_label.text() == (
         "Target: the bundled T-wand (the session has no surveyed beacon target).")
+
+
+def _result(levels, reasons=(), status="ready", left_out=None, selected=True, reused=False):
+    """What the service returns for cameras of these timing levels."""
+    return dict(sync_config_id="new", selected_sync_config_id="new" if selected else None, reused=reused,
+                qualification=dict(status=status, reasons=list(reasons)),
+                cameras={c: dict(level=level) for c, level in levels.items()}, left_out=left_out or {})
+
+
+@pytest.fixture
+def finished(wand, monkeypatch, tmp_path):
+    """Shows a result in the window, as when a run over all cameras has ended: ``show(static, **result)``."""
+    dialog, *_ = wand
+    monkeypatch.setattr(dialog.support, "show_config", lambda *_: None)
+
+    class Job:
+        output = tmp_path / "none"
+
+        def wait(self):
+            pass
+
+    def show(static, videos=("v0", "v1", "v2"), **result):
+        dialog._job, dialog._phase, dialog._running, dialog._static = Job(), "run", videos, static
+        dialog._on_done(_result(**result))
+        return dialog
+
+    return show
+
+
+def test_a_capture_with_all_cameras_timed_is_green_and_offers_no_filled_button(finished):
+    cameras = [v.camera_id for v in finished(False, levels={})._videos]
+    dialog = finished(False, levels=dict.fromkeys(cameras, "fine"))
+
+    assert _headline(dialog) == "✓ Ready · 3 of 3 cameras"
+    assert [_said(dialog, v) for v in _LABELS] == ["timed"] * 3
+    assert dialog.note_label.text() == "The capture uses this timing."
+    assert dialog.select_button.isHidden() and dialog.start_button.isHidden()
+    assert not dialog.again_button.isHidden() and dialog.message_label.isHidden()
+
+    dialog.again_button.click()
+    assert dialog.again_button.isHidden() and not dialog.start_button.isHidden()
+    assert not _tick(dialog, "v0").isHidden() and len(dialog.chosen_videos()) == 3
+
+
+@pytest.mark.parametrize("static, word", [(True, "beacon"), (False, "wand")])
+def test_a_camera_without_timing_is_amber_with_its_reason(finished, static, word):
+    a, b, c = [v.camera_id for v in finished(static, levels={})._videos]
+    dialog = finished(static, levels={a: "fine", b: "none", c: "coarse"}, status="partial", selected=False,
+                      reasons=[f"{b}:domain0:beacon_not_seen_long_enough", f"{b}:none_timing", f"{c}:coarse_timing"])
+
+    assert _headline(dialog) == "⚠ 2 of 3 cameras timed"
+    assert [_said(dialog, v) for v in _LABELS] == [
+        "timed", f"⚠ not timed: saw the {word} too briefly", "timed roughly, to about 5–10 ms"]
+    assert word in dialog.message_label.text() and not dialog.message_label.isHidden()
+    assert dialog.note_label.text() == "The capture does not use this timing yet."
+    assert not dialog.select_button.isHidden()
+
+
+def test_cameras_left_out_or_not_chosen_are_not_timed(finished):
+    a, b, _ = [v.camera_id for v in finished(True, levels={})._videos]
+    dialog = finished(True, videos=("v0", "v1"), levels={a: "fine"}, left_out={b: "its clock disagrees"})
+
+    assert _headline(dialog) == "⚠ 1 of 3 cameras timed"
+    assert [_said(dialog, v) for v in _LABELS] == [
+        "timed", "⚠ not timed: its clock disagrees", "⚠ not timed: not chosen"]
+
+
+def test_a_result_that_cannot_be_used_offers_no_use(finished):
+    a, *_ = [v.camera_id for v in finished(True, levels={})._videos]
+    dialog = finished(True, levels={a: "fine"}, status="needs-attention", selected=False,
+                      reasons=["fewer_than_two_timed_cameras"])
+
+    assert _headline(dialog) == "⚠ This timing cannot be used"
+    assert dialog.select_button.isHidden() and "at least two cameras" in dialog.message_label.text()
+
+
+def test_one_bar_per_camera_counts_both_passes(wand):
+    dialog, *_ = wand
+    dialog._phase, dialog._running = "run", ("v0", "v1")
+    for percent in (50, 100, 20):
+        dialog._on_event({"stage": "decode", "video_id": "v0", "percent": percent, "passes": 2})
+
+    assert dialog._rows["v0"].bar.value() == 60 and _said(dialog, "v0") == "60 %"
+    assert _said(dialog, "v1") == "waiting" and _said(dialog, "v2") == "not chosen"
+    assert dialog._rows["v2"].bar.isHidden() and _headline(dialog) == "Timing… 30 %"
+    dialog._on_event({"stage": "finished", "video_id": "v0", "status": "fine_decoded"})
+    assert _said(dialog, "v0") == "done" and dialog._rows["v0"].bar.value() == 100
+
+
+def test_with_a_beacon_only_cameras_without_timing_are_read_unless_whole_videos_are_wanted(
+        qapp, wand, monkeypatch, tmp_path):
+    from posetrak.analysis import whole_fallback
+    from posetrak.db.mode_readouts import set_mode_readout
+
+    dialog, conn, _ = wand
+    asked = []
+
+    def readings(session, capture_id, request, sources):
+        asked.append(dialog.whole_check.isChecked())
+        return {"v0": "timed", "v1": "whole", "v2": "whole"} if asked[-1] else {
+            "v0": "timed", "v1": "quick", "v2": "quick"}
+
+    assert not dialog.whole_check.isEnabled()  # a moving wand is always read whole
+    monkeypatch.setattr(whole_fallback, "readings", readings)
+    set_mode_readout(conn, "mode", 7.6)
+    path = _target_file(tmp_path, dict(_TARGET, static=True))
+    dialog._use_target(path)
+
+    assert dialog.whole_check.isEnabled() and not dialog.whole_check.isChecked()
+    assert _said(dialog, "v0") == "timed" and _said(dialog, "v1") != "timed"
+    assert dialog.note_label.text() == "About 1 min." and "2 camera(s) quickly, 0 whole" in dialog.work_label.text()
+    dialog._update()
+    assert set(asked) == {False} and len(asked) == 1  # not looked up again without a change
+    dialog.whole_check.setChecked(True)
+    assert asked[-1] and "0 camera(s) quickly, 2 whole" in dialog.work_label.text()
+
+    seen = []
+
+    def analyze(session, capture_id, *, request, **_):
+        seen.append(request)
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(whole_fallback, "analyze", analyze)
+    dialog.start_button.click()
+    _finish(qapp, dialog)
+    assert "quick" not in seen[0]["options"] and len(seen[0]["videos"]) == 3
+
+
+def test_a_camera_that_is_read_whole_after_all_starts_its_bar_again(wand):
+    dialog, *_ = wand
+    dialog._phase, dialog._running = "run", ("v0",)
+    dialog._on_event({"stage": "finished", "video_id": "v0", "status": "not_decoded"})
+    dialog._on_event({"stage": "whole_instead", "video_id": "v0", "message": "read whole: its quick timing failed"})
+    assert _said(dialog, "v0") == "0 %"
+    dialog._on_event({"stage": "decode", "video_id": "v0", "percent": 50, "passes": 2})
+    assert _said(dialog, "v0") == "25 %"

@@ -16,7 +16,7 @@ missing, a camera without timing, missing camera positions. The filled button is
 nothing left it says **All ready**.
 
 - **gopro_02 has no timing** names the camera and the reason. The other cameras can be used all the same, also for
-  trials and tracking. **Time again…** times the cameras once more.
+  trials and tracking. **Time again…** times the cameras that have no timing yet.
 - **Timing… 45 %** stands in place of the timing lines while a timing is being made by the capture program on this
   computer, or a whole video is being read. The page takes the result by itself, once no other window of it is open,
   and stays at the moment you are looking at.

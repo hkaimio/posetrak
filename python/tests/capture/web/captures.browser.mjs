@@ -104,6 +104,17 @@ main(async () => {
   await a.see("Survey the beacon again.");
   await a.see("Retry");
   await a.see("⚠ 1 to do");
+  // What the capture is timed with, in words that hold before and after.
+  for (const beacon of [true, false]) {
+    await a.js(`window.__fetch ??= fetch; window.fetch = async (url, ...rest) => {
+      const answer = await window.__fetch(url, ...rest);
+      return /[/]captures[/][^/?]+([?]|$)/.test(url)
+        ? new Response(JSON.stringify({ ...await answer.json(), target: { id: "the-target", beacon: ${beacon}, markers: [] } })) : answer;
+    }; 0`);
+    await timing(beacon ? "Timing…" : "Queued", { active: true });
+    await a.see(`Using ${beacon ? "beacon" : "wand"}: the-target`);
+  }
+  await a.js("window.fetch = window.__fetch; 0");
   await timing("Ready", {});
   await a.see("✓ All ready");
   assert.doesNotMatch(await a.text(), /internal_reason|domain0|none_timing|null|undefined/);

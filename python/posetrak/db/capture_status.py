@@ -10,14 +10,15 @@ from __future__ import annotations
 
 import sqlite3
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 from posetrak.db.calibrations import calibration_for_capture
+from posetrak.db.manual_sync import ManualSync, listed
 from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
 from posetrak.db.wand_analysis import wand_qualification
 from posetrak.db.wand_candidates import list_wand_candidates
-from posetrak.sync.qualification_text import camera_problem, timing_words
+from posetrak.sync.qualification_text import aside_words, camera_problem, timing_words
 
 # Time map format written before the current one; no reader accepts it.
 OLD_POLICY = "policy-time-map-v1"
@@ -54,7 +55,20 @@ class TimingStatus:
     cameras: int = 0        # cameras of the capture
     words: str = ""  # a wand timing's state as it is shown everywhere; empty for a record that cannot be read
     # (label, code of qualification_text.PROBLEMS or "") of the cameras that have a video but no time in the timing.
+    # A camera with a manual sync in use, or that a person left out, is not among them.
     untimed: tuple[tuple[str, str], ...] = ()
+    manual: tuple[ManualSync, ...] = ()  # what a person said about single cameras
+    ids: dict[str, str] = field(default_factory=dict, compare=False)  # label -> camera_instances.id
+
+    @property
+    def left_out(self) -> tuple[str, ...]:
+        """Labels of the cameras that a person left out."""
+        return tuple(c.camera for c in self.manual if c.state == "left_out")
+
+    @property
+    def aside(self) -> str:
+        """The manual syncs in use and the cameras left out, as said after a count of timed cameras."""
+        return aside_words(sum(c.state == "used" for c in self.manual), self.left_out)
 
 
 @dataclass(frozen=True)
@@ -119,8 +133,10 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
     labels = _cameras(conn, capture_id)
     cameras = len(labels)
     config = capture_sync_config(conn, capture_id)
+    manual = tuple(listed(conn, capture_id))
+    said = dict(manual=manual, ids={label: key for key, label in labels.items()})
     if config is None:
-        return TimingStatus(TimingKind.NONE, cameras=cameras)
+        return TimingStatus(TimingKind.NONE, cameras=cameras, **said)
     config_id, fmt = config
     if fmt == LEGACY:
         stored = SyncConfigRepository(conn).load_legacy(config_id, consumer="capture status")
@@ -128,9 +144,9 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
         kind = TimingKind.MANUAL if timed else TimingKind.NONE
         connected = {video.camera_id for video in stored.videos}
         untimed = tuple((label, "") for key, label in labels.items() if key not in connected) if timed else ()
-        return TimingStatus(kind, config_id, fmt, cameras_timed=timed, cameras=cameras, untimed=untimed)
+        return TimingStatus(kind, config_id, fmt, cameras_timed=timed, cameras=cameras, untimed=untimed, **said)
     if fmt != POLICY:
-        return TimingStatus(TimingKind.UNREADABLE, config_id, fmt, cameras=cameras)
+        return TimingStatus(TimingKind.UNREADABLE, config_id, fmt, cameras=cameras, **said)
     try:
         record = wand_qualification(conn, config_id)
     except ValueError:
@@ -148,14 +164,17 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
         "SELECT v.camera_instance_id FROM sync_map_videos m JOIN capture_videos v ON v.id = m.shot_video_id "
         "WHERE m.sync_config_id = ?", (config_id,))]
     levels = (record.camera_levels if record else None) or {}
+    dealt = {c.camera_id for c in manual if c.state in ("used", "left_out")}
     untimed = tuple(
         (label, camera_problem(record.reasons, key, analysed=key in levels, left_out=record.left_out) if levels else "")
-        for key, label in labels.items() if key not in in_map or levels.get(key) == "none")
+        for key, label in labels.items() if (key not in in_map or levels.get(key) == "none") and key not in dealt)
     selected = conn.execute(
         "SELECT 1 FROM capture_sync_selections WHERE capture_id = ? AND sync_config_id = ?",
         (capture_id, config_id)).fetchone() is not None
-    words = "" if record is None else timing_words(record.status, record.camera_levels, bool(record.quick), cameras)
-    return TimingStatus(TimingKind.WAND, config_id, fmt, support, selected, len(in_map), cameras, words, untimed)
+    words = "" if record is None else timing_words(
+        record.status, record.camera_levels, bool(record.quick), cameras, len(record.manual), record.unwanted.values())
+    return TimingStatus(TimingKind.WAND, config_id, fmt, support, selected, len(in_map), cameras, words, untimed,
+                        **said)
 
 
 def _calibration_in_use(conn: sqlite3.Connection, capture_id: str):
@@ -222,8 +241,9 @@ def tree_label(conn: sqlite3.Connection, capture_id: str) -> str:
     if not timing.selected:
         return "no timing selected"
     if timing.untimed:
-        return f"timing {timing.cameras - len(timing.untimed)}/{timing.cameras}"
-    cameras = _cameras(conn, capture_id).keys()
+        said = sum(c.state in ("used", "left_out") for c in timing.manual)
+        return f"timing {timing.cameras - len(timing.untimed) - said}/{timing.cameras}{timing.aside}"
+    cameras = {key for label, key in timing.ids.items() if label not in timing.left_out}
     covered = len(_calibration_in_use(conn, capture_id)[1] & cameras)
     if not covered:
         return "no calibration"

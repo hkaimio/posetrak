@@ -40,6 +40,7 @@ DOCUMENTED_TABLES = [
     ("session_schema.sql", "capture_import_rows"),
     ("session_schema.sql", "camera_timings"),
     ("session_schema.sql", "fine_timing_blocks"),
+    ("session_schema.sql", "manual_syncs"),
     ("session_schema.sql", "capture_folder_writes"),
     ("session_schema.sql", "camera_recordings"),
     ("session_schema.sql", "recording_chapters"),

@@ -25,6 +25,7 @@ import psutil
 
 from posetrak.db import camera_timings, file_lock
 from posetrak.db.folder_writer import yield_to_others
+from posetrak.db.manual_sync import left_out_cameras
 from posetrak.db.wand_analysis import list_wand_videos, select_ready_timing, wand_qualification
 from posetrak.sync.qualification_text import whole_helps
 
@@ -314,7 +315,8 @@ class WholeFallback(threading.Thread):
                     if version == seen or held() or not only.acquire():
                         continue
                     try:
-                        found = waiting(session, self._stopped | _tried(self._path).keys())
+                        found = [r for r in waiting(session, self._stopped | _tried(self._path).keys())
+                                 if r.camera_id not in left_out_cameras(session, r.capture_id)]
                         if found:
                             self._read(found[0])
                         else:

@@ -360,6 +360,10 @@ The window behind **Wand video…** chooses the wand the capture was timed with,
 wand from its file, and says in one line whether the result is good and what to do if not. Confirming the floor or
 excluding a stop no longer reads the videos again. See [the steps](user-guide/wand-extrinsics.md#steps).
 
+A camera that the beacon could not time can be synced manually with a timed one, or left out:
+**Other ways** in the camera's line on the capture page, or `posetrak sync link` and `posetrak sync leave-out`. See
+[Manual sync of one camera](user-guide/synchronizing-videos.md#manual-sync-of-one-camera).
+
 Manual timing is still available. The following do **not** work on a capture with wand timing:
 
 - more than one video file per camera (long recordings split into chapters), for pose detection
@@ -452,7 +456,7 @@ kept beside the new ones: change scripts that use them.
     before. The first line printed says which session is used. See
     [Recording a session](user-guide/recording-a-session.md).
   - A Hero11 is started and stopped over Bluetooth (`posetrak-capture pair LABEL` links it); its
-    videos are copied by hand. An Insta360 Ace Pro 2 is started and stopped through an ESP32 board
+    videos are copied manually. An Insta360 Ace Pro 2 is started and stopped through an ESP32 board
     on USB that acts as its remote (`method = "insta360_ble"` and `serial_port` in the camera's
     configuration).
   - A capture can be given a name and comments in the web UI. A capture whose copy stopped halfway

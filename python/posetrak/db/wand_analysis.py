@@ -5,7 +5,7 @@
 from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import math
@@ -18,6 +18,7 @@ from posetrak.sync.from_analysis import fingerprint
 from posetrak.sync.values import NATIVE_VIEWS
 from posetrak.sync.wand_qualification import LEVELS, qualify_wand_candidate, selects_itself
 from .db import check_video_calibration_orientation
+from .manual_sync import left_out_cameras, manual_cameras, renew
 from .time_maps import import_time_map, import_time_map_result
 from .sync_repository import SyncConfigRepository, base_timing, resolve_config_id
 from .video_hashes import verified_sha256
@@ -642,6 +643,8 @@ class WandQualification:
     camera_levels: dict | None = None  # camera id -> fine, coarse or none; None in older records
     quick: frozenset[str] = frozenset()  # ids of the cameras timed from a few stretches of their videos
     left_out: tuple[str, ...] = ()  # ids of the cameras analysed with the others, but kept out of the timing
+    manual: frozenset[str] = frozenset()  # ids of the cameras with a manual sync, which camera_levels does not time
+    unwanted: dict[str, str] = field(default_factory=dict)  # id -> label of the cameras a person left out
 
 
 def wand_qualification(session, config_id):
@@ -650,7 +653,7 @@ def wand_qualification(session, config_id):
     A version with fine stretches has that of the timing it was made from. A stored record that fails its
     integrity checks raises ValueError.
     """
-    config_id = base_timing(session, config_id)
+    asked, config_id = config_id, base_timing(session, config_id)
     if session.execute(
         "SELECT 1 FROM sync_wand_analyses WHERE sync_config_id=?", (config_id,)
     ).fetchone() is None:
@@ -667,6 +670,9 @@ def wand_qualification(session, config_id):
         record.get("camera_levels"),
         _quick_cameras(record),
         tuple(stored["manifest"].get("offline_admission", {}).get("left_out", {})),
+        manual_cameras(session, asked),
+        {c: label for c, label in left_out_cameras(session, stored["manifest"]["capture_id"]).items()
+         if record.get("camera_levels", {}).get(c, "none") == "none"},
     )
 
 
@@ -785,6 +791,7 @@ def select_wand_candidate(
             "sync_config_id=excluded.sync_config_id,selected_by=excluded.selected_by",
             (capture_id, config_id, selected_by),
         )
+        renew(session, capture_id, config_id)
     if return_details or qualification["status"] == "partial":
         return dict(
             sync_config_id=config_id,
@@ -905,7 +912,8 @@ def stored_timings(session, capture_id):
             record = WandQualification("unreadable", (str(error),), None, None)
         result.append(StoredTiming(key, name, record.status, record.reasons, key == selected,
                                    "carried" in json.loads(raw), record.bundle,
-                                   timing_words(record.status, record.camera_levels, bool(record.quick), cameras)))
+                                   timing_words(record.status, record.camera_levels, bool(record.quick), cameras,
+                                                len(record.manual), record.unwanted.values())))
     return result
 
 

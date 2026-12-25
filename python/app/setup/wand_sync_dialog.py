@@ -34,10 +34,13 @@ from posetrak.analysis.wand_first_pass import first_pass_dir
 from posetrak.analysis import wand_targets
 from posetrak.data.wand import TARGET_PATH
 from posetrak.db.capture_status import TimingKind, timing_status
+from posetrak.db.manual_sync import dealt_with
 from posetrak.db.wand_analysis import (
     list_wand_videos, select_ready_timing, selected_wand_config_id, timing_request, wand_qualification,
 )
-from posetrak.sync.qualification_text import camera_problem, explain, level_lines, problem_words, state_word
+from posetrak.sync.qualification_text import (
+    LEFT_OUT_WORD, MANUAL_WORD, aside_words, camera_problem, explain, level_lines, problem_words, state_word,
+)
 
 _WORKERS = 3  # camera files decoded at once when memory allows; the service default
 # Analysis time of one camera file as a multiple of its duration.
@@ -159,6 +162,7 @@ class CreateWandSyncDialog(QDialog):
         self._capture_id = capture_id
         self._labels = camera_labels
         self._videos = list_wand_videos(conn, capture_id)
+        self._dealt = dealt_with(conn, capture_id)  # camera id -> "manual sync" or "left out"
         self._target = None  # (target, options) of the chosen file
         self._static = False  # the chosen target stays still: cameras need their mode's readout
         self._job = None
@@ -382,13 +386,17 @@ class CreateWandSyncDialog(QDialog):
         self.headline.setText(self._marked(tone) + escape(text))
 
     def _show_timed(self, levels):
-        """The headline of a timing that can be used, green only when every camera with a video is timed."""
-        cameras = {v.camera_id for v in self._videos}
-        timed = sum(levels.get(c, "none") != "none" for c in cameras)
-        if timed == len(cameras):
-            self._show_headline(f"Ready · {timed} of {timed} cameras", "ok")
+        """The headline of a timing that can be used, green only when no camera with a video is left to deal with:
+        each is timed, has a manual sync or is left out."""
+        cameras = {v.camera_id: self._labels.get(v.video_id, v.camera_id) for v in self._videos}
+        rest = [c for c in cameras if levels.get(c, "none") == "none"]
+        timed, dealt = len(cameras) - len(rest), [self._dealt.get(c) for c in rest]
+        aside = aside_words(dealt.count(MANUAL_WORD),
+                            [cameras[c] for c, word in zip(rest, dealt) if word == LEFT_OUT_WORD])
+        if None in dealt:
+            self._show_headline(f"{timed} of {len(cameras)} cameras timed{aside}", "todo")
         else:
-            self._show_headline(f"{timed} of {len(cameras)} cameras timed", "todo")
+            self._show_headline(f"Ready · {timed} of {len(cameras)} cameras{aside}", "ok")
 
     def _show_state(self):
         """The headline before a run: the timing that the capture has."""
@@ -435,7 +443,7 @@ class CreateWandSyncDialog(QDialog):
             tick = self._rows[key].tick
             tick.blockSignals(True)
             if problems or self._problems.get(key, "new"):  # else the user's tick stays
-                tick.setChecked(not problems)
+                tick.setChecked(not problems and self._dealt.get(video.camera_id) != LEFT_OUT_WORD)
             tick.setEnabled(not problems)
             tick.blockSignals(False)
             self._problems[key] = "; ".join(
@@ -456,7 +464,8 @@ class CreateWandSyncDialog(QDialog):
             row.bar.setValue(self._percent(key))
             if self._phase == "choose":
                 duration = video.duration_s
-                text, tone = ((self._problems[key], "todo") if self._problems[key] else
+                text, tone = ((self._dealt[video.camera_id], "") if video.camera_id in self._dealt else
+                              (self._problems[key], "todo") if self._problems[key] else
                               ("timed", "") if self._plan.get(key) == "timed" else
                               ("" if duration is None else f"{duration:.0f} s", ""))
             elif self._phase == "done":
@@ -480,6 +489,7 @@ class CreateWandSyncDialog(QDialog):
         table = self.video_table
         progress = {v.video_id: table.item(r, _PROGRESS).text() for r, v in enumerate(self._videos)}
         self._videos = list_wand_videos(self._conn, self._capture_id)
+        self._dealt = dealt_with(self._conn, self._capture_id)
         self._fill_videos()
         for r, video in enumerate(self._videos):
             table.item(r, _PROGRESS).setText(progress.get(video.video_id, ""))
@@ -734,8 +744,9 @@ class CreateWandSyncDialog(QDialog):
         reasons, left_out = qualification["reasons"], result.get("left_out", {})
         levels = {c: v.get("level", "fine") for c, v in result["cameras"].items()}
         usable = qualification["status"] in ("ready", "partial")
+        self._dealt = dealt_with(self._conn, self._capture_id)
         self._outcome = {v.video_id: self._camera_words(v.camera_id, levels, left_out, reasons, usable)
-                         for v in self._videos if v.video_id in self._running}
+                         for v in self._videos if v.video_id in self._running or v.camera_id in self._dealt}
         self._end_job("done")
         names = camera_names(self._conn)
         lines = [
@@ -776,6 +787,8 @@ class CreateWandSyncDialog(QDialog):
     def _camera_words(self, camera, levels, left_out, reasons, usable):
         """(words, tone) of what came of a camera."""
         level = levels.get(camera, "none")
+        if level == "none" and camera in self._dealt:
+            return self._dealt[camera], ""
         why = left_out.get(camera) or problem_words(
             camera_problem(reasons, camera, analysed=True, left_out=()), 1, self._static).removeprefix("it ")
         if camera in left_out or level == "none":

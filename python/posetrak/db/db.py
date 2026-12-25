@@ -39,7 +39,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 32
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 113
+SESSION_SCHEMA_VERSION: Final[int] = 114
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -1490,6 +1490,19 @@ def _migrate_session_v112_to_v113(conn: sqlite3.Connection) -> None:
     """
     conn.executescript((_DB_DIR / "migrations" / "067_fine_timing_blocks.sql").read_text(encoding="utf-8"))
     _set_schema_version(conn, 113)
+    conn.commit()
+
+
+def _migrate_session_v113_to_v114(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 113 to 114.
+
+    v114 adds manual_syncs. See 068_manual_syncs.sql.
+
+    Args:
+        conn: Open session connection at schema version 113.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "068_manual_syncs.sql").read_text(encoding="utf-8"))
+    _set_schema_version(conn, 114)
     conn.commit()
 
 
@@ -3853,6 +3866,9 @@ def open_session(
         actual = 112
     if actual == 112:
         _migrate_session_v112_to_v113(conn)
+        actual = 113
+    if actual == 113:
+        _migrate_session_v113_to_v114(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     from posetrak.db.moved_session import follow_move
 

@@ -172,10 +172,10 @@ def resolve_config_id(connection, config_id):
 
 
 def _clocks(connection, config_id):
-    """{video id: its stored clock models} of a timing."""
+    """{video id: its stored clock models} of the videos a timing has a clock for."""
     clocks = {}
     for video, payload in connection.execute(
-            "SELECT v.shot_video_id,m.payload_json FROM sync_map_videos v LEFT JOIN sync_clock_models m "
+            "SELECT v.shot_video_id,m.payload_json FROM sync_map_videos v JOIN sync_clock_models m "
             "ON m.sync_config_id=v.sync_config_id AND m.shot_video_id=v.shot_video_id "
             "WHERE v.sync_config_id=? ORDER BY v.shot_video_id,m.payload_json", (config_id,)):
         clocks.setdefault(video, []).append(payload)

@@ -53,6 +53,7 @@ from posetrak.db.capture_json import TIMING_DIR, read as read_capture_json
 from posetrak.db.db import SESSION_SCHEMA_VERSION, create_session, open_session
 from posetrak.db.deletion import RULES, _Unlink
 from posetrak.db.manage_subject import implied_numbers, shown_otherwise
+from posetrak.db.manual_sync import renew
 from posetrak.db.transfer_plan import (
     REGISTRY_TABLES, RootSelection, _current_foreign_keys, build_plan,
 )
@@ -60,7 +61,9 @@ from posetrak.db.transfer_writer import copy_tables
 from posetrak.db.trial_export import open_source_readonly
 from posetrak.db.video_hashes import verified_sha256
 from posetrak.db.video_indexes import TABLES as INDEX_TABLES, copy_indexes, read_bound_indexes
-from posetrak.db.wand_analysis import _supersedes, adopt_wand_analysis, load_wand_analysis
+from posetrak.db.wand_analysis import (
+    _supersedes, adopt_wand_analysis, load_wand_analysis, selected_wand_config_id,
+)
 from posetrak.sync.wand_qualification import selects_itself
 
 FILE_NAME = "capture.db"
@@ -68,6 +71,7 @@ FILE_NAME = "capture.db"
 #: Rows a person can change or delete, compared one by one: table -> the columns compared, None for all.
 ITEMS: dict[str, tuple[str, ...] | None] = {
     "captures": None, "capture_videos": None, "capture_events": None, "capture_bookmarks": None,
+    "manual_syncs": None,
     "capture_segmentation_hints": None, "trials": None, "trial_sync_config_pointers": None,
     "capture_persons": None, "capture_objects": None, "session_cameras": None,
     "scene_marker_bodies": None, "sync_anchors": None, "sync_anchor_observations": None,
@@ -134,7 +138,7 @@ _LOCAL = frozenset({"session_id", "capture_number", "file_path", "verify_status"
 DAMAGED = "the file's content is not the recorded video's (SHA-256 differs)"
 _WORDS = {
     "captures": "capture", "capture_videos": "video", "capture_events": "camera event",
-    "capture_bookmarks": "bookmark", "capture_persons": "person", "capture_objects": "prop",
+    "capture_bookmarks": "bookmark", "manual_syncs": "manual sync", "capture_persons": "person", "capture_objects": "prop",
     "capture_segmentation_hints": "split point", "extrinsic_calibrations": "camera calibration",
     "sync_configs": "timing", "detection_runs": "detection run", "tracking_runs": "tracking run",
     "pose_observation_sequences": "observation sequence", "pose_observation_edits": "keypoint edit",
@@ -546,6 +550,8 @@ class _Import:
         self._indexes()
         self._timings()
         self._selection()
+        if selected := selected_wand_config_id(self.session, self.merge.capture_id):
+            renew(self.session, self.merge.capture_id, selected)
         if unknown := set(self.use_folder) - self.used_keys - {"all"}:
             raise ValueError(f"Nothing in the folder differs under {', '.join(sorted(unknown))}.")
         self.session.executemany(

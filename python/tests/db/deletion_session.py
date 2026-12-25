@@ -48,6 +48,7 @@ def _capture(conn, p, number):
     row(conn, "camera_timings", id=f"{p}-timing", video_id=video, mode="whole", status="fine_decoded")
     row(conn, "fine_timing_blocks", camera_timing_id=f"{p}-timing", block=1)
     row(conn, "capture_folder_writes", capture_id=capture)
+    row(conn, "manual_syncs", capture_id=capture, camera_instance_id=f"{p}-other", video_id=video, updated_at="t")
     row(conn, "capture_segmentation_hints", id=f"{p}-hint", capture_id=capture, shot_video_id=video)
     row(conn, "capture_video_indexes", capture_video_id=video, index_id="index", location_id="location")
     row(conn, "sync_configs", id=sync, shot_id=capture)

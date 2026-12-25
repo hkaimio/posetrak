@@ -604,6 +604,20 @@ def test_cameras_left_out_or_not_chosen_are_not_timed(finished):
         "timed", "⚠ not timed: its clock disagrees", "⚠ not timed: not chosen"]
 
 
+def test_a_camera_a_person_dealt_with_is_not_missing(finished, monkeypatch):
+    a, b, c = [v.camera_id for v in finished(True, levels={})._videos]
+    dealt = {b: "manual sync"}
+    monkeypatch.setattr("app.setup.wand_sync_dialog.dealt_with", lambda *_: dealt)
+    result = dict(videos=("v0", "v1"), levels={a: "fine", b: "none"}, reasons=[f"{b}:none_timing"])
+    dialog = finished(True, **result)
+    assert _headline(dialog) == "⚠ 1 of 3 cameras timed, 1 manual sync"
+    assert [_said(dialog, v) for v in _LABELS] == ["timed", "manual sync", "⚠ not timed: not chosen"]
+    dealt[c] = "left out"
+    dialog = finished(True, **result)
+    assert _headline(dialog) == f"✓ Ready · 1 of 3 cameras, 1 manual sync, {_LABELS['v2']} left out"
+    assert _said(dialog, "v2") == "left out"
+
+
 def test_a_result_that_cannot_be_used_offers_no_use(finished):
     a, *_ = [v.camera_id for v in finished(True, levels={})._videos]
     dialog = finished(True, levels={a: "fine"}, status="needs-attention", selected=False,

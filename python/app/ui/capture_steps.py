@@ -16,7 +16,9 @@ from html import escape
 
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QPalette
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QToolButton, QVBoxLayout, QWidget,
+)
 
 from posetrak.db.capture_status import OLD_POLICY, CaptureStatus, PositionsStatus, TimingKind, TimingStatus
 from posetrak.db.missing_videos import CaptureCamera, summary
@@ -35,15 +37,20 @@ class Action(Enum):
     OPEN_CALIBRATIONS = "open calibrations"    # open it
     REVIEW_RESULT = "review result"
     DISMISS = "dismiss"
+    MANUAL_SYNC = "manual sync"  # of one camera
+    REMOVE_SYNC = "remove manual sync"
+    LEAVE_OUT = "leave out"
+    USE_CAMERA = "use camera"
 
 
 @dataclass(frozen=True)
 class Button:
     label: str
-    action: Action
+    action: Action | None
     primary: bool = False
     disabled: str = ""  # why it cannot be used
     cameras: tuple[str, ...] = ()  # camera_instances.id of the cameras it is about
+    menu: tuple[Button, ...] = ()  # what it offers instead of an action of its own
 
 
 @dataclass(frozen=True)
@@ -72,6 +79,7 @@ class PageState:
     videos: Detail
     timing: Detail
     positions: Detail
+    cameras: tuple[Detail, ...] = ()  # below the timing: what a person said about single cameras
 
     @property
     def filled(self) -> bool:
@@ -118,7 +126,30 @@ def _timing_lines(timing: TimingStatus, refusal: str, beacon: bool, missing: set
              else Button("Time again…", Action.FIND_TIMING))
     untimed = _grouped(pair for pair in timing.untimed if pair[0] not in missing)
     return [Line("todo", f"{', '.join(names)} {'has' if len(names) == 1 else 'have'} no timing",
-                 problem_words(code, len(names), beacon), (again,)) for code, names in untimed.items()]
+                 problem_words(code, len(names), beacon),
+                 (again, _other_ways(names, timing.ids)) if timing.kind is TimingKind.WAND else (again,))
+            for code, names in untimed.items()]
+
+
+def _other_ways(labels: list[str], ids: dict[str, str]) -> Button:
+    """What else can be done about cameras that the beacon or wand did not time."""
+    one = len(labels) == 1
+    return Button("Other ways", None, menu=tuple(
+        Button(text, action, cameras=(ids.get(label, label),)) for label in labels for text, action in (
+            ("Manual sync…" if one else f"Manual sync of {label}…", Action.MANUAL_SYNC),
+            ("Leave out" if one else f"Leave {label} out", Action.LEAVE_OUT))))
+
+
+def _camera_details(timing: TimingStatus) -> tuple[Detail, ...]:
+    """A row for each camera with a manual sync or left out, with the way to take that back."""
+    def buttons(camera):
+        me = (camera.camera_id,)
+        if camera.state == "left_out":
+            return (Button(f"Use {camera.camera}", Action.USE_CAMERA, cameras=me),)
+        change = (Button("Change…", Action.MANUAL_SYNC, cameras=me),) if camera.state != "beacon" else ()
+        return (*change, Button("Remove", Action.REMOVE_SYNC, cameras=me)) if camera.moments else ()
+
+    return tuple(Detail("", camera.camera, camera.words, buttons=buttons(camera)) for camera in timing.manual)
 
 
 def _positions_lines(positions: PositionsStatus, dismissed: bool, panel_open: bool) -> list[Line]:
@@ -194,22 +225,25 @@ def page_state(status: CaptureStatus, *, refusal: str = "", dismissed: bool = Fa
     """
     timing, positions = status.timing, status.positions
     missing = {c.label for c in cameras or () if c.is_missing}
+    # A camera left out of the timing is not tracked with, so nothing waits for its position either.
+    placed = replace(positions, missing=tuple(label for label in positions.missing if label not in timing.left_out))
     lines = [*_video_lines(cameras or [], unreadable or {}),
              *([Line("busy", running[0], running[1], percent=running[2])] if running else
                _timing_lines(timing, refusal, target is None or target["beacon"], missing)),
-             *_positions_lines(positions, dismissed, panel_open)]
+             *_positions_lines(placed, dismissed, panel_open)]
     if export_problem:
         lines.append(Line("todo", "Not exported", export_problem))
     if not lines:
         lines = [Line("quiet", "Looking at the videos…") if looking else
-                 Line("ok", "All ready") if timing.cameras else Line("quiet", "No videos")]
+                 Line("ok", "All ready", timing.aside.removeprefix(", ")) if timing.cameras else Line("quiet", "No videos")]
     # With the panel open its own button is the next thing to do.
     if lines[0].buttons and not (panel_open and lines[0].buttons[0].action is Action.CHANGE_CALIBRATION):
         first, *others = lines[0].buttons
         lines[0] = replace(lines[0], buttons=(replace(first, primary=True), *others))
     videos = Detail("Videos", summary(cameras) if cameras else f"{timing.cameras} cameras",
                     buttons=(Button("Missing videos…", Action.FIND_VIDEOS),))
-    return PageState(tuple(lines), videos, _timing_detail(timing, target), _positions_detail(positions, panel_open))
+    return PageState(tuple(lines), videos, _timing_detail(timing, target), _positions_detail(positions, panel_open),
+                     _camera_details(timing))
 
 
 _PRIMARY_STYLE = (
@@ -292,7 +326,8 @@ class CaptureSteps(QFrame):
             return self._show_progress()
         self._lines = self._replaced(self._lines, [self._line(line) for line in state.lines])
         self._parts = [self._replaced(self._parts[0], [self._detail(state.videos)]),
-                       self._replaced(self._parts[1], [self._detail(state.timing), self._detail(state.positions)])]
+                       self._replaced(self._parts[1], [
+                           self._detail(d) for d in (state.timing, *state.cameras, state.positions)])]
         self._keep_height()
 
     def _show_details(self, shown: bool) -> None:
@@ -390,5 +425,11 @@ class CaptureSteps(QFrame):
             set_primary(button, spec.primary)
             button.setEnabled(not spec.disabled)
             button.setToolTip(spec.disabled)
-            button.clicked.connect(lambda _checked=False, s=spec: self.requested.emit(s.action, s.cameras))
+            if spec.menu:
+                menu = QMenu(button)
+                for item in spec.menu:
+                    menu.addAction(item.label, lambda i=item: self.requested.emit(i.action, i.cameras))
+                button.setMenu(menu)
+            else:
+                button.clicked.connect(lambda _checked=False, s=spec: self.requested.emit(s.action, s.cameras))
             row.addWidget(button)

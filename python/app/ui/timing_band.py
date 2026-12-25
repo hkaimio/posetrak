@@ -12,14 +12,18 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QStyle, Q
 from app.fine_timing import FineTimingJob
 from posetrak.db.bookmark_time import bookmark_times
 from posetrak.db.capture_plans import get_plan
+from posetrak.db.manual_sync import left_out_cameras
 from posetrak.db.trial_sync import capture_camera_labels
+from posetrak.sync.qualification_text import MANUAL_WORD, aside_words
 
 _LANE_PX = 6  # height of one camera's line
 _MARK_PX = 6  # half the width of a bookmark's mark, and how near to it the pointer has to be
 FINE, WHOLE, QUICK, NO_TIMING, NO_VIDEO = "fine", "whole video", "quick", "no timing", "no video"
+_BEAD_PX = 4  # a manual sync is drawn as beads of this width, as far apart
 # Told apart also without red and green, by lightness and by height: a quick timing is half as high as the
-# others, and no timing is a dashed line. All stand out from a light and from a dark window.
-_COLOURS = {FINE: QColor("#12804a"), WHOLE: QColor("#4a98dc"), QUICK: QColor("#cf8a00"), NO_TIMING: QColor("#8a8a8a")}
+# others, a manual sync is a row of beads, and no timing is a dashed line. All stand out from a light and from a dark window.
+_COLOURS = {FINE: QColor("#12804a"), WHOLE: QColor("#4a98dc"), QUICK: QColor("#cf8a00"), NO_TIMING: QColor("#8a8a8a"),
+            MANUAL_WORD: QColor("#b432f2")}
 
 
 class _AlongBar(QWidget):
@@ -75,6 +79,12 @@ class _Lanes(_AlongBar):
                 painter.setPen(QPen(_COLOURS[NO_TIMING], 1, Qt.PenStyle.DashLine))
                 painter.drawLine(left, top + height // 2, right, top + height // 2)
             for video in filter(None, videos):
+                if video.manual:
+                    x, end = self._x(video.span[0]), self._x(video.span[1])
+                    while x < end:
+                        painter.fillRect(QRectF(x, top, min(_BEAD_PX, end - x), height), _COLOURS[MANUAL_WORD])
+                        x += 2 * _BEAD_PX
+                    continue
                 for (a, b), kind in ((video.span, WHOLE if video.whole else QUICK), *((f, FINE) for f in video.fine)):
                     x, gap = self._x(a), height // 2 if kind == QUICK else 0
                     painter.fillRect(QRectF(x, top + gap, max(self._x(b) - x, 1), height - gap), _COLOURS[kind])
@@ -166,8 +176,10 @@ class TimingBand(QWidget):
         self.cameras = {}
         if timings is not None:
             found = {t.video_id: t for t in timings if t.span}
+            left_out = left_out_cameras(self._conn, self._capture_id).values()
             for video, label in capture_camera_labels(self._conn, self._capture_id).items():
-                self.cameras.setdefault(label, []).append(found.get(video))
+                if video in found or label not in left_out:
+                    self.cameras.setdefault(label, []).append(found.get(video))
         self.lanes.setFixedHeight(max(1, len(self.cameras) * _LANE_PX))
         self.setVisible(timings is not None)
         self.lanes.update()
@@ -179,6 +191,8 @@ class TimingBand(QWidget):
             there = [v for v in videos if v and v.span[0] <= time_s <= v.span[1]]
             if not there:
                 return NO_TIMING if None in videos else NO_VIDEO
+            if there[0].manual:
+                return MANUAL_WORD
             return FINE if any(a <= time_s <= b for v in there for a, b in v.fine) else WHOLE if there[0].whole else QUICK
 
         return {label: state(videos) for label, videos in self.cameras.items()}
@@ -195,7 +209,8 @@ class TimingBand(QWidget):
             states = Counter(self.states_at(self.slider.value() / 1000).values())
             best = next((s for s in (FINE, WHOLE, QUICK) if states[s]), None)
             there = states.total() - states[NO_VIDEO]
-            text = f"{best.capitalize()}: {states[best]} of {there} cameras" if best else "No timing here"
+            text = (f"{best.capitalize()}: {states[best]} of {there} cameras" if best else "No timing here") + aside_words(
+                states[MANUAL_WORD], ())
         self.status.setText(text)
         self.stop_button.setVisible(reading)
         self.stop_button.setEnabled(reading and text != "Stopping…")

@@ -57,7 +57,7 @@ from posetrak.db.detection_producers import policy_run_span, run_sequence_camera
 from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.trial_sync import cameras_with_extrinsics
 from posetrak.sync.policy_frames import PolicyFrames, require_detection_sources
-from posetrak.sync.qualification_text import support_word
+from posetrak.sync.qualification_text import MANUAL_REASON, MANUAL_WORD, support_word
 
 
 @dataclass
@@ -224,7 +224,7 @@ class SegmentCropPanel(QWidget):
             self._info_label.setText(f"{svid[:8]} t{tid} f{frame_idx}{person_str}")
             return
         estimate = self._frames.time_of_ordinal(svid, frame_idx)
-        timing = (f"{estimate.time_s:.3f} s · {support_word(estimate.support_kind)}" if estimate.usable
+        timing = (f"{estimate.time_s:.3f} s · {support_word(estimate.support_kind, estimate.reason)}" if estimate.usable
                   else f"no time: {estimate.reason}")
         self._info_label.setText(
             f"{self._labels.get(svid, svid)} t{tid} f{frame_idx}{person_str}\n{timing}")
@@ -676,7 +676,7 @@ class StitcherPanel(QWidget):
                       "not overwrite" if isinstance(error, AssignmentsExist) else str(error))
             QMessageBox.warning(
                 self, "Auto-assign",
-                f"Auto-assign refused: {reason}.\n\nAssign by hand instead: select a track "
+                f"Auto-assign refused: {reason}.\n\nAssign manually instead: select a track "
                 "segment, choose the person and press “Assign”.")
             return
         if not result.rows:
@@ -727,11 +727,11 @@ class StitcherPanel(QWidget):
                 if camera is None:
                     lines.append(f"    {info['label']}: no observations")
                     continue
-                long_gap = sum(
-                    self._frames.time_of_ordinal(video_id, n).support_kind == "unqualified"
-                    for n in camera.ordinals)
-                line = (f"    {info['label']}: {len(camera.ordinals)} frames "
-                        f"({long_gap} with their time estimated over a long gap)")
+                times = [self._frames.time_of_ordinal(video_id, n) for n in camera.ordinals]
+                manual = any(str(t.reason) == MANUAL_REASON for t in times)
+                long_gap = sum(t.support_kind == "unqualified" for t in times)
+                line = (f"    {info['label']}: {len(times)} frames "
+                        f"({MANUAL_WORD if manual else f'{long_gap} with their time estimated over a long gap'})")
                 if camera.camera_id not in placed:
                     line += " · no extrinsics: the tracker refuses a sequence with this camera"
                 lines.append(line)
@@ -767,7 +767,8 @@ class StitcherPanel(QWidget):
                 continue
             part = f"{info['label']}: {frame}"
             if self._frames is not None:
-                part += f" ({support_word(self._frames.time_of_ordinal(svid, frame).support_kind)})"
+                estimate = self._frames.time_of_ordinal(svid, frame)
+                part += f" ({support_word(estimate.support_kind, estimate.reason)})"
             parts.append(part)
         self._status_label.setText("  |  ".join(parts))
 

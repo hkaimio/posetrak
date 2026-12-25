@@ -97,6 +97,23 @@ the work says so and goes on.
 
 If a camera gets another clock later, its stored readings are compared with that clock without decoding.
 
+### Manual sync of one camera
+
+`posetrak/db/manual_sync.py` puts a camera that the beacon did not time on the clock of one that it did, from pictures
+a person found to show the same moments. `manual_syncs` keeps the moments and no clock. The clock is in a version of
+the timing, as fine timing makes them, whose provenance lists the manual syncs under `manual_sync`; the clocks of
+the other cameras are copied unchanged. Its model has `source_kind` `manual`, and its frames are `unqualified` with the
+reason `manual_sync`, which every display turns into the words "manual sync". No uncertainty is stored.
+
+- **Rate.** Cameras run within some 20 ppm of their nominal rate, while a picture is off by up to half a frame. Over
+  a minute, a line through two moments would make the rate wrong by 70 ppm. So the rate is drawn towards the nominal
+  one, by half when the moments are about 200 s apart.
+- **It follows the timing.** `select_wand_candidate`, the import of a capture and fine timing make the version again
+  from the stored moments, for each new timing and on the finer clock of the other camera. A camera that has a clock
+  of its own in the new timing keeps that one, and the moments wait.
+- **Left out.** `manual_syncs.left_out` says that a camera is not to be timed. It has no time then, so neither
+  detection nor tracking uses it.
+
 Request and source JSON use the existing capture-wide native adapter contracts, described in
 [Reusable wand integration](../roadmap/features/wand-analysis-contract.md).
 The request specifies the measured target and decode profile plus native camera models and video

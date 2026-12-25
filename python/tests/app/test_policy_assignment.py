@@ -142,7 +142,7 @@ def test_auto_assign_shows_the_service_refusal(editor, messages):
     before = dict(stitcher._assignments)
     stitcher._auto_btn.click()  # the stored rows make the real service refuse
     assert messages[-1].startswith("Auto-assign refused: this detection run already has stored")
-    assert "Assign by hand" in messages[-1] and "--" not in messages[-1]
+    assert "Assign manually" in messages[-1] and "--" not in messages[-1]
     assert "detect assign" not in stitcher._auto_btn.toolTip()
     assert stitcher._assignments == before and not stitcher.is_dirty
 

@@ -25,6 +25,7 @@ from posetrak.analysis.native_video import (
 )
 from posetrak.db import camera_timings
 from posetrak.db.db import SESSION_SCHEMA_VERSION
+from posetrak.db.manual_sync import dealt_with
 from posetrak.db.wand_analysis import (
     _bindings,
     _transaction,
@@ -217,8 +218,9 @@ def capture_inputs(capture_id, videos, target, options, *, quick=False):
         if static:
             if v.readout is None:
                 raise ValueError(f"Video {v.video_id}: {no_readout_text(v)}")
+            # These words are in the fingerprint of stored timings: others would have their videos read again.
             model = dict(model, readout_ms=v.readout.readout_ms,
-                         provenance=f"{model['provenance']}; readout {v.readout.describe()}")
+                         provenance=f"{model['provenance']}; readout {v.readout.describe('entered by hand')}")
         common = dict(camera_id=v.camera_id, chapter_index=0)
         rows.append(
             dict(common, video_id=v.video_id, path=str(Path(v.path)), camera_model=model)
@@ -398,8 +400,9 @@ def summary_advice(session, value):
     Returns:
         One sentence, or None when there is nothing to do.
     """
-    cameras = value["cameras"]
-    return advice([*value["qualification"]["reasons"], *(f"{c}:left_out" for c in value.get("left_out", {}))],
+    cameras, dealt = value["cameras"], dealt_with(session, value.get("capture_id"))
+    reasons = [*value["qualification"]["reasons"], *(f"{c}:left_out" for c in value.get("left_out", {}))]
+    return advice([r for r in reasons if r.split(":")[0] not in dealt],
                   dict(session.execute("SELECT id,label FROM camera_instances")),
                   timed=any(v.get("level", "fine") in ("fine", "coarse") for v in cameras.values()),
                   quick=[c for c, v in cameras.items() if v.get("quick")])

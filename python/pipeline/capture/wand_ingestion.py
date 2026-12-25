@@ -46,7 +46,7 @@ from posetrak.db.wand_analysis import (
     wand_qualification,
 )
 from posetrak.sync.from_analysis import fingerprint
-from posetrak.sync.qualification_text import advice, explain, timing_words
+from posetrak.sync.qualification_text import MANUAL_WORD, advice, explain, timing_words
 from posetrak.sync.wand_qualification import MIN_TIMED_CAMERAS
 
 #: Automatic attempts on one set of inputs; a retry by hand starts the count again.
@@ -339,6 +339,25 @@ def stored_record(session, capture_id):
                      qualification=dict(reasons=found.get("reasons", [])), target_note=found.get("target_note")))
 
 
+def with_manual(session, record):
+    """A record with the cameras of its capture that have a manual sync, or that a person left out.
+
+    They are read when the record is shown, because a person sets them after the analysis.
+
+    Args:
+        session: The session database.
+        record: A record for :func:`timing_view`.
+
+    Returns:
+        The record, with ``manual`` (camera ids) and ``unwanted`` (camera id to label) when it has a timing.
+    """
+    config_id = record.get("config_id")
+    if record.get("state") != "stored" or not config_id:
+        return record
+    found = wand_qualification(session, config_id)
+    return dict(record, manual=sorted(found.manual), unwanted=found.unwanted) if found else record
+
+
 def timing_view(record, paused=False, waits_for=None, whole=None):
     """The timing state of a capture as it is shown, in the same words everywhere.
 
@@ -368,6 +387,7 @@ def timing_view(record, paused=False, waits_for=None, whole=None):
     # A record written before the cameras had codes tells only whether a video is there.
     left_out = [f"{c['camera_id']}:" + (c.get("code") or ("retry" if c["video"] else "no_video"))
                 for c in cameras if c["reason"] and c["camera_id"] not in copying]
+    manual, unwanted = record.get("manual") or (), record.get("unwanted") or {}
     notes = []
     rows = [dict(camera=c["camera"], state="", reason=None) if not c["reason"]
             else dict(camera=c["camera"], state="being copied", reason=None) if c["camera_id"] in copying
@@ -384,21 +404,25 @@ def timing_view(record, paused=False, waits_for=None, whole=None):
         levels = {c: v.get("level") for c, v in (summary.get("cameras") or {}).items()}
         timed = sum(level in ("fine", "coarse") for level in levels.values())
         total = max(total, len(levels))
-        reasons = (summary.get("qualification") or {}).get("reasons") or []
-        notes, todo = explain(reasons, names), advice(
-            [*reasons, *left_out], names, timed=timed > 0,
+        reasons = [r for r in [*((summary.get("qualification") or {}).get("reasons") or []), *left_out]
+                   if r.split(":")[0] not in {*manual, *unwanted}]  # a person has dealt with these cameras
+        notes, todo = explain([r for r in reasons if r not in left_out], names), advice(
+            reasons, names, timed=timed > 0,
             quick=[c for c, v in (summary.get("cameras") or {}).items() if v.get("quick")])
         for row, camera in zip(rows, cameras):
             if camera["reason"] is None:
                 level = levels.get(camera["camera_id"])
                 row["state"] = {"fine": "timed", "coarse": "timed, coarse"}.get(level, "not timed")
+            if camera["camera_id"] in manual or camera["camera_id"] in unwanted:
+                row.update(state=MANUAL_WORD if camera["camera_id"] in manual else "left out", reason=None)
         if timed < MIN_TIMED_CAMERAS:
             word = f"{timed} of {total} cameras timed"
             if copying:
                 word, count = "Waiting for videos", word
         else:
             quick = any(v.get("quick") for v in (summary.get("cameras") or {}).values())
-            word, count = timing_words(record.get("outcome"), levels, quick, total).split(" · ", 1)
+            word, count = timing_words(record.get("outcome"), levels, quick, total, len(manual),
+                                       unwanted.values()).split(" · ", 1)
         if summary.get("target_note"):
             notes.append(summary["target_note"])
         selected = summary.get("selected_sync_config_id")
@@ -422,7 +446,8 @@ def timing_view(record, paused=False, waits_for=None, whole=None):
         capture_id=record["capture_id"], number=record.get("number"), word=word, count=count, percent=percent,
         step=step, reason=reason, advice=todo, notes=notes, cameras=rows, active=active,
         can_retry=state in ("not_analyzed", "stale") or (state == "stored" and bool(record.get("failed_cameras"))),
-        attention=not active and (state != "stored" or bool(record.get("failed_cameras")) or timed < MIN_TIMED_CAMERAS
+        attention=not active and (state != "stored" or bool(set(record.get("failed_cameras") or ()) - set(unwanted))
+                                  or timed < MIN_TIMED_CAMERAS
                                   or record.get("outcome") == "needs-attention"),
         newest_then=record.get("newest_then"),
     )
@@ -628,7 +653,7 @@ class WandIngestion:
     def stored_view(self, session, capture):
         """The :func:`timing_view` of a timing made elsewhere; None without one, or when the capture has a record."""
         stored = None if capture in self.records else stored_record(session, capture)
-        return stored and timing_view(stored)
+        return stored and timing_view(with_manual(session, stored))
 
     def _record(self, capture, **values):
         record = self.records.setdefault(capture, dict(capture_id=capture, attempts=0))
@@ -679,6 +704,12 @@ class WandIngestion:
         elif self._current is not None:
             waits_for = f"waits for the timing of capture {self.records[self._current].get('number') or self._current}"
         whole = self._whole_line[1] if self._whole_line[0] == record["capture_id"] else None
+        if record.get("state") == "stored":
+            try:
+                with closing(sqlite3.connect(self.database.as_uri() + "?mode=ro", uri=True)) as conn:
+                    record = with_manual(conn, record)
+            except (sqlite3.Error, ValueError):
+                pass  # shown as the analysis left it
         return timing_view(record, self._recording, waits_for, whole)
 
     def _set_current(self, capture):

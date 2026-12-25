@@ -182,6 +182,12 @@ def _cameras(conn: sqlite3.Connection, capture_id: str) -> list[_Camera]:
     return sorted(cameras.values(), key=lambda c: c.label)
 
 
+def start_times(conn: sqlite3.Connection, capture_id: str) -> dict[str, float]:
+    """When the cameras of a capture began to record: ``camera_instances.id`` -> seconds on the clock of the
+    computer that started them. Known to some tenths of a second; a camera started otherwise is not in it."""
+    return {c.id: c.start[0] for c in _cameras(conn, capture_id) if c.start}
+
+
 class _Clocks:
     """Video time to shared time and back, per camera, through a policy time map."""
 

@@ -274,6 +274,81 @@ def _timing_line(timing):
             + (f"; {timing.reasons[0]}" if timing.status == "unreadable" else ""))
 
 
+def _moment(context, parameter, values):
+    """The callback of ``--at``: ``FRAME=FRAME`` as two numbers."""
+    pairs = [v.split("=") for v in values]
+    if any(len(p) != 2 or not all(n.strip().isdecimal() for n in p) for p in pairs):
+        raise click.BadParameter("Give two frame numbers, as in 120=95")
+    return [(int(a), int(b)) for a, b in pairs]
+
+
+def _tell_manual(conn, capture_id):
+    """Print the capture's timing in use, and its manual syncs and left out cameras."""
+    from posetrak.db.capture_status import timing_status
+    from posetrak.db.manual_sync import listed
+
+    if words := timing_status(conn, capture_id).words:
+        click.echo(f"Timing: {words}")
+    for camera in listed(conn, capture_id):
+        click.echo(f"  camera {camera.camera}: {camera.words}")
+
+
+@sync_group.command("link")
+@session_database
+@click.option("--capture", "capture_id", required=True, metavar="N|ID",
+              help="The capture: its number in the session, its id or a unique prefix of the id.")
+@click.option("--camera", required=True, metavar="LABEL", help="The camera without timing (label or id).")
+@click.option("--with", "other", metavar="LABEL", help="A camera that the beacon or wand timed.")
+@click.option("--at", "moments", multiple=True, metavar="FRAME=FRAME", callback=_moment,
+              help="The same moment in both videos: frame of --camera = frame of --with, counted from 0. Twice at "
+                   "least, near the start and near the end.")
+@click.option("--remove", is_flag=True, help="Take the manual sync of --camera away.")
+@guarded
+def link(database, capture_id, camera, other, moments, remove):
+    """Manual sync of one camera that the beacon or wand could not time.
+
+    Find the same moment in that camera and in a timed one, twice, far apart. The clocks of the other
+    cameras do not change. How accurate a manual sync is, is not known. When the beacon or wand times
+    the camera later, that timing is used instead.
+    """
+    from posetrak.db import manual_sync
+    from posetrak.db.db import resolve_id_prefix
+
+    if remove == bool(other or moments) or not remove and not (other and moments):
+        raise click.UsageError("Give --with and --at, or only --remove")
+    with service.connect(database) as conn:
+        capture_id = resolve_id_prefix(conn, "captures", capture_id)
+        camera = resolve_camera_instance(conn, camera)
+        if remove:
+            manual_sync.remove(conn, capture_id, camera)
+        else:
+            manual_sync.link(conn, capture_id, camera, resolve_camera_instance(conn, other), moments)
+        conn.commit()
+        _tell_manual(conn, capture_id)
+
+
+@sync_group.command("leave-out")
+@session_database
+@click.option("--capture", "capture_id", required=True, metavar="N|ID",
+              help="The capture: its number in the session, its id or a unique prefix of the id.")
+@click.option("--camera", required=True, metavar="LABEL", help="The camera that is not to be timed (label or id).")
+@click.option("--undo", is_flag=True, help="Take it back; a manual sync the camera had is used again.")
+@guarded
+def leave_out(database, capture_id, camera, undo):
+    """Say that a camera is not to be timed, so that it does not count as missing.
+
+    It is remembered with the capture. Tracking does not use the camera.
+    """
+    from posetrak.db import manual_sync
+    from posetrak.db.db import resolve_id_prefix
+
+    with service.connect(database) as conn:
+        capture_id = resolve_id_prefix(conn, "captures", capture_id)
+        manual_sync.leave_out(conn, capture_id, resolve_camera_instance(conn, camera), not undo)
+        conn.commit()
+        _tell_manual(conn, capture_id)
+
+
 @sync_group.command("select")
 @session_database
 @click.option("--capture", "capture_id", required=True, metavar="N|ID",
@@ -357,10 +432,11 @@ def summary(ctx, database, config_id, capture_id, state_root):
     with service.connect(database, readonly=True) as conn:
         if capture_id is not None:
             from pipeline.capture.wand_ingestion import (
-                default_root, read_state, state_path, timing_view, view_line,
+                default_root, read_state, state_path, timing_view, view_line, with_manual,
             )
             from posetrak.analysis.fine_timing import fine_stretches
             from posetrak.db.db import resolve_id_prefix
+            from posetrak.db.manual_sync import listed
             from posetrak.db.wand_analysis import stored_timings
             from posetrak.sync.qualification_text import advice
 
@@ -373,8 +449,10 @@ def summary(ctx, database, config_id, capture_id, state_root):
                 current = next((t for t in stored if t.selected), stored[-1])
                 state = dict(capture_id=capture_id, state="stored", reason=None,
                              config_id=current.config_id, outcome=current.status)
+            manual = listed(conn, capture_id)
             if ctx.obj.get("json_mode"):
-                click.echo(json.dumps(dict(state, timings=[asdict(t) for t in stored],
+                click.echo(json.dumps(dict(state, manual_syncs=[dict(asdict(m), words=m.words) for m in manual],
+                                           timings=[asdict(t) for t in stored],
                                            camera_timings=_camera_lines(conn, capture_id),
                                            fine_stretches=fine_stretches(conn, capture_id))))
                 return
@@ -382,16 +460,19 @@ def summary(ctx, database, config_id, capture_id, state_root):
             for timing in stored:
                 click.echo(_timing_line(timing))
             fine = fine_stretches(conn, capture_id)
+            words = {m.camera: m.words for m in manual}
             for line in _camera_lines(conn, capture_id):
                 state_text = "not timed" if line["status"] is None else (
                     f"timed {'quickly ' if line['mode'] == 'quick' else ''}"
                     f"{line['created_at'][:16].replace('T', ' ')} UTC"
                     + ("" if line["status"] == "fine_decoded" else f", without fine timing ({line['status']})"))
+                if line["camera"] in words:
+                    state_text += "; " + words[line["camera"]]
                 click.echo(f"  camera {line['camera']}: {state_text}")
                 for a, b in fine.get(line["camera"], ()):
                     click.echo(f"    fine from {a:.1f} to {b:.1f} s")
             if analysed_here or not stored:
-                view = timing_view(state)
+                view = timing_view(with_manual(conn, state))
                 if view["advice"] == advice(["retry"], {}):  # it says to run this command
                     view["advice"] = ("Time it here: posetrak --session DB sync analyze --capture "
                                       f"{state.get('number') or capture_id}")

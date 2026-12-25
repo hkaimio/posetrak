@@ -32,24 +32,26 @@ import numpy as np
 
 from posetrak.db.camera_timings import read_cameras
 from posetrak.db.db import open_session
+from posetrak.db.manual_sync import manual_videos, put
 from posetrak.db.sync_repository import POLICY, SyncConfigRepository, base_timing, finest_timing, resolve_config_id
 from posetrak.db.run_names import next_sync_config_name
 from posetrak.db.time_maps import import_time_map_result
 from posetrak.sync.fine_correction import BLOCK_S, correct, read_runs, step_words
 from posetrak.sync.from_analysis import fingerprint
+from posetrak.sync.qualification_text import MANUAL_WORD
 
 SEEN_S = 1.0  # so much readable beacon in the range, also in pieces, is enough
 THREADS_ALONGSIDE = 4  # dot detection beside it gets 8 % slower with these, 14 % with all of 24
 REACH_BLOCKS = 5  # with less, the beacon is looked for this far before and after the range
 
-FINE, OUTSIDE, HIDDEN, UNEVEN, CONTRADICTION, NOT_READ, NO_CLOCK, NO_VIDEO, FAILED = (
+FINE, OUTSIDE, HIDDEN, UNEVEN, CONTRADICTION, NOT_READ, NO_CLOCK, NO_VIDEO, FAILED, MANUAL = (
     "fine", "fine_from_outside", "hidden", "uneven", "contradiction", "not_read", "no_fine_clock", "no_video",
-    "failed")
+    "failed", "manual")
 _WORDS = {
     FINE: "fine", OUTSIDE: "fine, from just outside the range", HIDDEN: "quick: beacon hidden",
     UNEVEN: "needs a look: uneven frame times", CONTRADICTION: "needs a look: the beacon's slow code and its fast "
     "LEDs do not agree, so the quick timing is used", NOT_READ: "quick", NO_CLOCK: "no fine clock to start from",
-    NO_VIDEO: "no video in this range", FAILED: "quick: reading failed",
+    NO_VIDEO: "no video in this range", FAILED: "quick: reading failed", MANUAL: MANUAL_WORD,
 }
 
 
@@ -63,7 +65,7 @@ class CameraState:
 
     camera: str  # its label
     video_id: str
-    state: str  # one of FINE ... FAILED
+    state: str  # one of FINE ... MANUAL
     fine_s: float = 0.0  # how much of the range is timed finely
     seen_s: float = 0.0  # how much of it shows the beacon readably
     notes: tuple[str, ...] = ()  # lost frames, uncertain places, the error of a failed read
@@ -105,10 +107,12 @@ class RangeTiming:
         there = [c for c in self.cameras if c.state != NO_VIDEO]
         fine = [c for c in there if c.fine]
         partly = [c for c in there if c.state == NOT_READ and c.fine_s > 0]
+        manual = "".join(f", {c.camera} {c.words}" for c in there if c.state == MANUAL)
         if not fine and not partly:
-            return "Timing: whole video" if there and all(c.whole for c in there) else "Timing: quick"
+            measured = [c for c in there if c.state != MANUAL]
+            return ("Timing: whole video" if measured and all(c.whole for c in measured) else "Timing: quick") + manual
         if partly:
-            return f"Timing: fine for {min(c.fine_s for c in partly + fine):.0f} of {length:.0f} s"
+            return f"Timing: fine for {min(c.fine_s for c in partly + fine):.0f} of {length:.0f} s{manual}"
         rest = [f"{c.camera} " + (f"{'whole video' if c.whole else 'quick'} (beacon hidden)" if c.state == HIDDEN else c.words) for c in there if not c.fine]
         return f"Timing: fine · {len(fine)} of {len(there)} cameras" + "".join(f", {r}" for r in rest)
 
@@ -294,6 +298,13 @@ def _state(camera, blocks, correction, start_s, end_s, error=None):
     return make(state, fine_s=fine / 1000 if near else 0.0, notes=tuple(notes))
 
 
+def _with_manual(session, version, states):
+    """The states of a timing's cameras with those that have a manual sync in a version of it, which cannot be fine."""
+    manual = manual_videos(session, version)
+    return tuple(s for s in states if s.video_id not in manual) + tuple(
+        CameraState(label, video, MANUAL) for video, (_, label) in manual.items())
+
+
 def _corrected(video, camera, correction):
     """Put the corrections of a camera into its entry of a time map.
 
@@ -332,18 +343,19 @@ def _store_version(session, capture_id, base, document, corrected):
         corrected: ``[(camera, blocks, correction)]``.
 
     Returns:
-        The id of the version, or *base* when nothing is corrected.
+        The id of the version; when nothing is corrected, that of the newest one there is, or *base*.
     """
     if not any(c.spans for _, _, c in corrected):
-        return base
+        return finest_timing(session, base)
     used = {camera.timing_id: fingerprint({str(n): blocks[n] for n in sorted(blocks)})
             for camera, blocks, _ in corrected if len(blocks)}
     previous = finest_timing(session, base)
     for camera, _, correction in corrected:
         if correction.spans:
             _corrected(document["videos"][camera.video_id], camera, correction)
+    manual = put(session, capture_id, document)
     document["provenance"] = dict(
-        document["provenance"], candidate_id="fine-" + fingerprint([base, used]), parent_sync_config_id=previous,
+        document["provenance"], candidate_id="fine-" + fingerprint([base, used, *([manual] if manual else [])]), parent_sync_config_id=previous,
         fine_timing=dict(
             base_sync_config_id=base,
             blocks={camera.timing_id: sorted(blocks) for camera, blocks, _ in corrected if len(blocks)},
@@ -505,7 +517,7 @@ def range_timing(session, capture_id, start_s, end_s, *, config_id=None, as_stor
     for camera in cameras:
         blocks = _Blocks(session, camera, None if only is None else only.get(camera.timing_id, ()))
         states.append(_state(camera, blocks, _correction(blocks, camera) if camera.model else None, start_s, end_s))
-    return RangeTiming(version, base, start_s, end_s, tuple(states))
+    return RangeTiming(version, base, start_s, end_s, _with_manual(session, version, states))
 
 
 def timing_of_run(session, run_id):
@@ -530,7 +542,9 @@ def timing_of_run(session, run_id):
         raise NotRefinable("The run has no results")
     made, now = (range_timing(session, capture_id, start_s, end_s, config_id=config_id, as_stored=stored)
                  for stored in (True, False))
-    return made, any(not a.fine and b.state in (FINE, OUTSIDE, NOT_READ) for a, b in zip(made.cameras, now.cameras))
+    then = {c.video_id: c for c in made.cameras}
+    return made, any(b.state in (FINE, OUTSIDE, NOT_READ) and not (b.video_id in then and then[b.video_id].fine)
+                     for b in now.cameras)
 
 
 def contradicted(session, capture_id):
@@ -566,6 +580,7 @@ class VideoTiming:
     whole: bool  # its timing outside the fine stretches comes from the whole video, not a few stretches
     span: tuple[float, float] | None  # its first and last frame, in seconds; None without a clock
     fine: tuple[tuple[float, float], ...] = ()  # the stretches timed finely, in seconds
+    manual: bool = False  # a manual sync, which is neither quick nor whole
 
 
 def video_timings(session, capture_id, config_id=None):
@@ -577,14 +592,23 @@ def video_timings(session, capture_id, config_id=None):
         config_id: The timing, or a version of it; None takes the capture's.
 
     Returns:
-        A ``VideoTiming`` for every video in the timing. Stretches in which the beacon could not be read
+        A ``VideoTiming`` for every video in the timing or with a manual sync. Stretches in which the beacon could not be read
         are not fine.
 
     Raises:
         NotRefinable: If the timing cannot be made fine in ranges.
     """
-    _, cameras = _cameras(session, _base(session, capture_id, config_id))
-    found = []
+    base = _base(session, capture_id, config_id)
+    _, cameras = _cameras(session, base)
+    manual, found = manual_videos(session, base), []
+    if manual:
+        clock = SyncConfigRepository(session).load_policy(finest_timing(session, base)).clock()
+        for video, (_, label) in manual.items():
+            part = clock.videos[video].intervals[0]
+            found.append(VideoTiming(label, video, False, tuple(
+                clock.time_for_frame(clock.address(video, n)).time_s for n in (part.first_frame, part.end_frame - 1)),
+                manual=True))
+        cameras = [c for c in cameras if c.video_id not in manual]
     for camera in cameras:
         make = functools.partial(VideoTiming, camera.label, camera.video_id, camera.whole)
         if not camera.model:
@@ -670,8 +694,8 @@ def refine_range(session, capture_id, start_s, end_s, *, config_id=None, workers
     if commits:
         session.commit()
     results = {c.video_id: (blocks, correction) for c, blocks, correction in corrected}
-    return RangeTiming(key, base, start_s, end_s, tuple(
-        _state(c, *results.get(c.video_id, (None, None)), start_s, end_s, errors.get(c.video_id)) for c in cameras),
+    return RangeTiming(key, base, start_s, end_s, _with_manual(session, key, [
+        _state(c, *results.get(c.video_id, (None, None)), start_s, end_s, errors.get(c.video_id)) for c in cameras]),
         frames_read)
 
 

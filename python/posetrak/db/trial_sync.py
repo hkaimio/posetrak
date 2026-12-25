@@ -168,9 +168,9 @@ def trial_effective_config(session, trial_id):
 
 
 def _fullest(session, configs):
-    """Of versions of one timing, the one with the most videos, the first of equals."""
+    """Of versions of one timing, the one that times the most videos, the first of equals."""
     return resolve_config_id(session, max(configs, key=lambda c: session.execute(
-        "SELECT COUNT(*) FROM sync_map_videos WHERE sync_config_id=?", (c,)).fetchone()[0]))
+        "SELECT COUNT(DISTINCT shot_video_id) FROM sync_clock_models WHERE sync_config_id=?", (c,)).fetchone()[0]))
 
 
 def trial_config_history(session, trial_id):

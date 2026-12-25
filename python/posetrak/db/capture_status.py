@@ -126,9 +126,7 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
         stored = SyncConfigRepository(conn).load_legacy(config_id, consumer="capture status")
         timed = sum(video.capture_id == capture_id for video in stored.videos)
         kind = TimingKind.MANUAL if timed else TimingKind.NONE
-        connected = {row[0] for row in conn.execute(
-            "SELECT v.camera_instance_id FROM sync_points p JOIN capture_videos v ON v.id = p.shot_video_id "
-            "WHERE p.sync_config_id = ?", (config_id,))}
+        connected = {video.camera_id for video in stored.videos}
         untimed = tuple((label, "") for key, label in labels.items() if key not in connected) if timed else ()
         return TimingStatus(kind, config_id, fmt, cameras_timed=timed, cameras=cameras, untimed=untimed)
     if fmt != POLICY:

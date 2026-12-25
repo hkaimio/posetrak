@@ -769,7 +769,8 @@ class WandIngestion:
                 self._record(capture, **cameras, stopped=bool(cameras["copying"]))
                 return
             if old.get("state") in ("queued", "running"):
-                self._record(capture, **cameras, rerun=old["state"] == "running")
+                # Its videos may have been looked up already, also before it counts as running.
+                self._record(capture, **cameras, rerun=self._current == capture)
                 return
             self._record(
                 capture,
@@ -1099,6 +1100,7 @@ class WandIngestion:
         try:
             await self._while_recording(cancel)
             await asyncio.to_thread(self._share_target)
+            record["rerun"] = False  # the cameras that have arrived until now are found here
             prepared = await asyncio.to_thread(
                 prepare,
                 self.database,

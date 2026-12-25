@@ -272,8 +272,7 @@ def test_capture_panel_opens_the_dialog(qapp, stored_fixture, tmp_path, monkeypa
     monkeypatch.setattr(CreateWandSyncDialog, "exec", lambda self: shown.append(self._labels))
     panel = CapturePanel(conn, "capture", tmp_path / "session.db")
     from PySide6.QtWidgets import QPushButton
-    (button,) = [b for b in panel.findChildren(QPushButton)
-                 if b.text().startswith("Find") and "wand" in b.text()]
+    button = next(b for b in panel.findChildren(QPushButton) if b.text() == "Find timing…")
 
     button.click()
 

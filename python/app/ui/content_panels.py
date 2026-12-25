@@ -17,10 +17,11 @@ from app.ui.timeline_nav import slid_into_extent
 from app.ui.capture_steps import Action, CaptureSteps, page_state, set_primary
 from app.ui.delete_dialog import confirm_and_delete
 from app.ui.folder_writer import FolderRow
-from app.ui.missing_videos import Databases, MissingVideosDialog, MissingVideosRow
+from app.ui.missing_videos import Databases, MissingVideosDialog, VideosLook
 from app.ui.timeline_nav import fmt_time
 from app.ui.timing_band import BookmarkRow, TimingBand
 from app.ui.numeric_input import DecimalSpinBox
+from posetrak.analysis.wand_targets import describe_target
 from posetrak.db.capture_status import TimingKind, capture_status, positions_status
 from posetrak.db.db import _connect
 from posetrak.db.deletion import Kind
@@ -37,8 +38,8 @@ from posetrak.db.seg_revisions import (
     rename_segmentation,
 )
 from posetrak.db.sync_repository import POLICY
+from posetrak.db.wand_analysis import timing_target
 from posetrak.db.wand_candidates import unknown_up_warning
-from posetrak.db.video_hashes import database_path
 from posetrak.db.trial_sync import (
     capture_camera_labels,
     check_trial_range,
@@ -1115,12 +1116,11 @@ class _SectionSplitter(QSplitter):
 
 
 class CapturePanel(QWidget):
-    """A capture: its three steps, the camera pictures, the range of a new trial and
-    what is tracked in it."""
+    """A capture: what is still to do for it, the camera pictures, the range of a new
+    trial and what is tracked in it."""
 
     data_changed = Signal()  # emitted after a change that the session tree shows
     navigate_segmentation = Signal(str)  # seg_quality_runs.id
-    navigate_trial = Signal(str)  # trials.id
     videos_changed = Signal(bool)  # the page has to be made again; True to open the window that finds the timing
 
     def __init__(self, conn: sqlite3.Connection, capture_id: str,
@@ -1148,14 +1148,16 @@ class CapturePanel(QWidget):
         self._timing_refusal = ""  # why the pictures are shown without the timing
         self._timing_band: TimingBand | None = None
         self._marked: set[str] = set()  # which ends of the range have been marked
-        self._panel_open = False  # the calibration panel, once there is a calibration
+        self._panel_open = False  # the calibration panel
+        self._export_problem = ""  # why the last export asked for on this page failed
+        self._target: tuple[str | None, dict | None] = (None, None)  # (timing, what it was made with)
         # The calibration whose missing cameras the user has been told about enough.
         self._dismissed_key = f"capture_page/dismissed_positions/{capture_id}"
         self._dismissed = "" if settings is None else settings.value(self._dismissed_key, "")
         self._build()
 
     def shutdown(self) -> None:
-        self._missing_videos.shutdown()
+        self._videos.shutdown()
         if self._timing_band is not None:
             self._timing_band.shutdown()
         if self._scrubber is not None:
@@ -1201,10 +1203,12 @@ class CapturePanel(QWidget):
 
         self._steps = CaptureSteps()
         self._steps.requested.connect(self._on_step_action)
-        root.addWidget(self._steps)
-        self._missing_videos = MissingVideosRow(self._conn, self._capture_id, self._registry_conn, self)
-        self._missing_videos.find_requested.connect(self._open_missing_videos)
-        root.addWidget(self._missing_videos)
+        around = QVBoxLayout()
+        around.setContentsMargins(6, 4, 6, 4)
+        around.addWidget(self._steps)
+        root.addLayout(around)
+        self._videos = VideosLook(self._conn, self._capture_id, self._registry_conn, self)
+        self._videos.changed.connect(self._on_videos_looked_at)
 
         self._calibrations = CalibrationPanel(
             self._conn, self._capture_id, registry=self._registry_conn is not None)
@@ -1212,15 +1216,19 @@ class CapturePanel(QWidget):
         self._calibrations.method_requested.connect(self._open_method)
         root.addWidget(self._calibrations)
         if databases := Databases.of(self._conn, self._registry_conn):
-            root.addWidget(FolderRow(databases, self._capture_id, self))
+            folder = FolderRow(databases, self._capture_id, self)
+            folder.ended.connect(self._on_export_ended)
+            self._steps.add_to_videos(folder)
 
         if videos:
             from app.setup.video_hash import VideoHashRow, video_hasher
 
             video_hasher().check(self._conn, self._capture_id)
-            root.addWidget(VideoHashRow(
+            self._files = VideoHashRow(
                 self._conn, self._capture_id,
-                {c.shot_video_id: c.label for c in self._video_cells}, parent=self))
+                {c.shot_video_id: c.label for c in self._video_cells}, parent=self)
+            self._files.failed_changed.connect(self._show_lines)
+            self._steps.add_to_videos(self._files)
 
         self._make_config_row()  # placed under Advanced
         if videos:
@@ -1314,7 +1322,7 @@ class CapturePanel(QWidget):
         splitter.restore()
 
     def _add_advanced_rows(self, advanced: QWidget) -> None:
-        """Add what is not part of the three steps, in two columns of label and control.
+        """Add what is seldom changed, in two columns of label and control.
 
         Args:
             advanced: Widget that gets the grid of rows.
@@ -1328,16 +1336,6 @@ class CapturePanel(QWidget):
             row.addStretch()
             return row
 
-        self._sync_btn = QPushButton("Set up manually\u2026")
-        self._sync_btn.clicked.connect(self._open_sync)
-        self._sync_hint = QLabel()
-        self._sync_hint.setWordWrap(True)
-        manual = QHBoxLayout()
-        manual.addWidget(self._sync_btn)
-        manual.addWidget(self._sync_hint, 1)
-        details = QPushButton("Timing details\u2026")
-        details.setToolTip("Review, select and refine this capture's timings and results")
-        details.clicked.connect(self._open_solutions)
         cameras = QPushButton("Fix camera assignment\u2026")
         cameras.setToolTip("Fix which camera recorded each video (keeps the timing)")
         cameras.clicked.connect(self._open_reassign_cameras)
@@ -1345,10 +1343,6 @@ class CapturePanel(QWidget):
         intrinsics.setToolTip("Choose the lens calibration of a camera's videos")
         intrinsics.setEnabled(self._registry_conn is not None)
         intrinsics.clicked.connect(self._open_set_intrinsics)
-        missing = QPushButton("Missing videos…")
-        missing.setToolTip("Which cameras have no video; add or skip them")
-        missing.setEnabled(database_path(self._conn) is not None)
-        missing.clicked.connect(self._open_missing_videos)
         sliders = QCheckBox("Show under each picture")
         sliders.setChecked(self._own_sliders())
         sliders.toggled.connect(self._set_own_sliders)
@@ -1359,16 +1353,13 @@ class CapturePanel(QWidget):
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
         grid.addWidget(self._config_row, 0, 0, 1, 2)
-        entries = (("Manual timing:", manual), ("Timings and improvements:", row_of(details)),
-                   ("Camera of each video:", row_of(cameras, intrinsics, missing)),
-                   ("One slider per camera:", row_of(sliders)))
-        for index, (text, control) in enumerate(entries):
-            row, column = 1 + index // 2, 2 * (index % 2)
-            grid.addWidget(QLabel(text), row, column)
-            grid.addLayout(control, row, column + 1)
+        for column, (text, control) in enumerate((("Camera of each video:", row_of(cameras, intrinsics)),
+                                                  ("One slider per camera:", row_of(sliders)))):
+            grid.addWidget(QLabel(text), 1, 2 * column)
+            grid.addLayout(control, 1, 2 * column + 1)
         tracker = build_default_config_row(self._conn, capture_id=self._capture_id)
         grid.addWidget(tracker, 0, 2, 1, 2)
-        grid.setRowStretch(3, 1)
+        grid.setRowStretch(2, 1)
 
     def _make_video_view(self, timing) -> QWidget:
         """The camera pictures on *timing*, (config id, format) or None.
@@ -1428,34 +1419,57 @@ class CapturePanel(QWidget):
         self._refresh_state()
 
     def _refresh_state(self) -> None:
-        """Bring the steps, the message and the filled button up to date."""
+        """Read again how the capture stands, and show it."""
         status = capture_status(self._conn, self._capture_id)
         if self._timing_refusal and self._shown_timing[0] == status.timing.config_id:
             status = replace(status, timing=replace(status.timing, kind=TimingKind.UNREADABLE))
-        self._calibration_id = status.positions.calibration_id
+        self._status, self._calibration_id = status, status.positions.calibration_id
+        if self._target[0] != status.timing.config_id:
+            wand = status.timing.kind is TimingKind.WAND
+            target = timing_target(self._conn, self._capture_id, status.timing.config_id) if wand else None
+            self._target = (status.timing.config_id, target and describe_target(self._session_path, target))
+        self._show_lines()
+
+    def _show_lines(self) -> None:
+        """Show what is still to do, the calibration panel if it was asked for, and the one filled button."""
+        if not hasattr(self, "_status"):  # the page is being made
+            return
         state = page_state(
-            status, refusal=self._timing_refusal,
-            dismissed=self._calibration_id == self._dismissed,
-            panel_open=self._panel_open)
+            self._status, refusal=self._timing_refusal, dismissed=self._calibration_id == self._dismissed,
+            panel_open=self._panel_open, cameras=self._videos.cameras, looking=self._videos.busy,
+            unreadable=self._files.failed if self._video_cells else {}, export_problem=self._export_problem,
+            target=self._target[1])
         self._steps.show_state(state)
-        # Open while the capture has no calibration, or after "Change…".
-        shown = bool(status.timing.cameras) and (
-            self._calibration_id is None or self._panel_open)
-        self._calibrations.setVisible(shown)
-        if shown:
-            # The filled button is in the panel where the step has none of its own.
-            self._calibrations.show_capture(status.timing, primary=(
-                state.positions.next and not any(b.primary for b in state.buttons())))
+        self._calibrations.setVisible(self._panel_open)
+        if self._panel_open:
+            self._calibrations.show_capture(
+                self._status.timing, primary=self._calibration_id is None and not state.filled)
         self._style_new_trial()
 
     def _style_new_trial(self) -> None:
-        """Fill "New trial\u2026" when a trial is the next thing and its range is marked."""
-        set_primary(self._detect_btn, self._steps.state.trials.next
+        """Fill "New trial\u2026" when its range is marked and nothing else is to be done before."""
+        set_primary(self._detect_btn, not self._steps.state.filled and not self._panel_open
                     and self._detect_btn.isEnabled() and self._marked_range() is not None)
 
-    def _on_step_action(self, action: Action, trial_id: str) -> None:
-        if action is Action.OPEN_TRIAL:
-            self.navigate_trial.emit(trial_id)
+    def _on_videos_looked_at(self) -> None:
+        if self._videos.problem:
+            QMessageBox.warning(self, "Not noted", self._videos.problem)
+        self._show_lines()
+
+    def _on_export_ended(self, problem: str) -> None:
+        self._export_problem = problem
+        self._show_lines()
+
+    def _give_up_videos(self, cameras: tuple[str, ...]) -> None:
+        """Ask whether no video of *cameras* (ids) will come, and note it."""
+        names = ", ".join(c.label for c in self._videos.cameras if c.camera_id in cameras)
+        if QMessageBox.question(self, "No video will come", f"No video of {names} will come?\n\nIt can be taken back "
+                                "under “Details”, “Missing videos…”.") == QMessageBox.StandardButton.Yes:
+            self._videos.refresh(skip=cameras)
+
+    def _on_step_action(self, action: Action, cameras: tuple[str, ...] = ()) -> None:
+        if action is Action.NO_VIDEO:
+            self._give_up_videos(cameras)
         elif action in (Action.CHANGE_CALIBRATION, Action.OPEN_CALIBRATIONS):
             self._panel_open = (action is Action.OPEN_CALIBRATIONS) or not self._panel_open
             self._refresh_state()
@@ -1465,7 +1479,9 @@ class CapturePanel(QWidget):
                 self._settings.setValue(self._dismissed_key, self._dismissed)
             self._refresh_state()
         else:
-            {Action.FIND_TIMING: self._open_create_wand_sync,
+            {Action.FIND_VIDEOS: self._open_missing_videos,
+             Action.CHECK_FILES: lambda: self._files.check_button.click(),
+             Action.FIND_TIMING: self._open_create_wand_sync,
              Action.MANUAL_TIMING: self._open_sync,
              Action.TIMING_DETAILS: self._open_solutions,
              Action.REVIEW_RESULT: self._open_solutions,
@@ -1573,25 +1589,16 @@ class CapturePanel(QWidget):
 
     def _update_timing_buttons(self, timing) -> None:
         """Enable the buttons that work with the timing shown, and say why not."""
-        from posetrak.db.sync_repository import LEGACY
-
         if self._detect_btn is None:
             return
         shown = self._scrubber is not None and not self._timing_refusal
         self._detect_btn.setEnabled(timing is not None and shown)
         self._detect_btn.setToolTip(
-            "A trial needs timing; see step 1 above." if timing is None
-            else "" if shown else "This capture's timing cannot be used; see the message above.")
+            "A trial needs timing; see above." if timing is None
+            else "Mark a start and an end, then make a trial of that range." if shown
+            else "This capture's timing cannot be used; see the message above.")
         for button in self._mark_buttons:
             button.setEnabled(shown)
-        # Manual sync points are ignored while another kind of timing is in use.
-        manual = timing is None or timing[1] == LEGACY
-        self._sync_btn.setEnabled(manual)
-        why = ("" if manual else
-               "No effect while the capture uses wand timing." if timing[1] == POLICY else
-               "No effect: this capture has another kind of timing.")
-        self._sync_btn.setToolTip(why)
-        self._sync_hint.setText(why)
 
     def _make_config_row(self) -> QWidget:
         """The box choosing which timing configuration the videos are shown on."""
@@ -1718,13 +1725,13 @@ class CapturePanel(QWidget):
         self._after_window()
 
     def find_timing(self) -> None:
-        """Open the window of the step "Timing"."""
-        self._on_step_action(Action.FIND_TIMING, "")
+        """Open the window that finds the timing."""
+        self._open_create_wand_sync()
 
     def _open_missing_videos(self) -> None:
         dialog = MissingVideosDialog(self._conn, self._capture_id, self._registry_conn, self)
         dialog.exec()
-        self._missing_videos.refresh()
+        self._videos.refresh()
         self._after_window(dialog.timing_wanted)
 
     def _open_reassign_cameras(self) -> None:
@@ -1901,7 +1908,7 @@ class _NewTrialDialog(QDialog):
         else:
             self._status.setText(
                 "No timing is selected for this capture. "
-                "Select one under “Details…” in the Timing step of the capture page.")
+                "Select one on the capture page under “Details”, “All timings…”.")
 
     def _show_support(self) -> None:
         self._status.clear()

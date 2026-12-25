@@ -20,16 +20,18 @@ From top to bottom, right of the session tree:
 
 | Item | Content | Height |
 |---|---|---|
-| Step strip (2, 3, 4) | one box per step: name, state in words with a symbol, one line of facts, actions | fixed |
-| Message bar (5) | only when something needs reading: what happened, per camera, what to do | present or absent |
-| Calibration panel (15, 16) | the session's calibrations and every way to calculate a new one; open while the capture has none, or after "Change…" | present or absent |
-| File check line (14) | only while video files lack a hash | present or absent |
+| To-do lines (2, 3, 4, 5) | one line for each thing still to do, in the order to do it: videos, timing, camera positions; the reason and the buttons beside it; "All ready" when nothing is left. "Details" opens the state, the facts and every other action of the three | one line each |
+| Calibration panel (15, 16) | the session's calibrations and every way to calculate a new one; open after "Set camera positions…" or "Change…" | present or absent |
+| File check line (14) | under "Details", only while video files lack a hash; a failed check is a to-do line | present or absent |
 | Camera pictures (6, 7) | grid; name and frame number on each; a badge only for an exception; how much of the capture the camera recorded (18) | all remaining height |
 | Floor (19) | the wand pauses that can define the floor, in place of the calibration panel | present or absent |
 | Time line (8) | Play, one time slider, stretches where the wand is seen, trials, segmentations, chosen range | fixed |
 | Range row (9) | "Start here" and "End here", each next to its value, which can also be typed; both stay visible when set; "New trial…", "New segmentation…", "New calibration…" | fixed |
 | Divider (10) | present when the section below is open; drag to resize | fixed |
 | Persons (11), objects (12), segmentations (17); Advanced (13) | closed by default, one of the two sections open at a time; "Add person…" and "Add object…" are offered while closed too | one line closed |
+
+Below, "Timing step", "Camera positions step" and "message bar" mean the to-do line of that subject and its row under
+"Details". "Details…" of the Timing step is "All timings…" there, and that of the Camera positions step is "Check…".
 
 Rules:
 
@@ -42,6 +44,9 @@ Rules:
 - State is carried by words and a symbol, never by colour alone. Amber means the user may
   need to act; red only that something failed or cannot be used. Estimated timing is
   neither: every frame is timed and processed. Information such as job progress is neutral.
+- A camera that has a video but no timing is a thing to do, with its reason, and the page is not "All ready". It
+  blocks nothing: the capture's other cameras stay usable for trials and tracking. The same holds for missing camera
+  positions. A camera of which no video will come does not count.
 - A refusal names what failed per camera and what to do. Numbers are behind "Details…".
 - A method or button that cannot be used stays visible and says why.
 - Without timing there is no shared time slider, so each picture keeps its own slider. With

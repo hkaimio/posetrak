@@ -14,9 +14,10 @@ from app.setup import camera_registry
 from app.setup.db_context import DBContext
 from app.setup.page_sync import SyncWidget
 from app.ui import missing_videos as ui
+from app.ui.capture_steps import Action
 from app.ui.content_panels import CapturePanel
 from app.ui.main_window import MainWindow
-from app.ui.missing_videos import AddVideoDialog, MissingVideosDialog, MissingVideosRow
+from app.ui.missing_videos import AddVideoDialog, MissingVideosDialog, VideosLook
 from posetrak.db import missing_videos as mv
 from posetrak.db.db import create_registry
 from tests.app.conftest import wait_until
@@ -387,18 +388,35 @@ def test_the_sync_page_adds_a_video_with_its_camera(qapp, cap, monkeypatch):  # 
 # --- the capture page -------------------------------------------------------------------------------------
 
 
-def test_the_line_on_the_capture_page(qapp, cap):  # noqa: F811
-    row = MissingVideosRow(cap.conn, "cap")
-    wait_until(qapp, lambda: not row.isHidden())
-    assert row.label.text() == "⚠ 2 of 3 cameras have no video."
-    row.later_button.click()
-    assert row.isHidden()
-    for camera in ("inst-b", "inst-c"):
-        mv.skip_camera(cap.conn, "cap", camera)
-    cap.conn.commit()
-    row.refresh()
-    wait_until(qapp, lambda: row._task is None)
-    assert row.isHidden()
+def test_cameras_without_a_video_are_given_up_on_the_capture_page(qapp, cap, monkeypatch):  # noqa: F811
+    answers = [QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes]
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or answers.pop(0))
+    panel = CapturePanel(cap.conn, "cap", cap.path)
+    try:
+        def missing():
+            wait_until(qapp, lambda: not panel._videos.busy)
+            return [line for line in panel._steps.state.lines if "missing" in line.headline]
+
+        assert panel._steps.state.lines[0].headline != "All ready"
+        lines = missing()
+        assert " ".join(line.headline for line in lines).count("cam_") == 2
+        for _ in range(2):  # refused, then confirmed
+            cameras = [c for line in missing() for c in line.buttons[1].cameras]
+            panel._on_step_action(Action.NO_VIDEO, tuple(cameras))
+        assert "cam_b" in asked[1] and "cam_c" in asked[1]
+        assert missing() == [] and cap.states()["cam_b"] == "skipped"
+        assert "2 skipped" in panel._steps.state.videos.state
+    finally:
+        panel.shutdown()
+
+
+def test_a_camera_that_cannot_be_given_up_is_said(qapp, cap):  # noqa: F811
+    look = VideosLook(cap.conn, "cap")
+    wait_until(qapp, lambda: not look.busy)
+    look.refresh(skip=("inst-a",))
+    wait_until(qapp, lambda: not look.busy)
+    assert "has a video in the capture" in look.problem and len(look.cameras) == 3
 
 
 @pytest.mark.parametrize("timing", [False, True])
@@ -419,7 +437,7 @@ def test_the_page_shows_the_added_video_and_opens_the_timing_window(qapp, cap, m
     try:
         assert window.open_session_file(cap.path)
         window._show_capture("cap")
-        window._content.widget(1)._missing_videos.find_button.click()
+        window._content.widget(1)._on_step_action(Action.FIND_VIDEOS)
         assert [c.label for c in window._content.widget(1)._video_cells] == ["cam_a", "cam_b"]
         assert opened == ([2] if timing else [])
     finally:

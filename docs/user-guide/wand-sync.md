@@ -56,8 +56,8 @@ hardware sync signal. The same video also gives camera positions (see
   another problem. The whole video of that camera is then read by itself, while the session is open in the application
   or on the capture computer: *13_02: reading the whole video, 40 %* in the status bar and on the phone. You can go on working;
   it waits while a capture is recorded and while the computer runs on battery. Each video is tried once. To read it at once or once more:
-  `posetrak -s DB sync analyze --capture 40 --whole --camera LABEL`, or all cameras with **Find again from wand…**
-  in the Timing step. A camera timed whole keeps that timing; a later quick analysis never replaces it. A whole
+  `posetrak -s DB sync analyze --capture 40 --whole --camera LABEL`, or all cameras with **Time again…**
+  on the capture page. A camera timed whole keeps that timing; a later quick analysis never replaces it. A whole
   timing takes the place of a quick one that was selected by itself, never of one you selected.
 - **Time a camera again:** `sync analyze --again` reads the videos although they are timed, for example after an
   update of the decoder; with `--camera LABEL` only that camera's.
@@ -157,7 +157,7 @@ in either of two ways:
   the cameras of the mode agree within 2 ms. It keeps their median. Fits of one camera mode can
   differ by a few milliseconds between analyses. Look at them with `show` and keep the analysis
   you trust. Never keep an analysis of a static target.
-- **Enter it by hand**, for example from a bench measurement:
+- **Enter it manually**, for example from a bench measurement:
 
   ```sh
   posetrak -s session.db sync readout set --mode MODE --ms 7.6

@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""The three steps of the work on a capture: a strip of boxes and a message below it.
+"""What is still to do for a capture, a line for each thing, and the rest behind "Details".
 
-``page_state`` words what ``posetrak.db.capture_status`` found; ``CaptureSteps``
-draws it. At most one button of the whole page is filled: the next thing to do.
-State is carried by words and a symbol, never by colour alone: amber text means
-the user may need to act, red that something cannot be used.
+``page_state`` words what ``posetrak.db.capture_status`` and the look for missing videos found;
+``CaptureSteps`` draws it. The words and their order are those of the phone's capture page. At most one button
+of the whole page is filled: the next thing to do. State is carried by words and a symbol, never by colour
+alone. A camera that cannot be used is a thing to do, but the other cameras stay usable.
 """
 
 from __future__ import annotations
@@ -14,20 +14,19 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from html import escape
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QToolButton, QVBoxLayout, QWidget
 
-from posetrak.db.capture_status import (
-    OLD_POLICY,
-    CaptureStatus,
-    PositionsStatus,
-    TimingKind,
-    TimingStatus,
-)
-from posetrak.sync.qualification_text import SUPPORT_WORDS
+from posetrak.db.capture_status import OLD_POLICY, CaptureStatus, PositionsStatus, TimingKind, TimingStatus
+from posetrak.db.missing_videos import CaptureCamera, summary
+from posetrak.sync.qualification_text import problem_words
 
 
 class Action(Enum):
+    FIND_VIDEOS = "find videos"
+    NO_VIDEO = "no video will come"
+    CHECK_FILES = "check files"
     FIND_TIMING = "find timing"
     MANUAL_TIMING = "manual timing"
     TIMING_DETAILS = "timing details"
@@ -35,7 +34,6 @@ class Action(Enum):
     CHANGE_CALIBRATION = "change calibration"  # open or close the calibration panel
     OPEN_CALIBRATIONS = "open calibrations"    # open it
     REVIEW_RESULT = "review result"
-    OPEN_TRIAL = "open trial"
     DISMISS = "dismiss"
 
 
@@ -45,196 +43,170 @@ class Button:
     action: Action
     primary: bool = False
     disabled: str = ""  # why it cannot be used
-    trial_id: str = ""
-    # Of "Open trial…" with several trials: (trial id, name) of each.
-    choices: tuple[tuple[str, str], ...] = ()
+    cameras: tuple[str, ...] = ()  # camera_instances.id of the cameras it is about
 
 
 @dataclass(frozen=True)
-class Step:
-    title: str
-    state: str
-    facts: str
-    buttons: tuple[Button, ...] = ()
-    tone: str = ""  # of the state: "ok", "warn", "bad" or neutral
-    warning: str = ""  # an amber addition to the facts
-    next: bool = False
-
-
-@dataclass(frozen=True)
-class Message:
+class Line:
+    level: str  # "todo", "bad" (something cannot be used), "ok" or "quiet"
     headline: str
     detail: str = ""
-    tone: str = "warn"  # "warn" or "bad"
+    buttons: tuple[Button, ...] = ()
+
+
+@dataclass(frozen=True)
+class Detail:
+    """A row behind "Details"."""
+
+    title: str
+    state: str
+    facts: str = ""
+    warning: str = ""  # an amber addition to the facts
     buttons: tuple[Button, ...] = ()
 
 
 @dataclass(frozen=True)
 class PageState:
-    timing: Step
-    positions: Step
-    trials: Step
-    message: Message | None = None
+    lines: tuple[Line, ...]
+    videos: Detail
+    timing: Detail
+    positions: Detail
 
-    def buttons(self) -> list[Button]:
-        steps = (self.timing, self.positions, self.trials)
-        return [b for part in (*steps, self.message) if part is not None for b in part.buttons]
-
-
-_FINE, _ATTENTION = "✓", "⚠"
-def _mark(fine: bool) -> str:
-    return _FINE if fine else _ATTENTION
+    @property
+    def filled(self) -> bool:
+        """Whether one of the lines has the filled button of the page."""
+        return any(b.primary for line in self.lines for b in line.buttons)
 
 
-def _percent(share: float) -> str:
-    return "<1 %" if 0 < share < 0.005 else f"{share:.0%}".replace("%", " %")
+def _grouped(pairs) -> dict:
+    """{reason: what has it} of (what, reason) pairs."""
+    groups: dict = {}
+    for what, reason in pairs:
+        groups.setdefault(reason, []).append(what)
+    return groups
 
 
-def _timing_step(timing: TimingStatus) -> Step:
-    find = Button("Find timing from wand…", Action.FIND_TIMING)
-    again = Button("Find again from wand…", Action.FIND_TIMING)
-    details = Button("Details…", Action.TIMING_DETAILS)
+def _video_lines(cameras: list[CaptureCamera], unreadable: dict[str, str]) -> list[Line]:
+    find = Button("Find videos…", Action.FIND_VIDEOS)
+    lines = []
+    for reason, group in _grouped((c, c.reason) for c in cameras if c.is_missing).items():
+        names = ", ".join(c.label for c in group)
+        lines.append(Line("todo", f"Video{'s' if len(group) > 1 else ''} of {names} missing", reason, (find, Button(
+            "No video will come", Action.NO_VIDEO, cameras=tuple(c.camera_id for c in group)))))
+    lines += [Line("todo", f"A further video of {c.label} is missing", c.reason, (find,))
+              for c in cameras if c.lacks_file and not c.is_missing]
+    lacking = {c.label for c in cameras if c.lacks_file}
+    failed = _grouped((label, why) for label, why in unreadable.items() if label not in lacking)
+    return lines + [Line("todo", f"File check of {', '.join(names)} failed", why,
+                         (Button("Check files now", Action.CHECK_FILES),)) for why, names in failed.items()]
+
+
+def _timing_lines(timing: TimingStatus, refusal: str, beacon: bool, missing: set[str]) -> list[Line]:
     if timing.kind is TimingKind.UNREADABLE:
-        facts = ("Made by an older version." if timing.format == OLD_POLICY
-                 else "See the message below.")
-        return Step("Timing", "✗ cannot be read", facts,
-                    (replace(find, primary=True), details), tone="bad")
+        why = refusal or ("Made by an older version." if timing.format == OLD_POLICY else "")
+        return [Line("bad", "The timing cannot be read", why, (Button("Find timing…", Action.FIND_TIMING),))]
     if not timing.cameras:
-        why = "This capture has no videos."
-        return Step("Timing", "no videos", why, (replace(find, disabled=why), details))
+        return []
     if timing.kind is TimingKind.NONE:
-        return Step("Timing", "not found yet",
-                    "Pictures are not synchronised; each has its own slider.",
-                    (replace(find, primary=True),
-                     Button("Set manually…", Action.MANUAL_TIMING), details))
-    every = timing.cameras_timed >= timing.cameras
-    count = f"{timing.cameras_timed} of {timing.cameras} cameras"
-    if timing.kind is TimingKind.MANUAL:
-        return Step("Timing", f"{_mark(every)} set manually",
-                    f"{count} connected",
-                    (Button("Edit manually…", Action.MANUAL_TIMING),
-                     Button("Find from wand instead…", Action.FIND_TIMING), details),
-                    tone="ok" if every else "warn")
+        return [Line("todo", "No timing", "The pictures are not synchronised.",
+                     (Button("Find timing…", Action.FIND_TIMING),))]
     if not timing.selected:
-        return Step("Timing", "⚠ not selected",
-                    "The pictures use the oldest timing. Select one under “Details…”.",
-                    (replace(details, primary=True), again), tone="warn")
-    shares = timing.support
-    facts = "" if shares is None else " · ".join(
-        f"{words} {_percent(share)}" for words, share in (
-            (SUPPORT_WORDS["observed"], shares.observed), (SUPPORT_WORDS["predicted"], shares.predicted),
-            (SUPPORT_WORDS["quick"], shares.quick), (SUPPORT_WORDS["unqualified"], shares.unqualified),
-            (f"{SUPPORT_WORDS['coarse']}, ±5–10 ms", shares.coarse)) if share > 0)
-    mark = "✓" if every else "⚠"
-    return Step("Timing", f"{mark} {timing.words or ('from wand' if every else count)}", facts,
-                (details, again), tone="ok" if every else "warn")
+        return [Line("todo", "No timing selected", "The pictures use the oldest one.",
+                     (Button("All timings…", Action.TIMING_DETAILS),))]
+    again = (Button("Edit manually…", Action.MANUAL_TIMING) if timing.kind is TimingKind.MANUAL
+             else Button("Time again…", Action.FIND_TIMING))
+    untimed = _grouped(pair for pair in timing.untimed if pair[0] not in missing)
+    return [Line("todo", f"{', '.join(names)} {'has' if len(names) == 1 else 'have'} no timing",
+                 problem_words(code, len(names), beacon), (again,)) for code, names in untimed.items()]
 
 
-def _positions_step(positions: PositionsStatus, panel_open: bool) -> Step:
-    review = Button("Review result…", Action.REVIEW_RESULT)
-    if positions.calibration_id is None:  # the calibration panel is open below
+def _positions_lines(positions: PositionsStatus, dismissed: bool, panel_open: bool) -> list[Line]:
+    if not positions.cameras:
+        return []
+    if positions.calibration_id is None:
         if positions.waiting_id:
-            return Step("Camera positions", "result ready",
-                        "A new calibration is saved. This capture is unchanged until you use it.",
-                        (review,))
-        return Step("Camera positions", "no calibration",
-                    "Use one below, or make a new one.")
-    covered, cameras = positions.cameras_covered, positions.cameras
-    every = covered >= cameras
-    facts = [positions.name]
-    if positions.fit_px is not None:
-        facts.append(f"fit error up to {positions.fit_px:.1f} px")
-    if positions.floor:
-        facts.append("floor")
-    if positions.waiting_id:
-        facts.append("a newer result is waiting")
-    buttons = (Button("Close" if panel_open else "Change…", Action.CHANGE_CALIBRATION),
-               Button("Details…", Action.CALIBRATE))
-    return Step("Camera positions",
-                f"{_mark(every)} {covered} of {cameras} cameras",
-                " · ".join(facts), buttons + ((review,) if positions.waiting_id else ()),
-                tone="ok" if every else "warn",
-                warning="⚠ no floor" if positions.floor is False else "")
+            return [Line("todo", "No camera positions", "A new result is ready.",
+                         (Button("Review result…", Action.REVIEW_RESULT),))]
+        return [Line("todo", "No camera positions", "3D tracking needs them.", (Button(
+            "Close" if panel_open else "Set camera positions…", Action.CHANGE_CALIBRATION),))]
+    if not positions.missing or dismissed:
+        return []
+    covered, one = positions.cameras_covered, len(positions.missing) == 1
+    buttons = (Button("New calibration…", Action.OPEN_CALIBRATIONS),)
+    return [Line("todo", f"{', '.join(positions.missing)} {'has' if one else 'have'} no position",
+                 "3D tracking needs at least two cameras with a position." if covered < 2
+                 else f"3D tracking uses the other {covered} cameras.",
+                 buttons if covered < 2 else (*buttons, Button("Dismiss", Action.DISMISS)))]
 
 
-def _short(name: str, length: int = 30) -> str:
-    return name if len(name) <= length else name[:length - 1] + "…"
+def _timing_detail(timing: TimingStatus, target: dict | None) -> Detail:
+    count = f"{timing.cameras - len(timing.untimed)} of {timing.cameras} cameras"
+    wand = timing.kind is TimingKind.WAND
+    state = {TimingKind.NONE: "None", TimingKind.UNREADABLE: "Cannot be read",
+             TimingKind.MANUAL: f"Manual sync · {count}"}.get(timing.kind) or timing.words or count
+    facts = ""
+    if target is not None:
+        facts = f"Using {'beacon' if target['beacon'] else 'wand'}: {target['id']}"
+        if target["surveyed"]:
+            facts += f" · surveyed {target['surveyed'][:10]}"
+    manual = timing.kind is TimingKind.MANUAL
+    # Manual sync points are ignored while another kind of timing is in use.
+    refused = ("" if timing.kind in (TimingKind.NONE, TimingKind.MANUAL) else "No effect while the capture uses "
+               + ("beacon or wand timing." if wand else "another kind of timing."))
+    return Detail("Timing", state, facts, buttons=(
+        Button("Time again…" if wand else "Find timing…", Action.FIND_TIMING,
+               disabled="" if timing.cameras else "This capture has no videos."),
+        Button("Edit manually…" if manual else "Set manually…", Action.MANUAL_TIMING, disabled=refused),
+        Button("All timings…", Action.TIMING_DETAILS)))
 
 
-def _trials_step(status: CaptureStatus, timed: bool, placed: bool) -> Step:
-    trials = status.trials
-    if not trials:
-        facts = ("Needs timing." if not timed
-                 else "Tracking also needs camera positions." if not placed
-                 else "Mark a start and an end below, then “New trial…”.")
-        return Step("Trials", "none yet" if timed else "none", facts)
-    first = trials[0]
-    facts = _short(first.name, 40)
-    if first.start_s is not None and first.end_s is not None:
-        facts += f" · {first.start_s:.3f}–{first.end_s:.3f} s"
-    if len(trials) > 1:
-        facts += f" · {len(trials) - 1} more"
-    if not timed:
-        facts += ". A new trial needs timing."
-    if len(trials) == 1:
-        button = Button(f"Open {_short(first.name)}", Action.OPEN_TRIAL, trial_id=first.trial_id)
-    else:
-        button = Button("Open trial…", Action.OPEN_TRIAL,
-                        choices=tuple((t.trial_id, t.name) for t in trials))
-    return Step("Trials", f"{len(trials)} trial{'' if len(trials) == 1 else 's'}", facts, (button,))
+def _positions_detail(positions: PositionsStatus, panel_open: bool) -> Detail:
+    change = Button("Close" if panel_open else "Change…", Action.CHANGE_CALIBRATION)
+    if positions.calibration_id is None:
+        return Detail("Camera positions", "None", buttons=(change,))
+    facts = [f"fit error up to {positions.fit_px:.1f} px"] if positions.fit_px is not None else []
+    facts += ["floor"] * bool(positions.floor) + ["a newer result is waiting"] * bool(positions.waiting_id)
+    review = (Button("Review result…", Action.REVIEW_RESULT),) if positions.waiting_id else ()
+    return Detail("Camera positions",
+                  f"{positions.name} · {positions.cameras_covered} of {positions.cameras} cameras",
+                  " · ".join(facts), "⚠ no floor" if positions.floor is False else "",
+                  (*review, change, Button("Check…", Action.CALIBRATE)))
 
 
-def _missing_message(positions: PositionsStatus, primary: bool) -> Message:
-    names = ", ".join(positions.missing)
-    one = len(positions.missing) == 1
-    headline = f"{names} {'is' if one else 'are'} not in the calibration in use."
-    covered = positions.cameras_covered
-    buttons = [Button("New calibration…", Action.OPEN_CALIBRATIONS, primary=primary)]
-    if covered < 2:
-        detail = ("3D tracking needs at least two cameras with a position. Make a new "
-                  "calibration with every camera, or change to another one.")
-    else:
-        detail = (f"3D tracking uses the other {covered} cameras; {names} "
-                  f"{'gives' if one else 'give'} pictures and 2D detection only. Make a new "
-                  "calibration with every camera, change to another one, or continue with "
-                  f"{covered} cameras.")
-        buttons.append(Button("Dismiss", Action.DISMISS))
-    return Message(headline, detail, buttons=tuple(buttons))
+def page_state(status: CaptureStatus, *, refusal: str = "", dismissed: bool = False, panel_open: bool = False,
+               cameras: list[CaptureCamera] | None = None, looking: bool = False,
+               unreadable: dict[str, str] | None = None, export_problem: str = "",
+               target: dict | None = None) -> PageState:
+    """What is still to do for a capture, in the order to do it, and what "Details" shows.
 
-
-def page_state(status: CaptureStatus, *, refusal: str = "", dismissed: bool = False,
-               panel_open: bool = False) -> PageState:
-    """What the strip and the message say about *status*.
-
-    *refusal* is why the pictures cannot be shown on the timing; *dismissed* hides
-    the message about cameras the calibration in use does not place; *panel_open*
-    says that the calibration panel is shown for a capture that has a calibration.
+    Args:
+        status: The state of its timing and camera positions.
+        refusal: Why the pictures cannot be shown on the timing.
+        dismissed: Whether the cameras without a position have been dismissed.
+        panel_open: Whether the calibration panel is shown.
+        cameras: How its cameras stand for a video; None while not known.
+        looking: Whether that is being found out: the page does not say "All ready" before.
+        unreadable: Camera label -> why the check of its file failed.
+        export_problem: Why the export that was asked for failed.
+        target: What the capture was timed with, as ``describe_target`` tells it; None if not known.
     """
-    positions = status.positions
-    timing_step = _timing_step(status.timing)
-    timed = status.timing.kind is TimingKind.MANUAL or (
-        status.timing.kind is TimingKind.WAND and status.timing.selected)
-    placed = positions.cameras_covered >= 2
-    positions_step = _positions_step(positions, panel_open)
-    trials_step = _trials_step(status, timed, placed)
-    partial = positions.calibration_id is not None and positions.missing and not dismissed
-    message = None
-    if refusal:
-        message = Message(refusal, tone="bad")
-    elif timed and partial:
-        message = _missing_message(positions, primary=placed)
-
-    if not timed:
-        timing_step = replace(timing_step, next=True)
-    elif not placed:
-        wanted = Action.REVIEW_RESULT if positions.waiting_id else Action.CHANGE_CALIBRATION
-        positions_step = replace(positions_step, next=True, buttons=tuple(
-            replace(b, primary=b.action is wanted) for b in positions_step.buttons))
-    elif message is not None and not refusal:
-        positions_step = replace(positions_step, next=True)  # its button is in the message
-    else:
-        trials_step = replace(trials_step, next=True)
-    return PageState(timing_step, positions_step, trials_step, message)
+    timing, positions = status.timing, status.positions
+    missing = {c.label for c in cameras or () if c.is_missing}
+    lines = [*_video_lines(cameras or [], unreadable or {}),
+             *_timing_lines(timing, refusal, target is None or target["beacon"], missing),
+             *_positions_lines(positions, dismissed, panel_open)]
+    if export_problem:
+        lines.append(Line("todo", "Not exported", export_problem))
+    if not lines:
+        lines = [Line("quiet", "Looking at the videos…") if looking else
+                 Line("ok", "All ready") if timing.cameras else Line("quiet", "No videos")]
+    # With the panel open its own button is the next thing to do.
+    if lines[0].buttons and not (panel_open and lines[0].buttons[0].action is Action.CHANGE_CALIBRATION):
+        first, *others = lines[0].buttons
+        lines[0] = replace(lines[0], buttons=(replace(first, primary=True), *others))
+    videos = Detail("Videos", summary(cameras) if cameras else f"{timing.cameras} cameras",
+                    buttons=(Button("Missing videos…", Action.FIND_VIDEOS),))
+    return PageState(tuple(lines), videos, _timing_detail(timing, target), _positions_detail(positions, panel_open))
 
 
 _PRIMARY_STYLE = (
@@ -243,7 +215,16 @@ _PRIMARY_STYLE = (
     "QPushButton:hover { background-color: #1557ad; } "
     "QPushButton:focus { border: 2px solid #0b3d7a; } "
     "QPushButton:disabled { background-color: #9db7d9; border-color: #9db7d9; }")
-_TONES = {"ok": "#17692f", "warn": "#8a5300", "bad": "#a4161a"}
+# On a light and on a dark background, each with a contrast of at least 4.5 to it.
+_TONES = {"ok": ("#17692f", "#6fcf8a"), "todo": ("#8a5300", "#f0b35a"), "bad": ("#a4161a", "#ff9a9a"),
+          "quiet": ("#5c5c5c", "#ababab")}
+_GAP = 6  # pixels between the columns
+_MARKS = {"todo": "⚠ To do", "bad": "✗", "ok": "✓", "quiet": "–"}
+
+
+def tone_colour(palette: QPalette, tone: str) -> str:
+    """The colour of a tone ("ok", "todo", "bad" or "quiet") that can be read on the palette's background."""
+    return _TONES[tone][palette.color(QPalette.ColorRole.Base).lightness() < 128]
 
 
 def set_primary(button: QPushButton, primary: bool) -> None:
@@ -252,52 +233,77 @@ def set_primary(button: QPushButton, primary: bool) -> None:
     button.setStyleSheet(_PRIMARY_STYLE if primary else "")
 
 
-def _coloured(text: str, tone: str) -> str:
-    colour = _TONES.get(tone)
-    return f"<span style='color:{colour}'>{escape(text)}</span>" if colour else escape(text)
+class CaptureSteps(QFrame):
+    """The lines of what is to do, and below them the rows of "Details" while they are open."""
 
-
-def _wrapped(html: str) -> QLabel:
-    label = QLabel(html)
-    label.setTextFormat(Qt.TextFormat.RichText)
-    label.setWordWrap(True)
-    return label
-
-
-class CaptureSteps(QWidget):
-    """The step boxes side by side, and the message below them when there is one."""
-
-    #: A button was pressed: its ``Action`` and the trial id it is about, or "".
-    requested = Signal(object, str)
+    #: A button was pressed: its ``Action`` and the ids of the cameras it is about.
+    requested = Signal(object, object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.state: PageState | None = None
+        self.setObjectName("steps")
+        self.setStyleSheet("QFrame#steps { background: palette(base); border: 1px solid palette(mid); "
+                           "border-radius: 5px; }")
+        self._title_width = self.fontMetrics().horizontalAdvance("Camera positions") * 5 // 4  # it is bold
+        self.details_button = QToolButton()
+        self.details_button.setText("Details")
+        self.details_button.setCheckable(True)
+        self.details_button.setArrowType(Qt.ArrowType.RightArrow)
+        self.details_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.details_button.setStyleSheet("QToolButton { border: none; padding: 2px; }")
+        self.details_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.details_button.toggled.connect(self._show_details)
+        self._lines, self._details = QWidget(), QWidget()
+        top = QHBoxLayout()
+        top.addWidget(self._lines, 1)
+        top.addWidget(self.details_button, 0, Qt.AlignmentFlag.AlignTop)
+        self._details.hide()
+        self._rows = QVBoxLayout(self._details)
+        self._rows.setContentsMargins(0, 0, 0, 0)
+        self._rows.setSpacing(4)
+        self._parts = [QWidget(), QWidget()]  # the rows above and below the widgets of the videos
+        divider = QFrame()
+        divider.setFixedHeight(1)
+        divider.setStyleSheet("background: palette(mid);")
+        self._rows.addWidget(divider)
+        for part in self._parts:
+            self._rows.addWidget(part)
         self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(6, 4, 6, 4)
-        self._content: QWidget | None = None
+        self._layout.setContentsMargins(8, 4, 6, 4)
+        self._layout.setSpacing(4)
+        self._layout.addLayout(top)
+        self._layout.addWidget(self._details)
+
+    def add_to_videos(self, widget: QWidget) -> None:
+        """Show *widget* below the videos of "Details", from the column of the states on."""
+        row = QHBoxLayout()
+        row.setSpacing(_GAP)
+        row.addSpacing(self._title_width + _GAP)
+        row.addWidget(widget, 1)
+        self._rows.insertLayout(self._rows.count() - 1, row)
 
     def show_state(self, state: PageState) -> None:
         self.state = state
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        strip = QHBoxLayout()
-        strip.setSpacing(6)
-        for number, step in enumerate((state.timing, state.positions, state.trials), 1):
-            strip.addWidget(self._box(number, step), 1)
-        layout.addLayout(strip)
-        if state.message is not None:
-            layout.addWidget(self._message(state.message))
-        old, self._content = self._content, content
-        if old is not None:  # one of its buttons may be the sender of this change
-            old.hide()
-            old.setParent(None)
-            old.deleteLater()
-        self._layout.addWidget(content)
-        content.show()
+        self._lines = self._replaced(self._lines, [self._line(line) for line in state.lines])
+        self._parts = [self._replaced(self._parts[0], [self._detail(state.videos)]),
+                       self._replaced(self._parts[1], [self._detail(state.timing), self._detail(state.positions)])]
         self._keep_height()
+
+    def _show_details(self, shown: bool) -> None:
+        self.details_button.setArrowType(Qt.ArrowType.DownArrow if shown else Qt.ArrowType.RightArrow)
+        self._details.setVisible(shown)
+        self._keep_height()
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.LayoutRequest:  # a row of the videos came, went or has another text
+            self._keep_height()
+        return super().event(event)
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange and self.state is not None:
+            self.show_state(self.state)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -309,60 +315,57 @@ class CaptureSteps(QWidget):
         self._layout.activate()
         self.setMinimumHeight(self._layout.totalHeightForWidth(self.width()))
 
-    def _box(self, number: int, step: Step) -> QFrame:
-        box = QFrame()
-        box.setObjectName("step")
-        border = "2px solid #1a66cc" if step.next else "1px solid palette(mid)"
-        box.setStyleSheet(
-            f"QFrame#step {{ background: palette(base); border: {border}; border-radius: 5px; }}")
-        layout = QVBoxLayout(box)
-        layout.setContentsMargins(8, 3, 8, 5)
-        layout.setSpacing(2)
-        layout.addWidget(_wrapped(
-            f"{number}&ensp;<b>{escape(step.title)}</b>&ensp;{_coloured(step.state, step.tone)}"))
-        facts = escape(step.facts)
-        if step.warning:
-            facts += " · " + _coloured(step.warning, "warn")
-        layout.addWidget(_wrapped(facts))
-        layout.addStretch()
-        layout.addLayout(self._buttons(step.buttons))
-        return box
+    @staticmethod
+    def _replaced(old: QWidget, rows: list[QHBoxLayout]) -> QWidget:
+        """Put a widget with *rows* in the place of *old*, one of whose buttons may be the sender of this change."""
+        new = QWidget()
+        layout = QVBoxLayout(new)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        for row in rows:
+            layout.addLayout(row)
+        old.parentWidget().layout().replaceWidget(old, new)
+        new.setVisible(not old.isHidden())  # now, not with the next event
+        old.hide()
+        old.setParent(None)
+        old.deleteLater()
+        return new
 
-    def _message(self, message: Message) -> QFrame:
-        bar = QFrame()
-        bar.setObjectName("message")
-        background, border = (("#fdecec", "#d98b8b") if message.tone == "bad"
-                              else ("#fff6e0", "#e2b65c"))
-        bar.setStyleSheet(
-            f"QFrame#message {{ background: {background}; border: 1px solid {border}; "
-            "border-radius: 5px; } QFrame#message QLabel { color: #1b1b1b; }")
-        layout = QHBoxLayout(bar)
-        layout.setContentsMargins(8, 3, 8, 3)
-        text = (f"<b>{escape(message.headline)}</b> {escape(message.detail)}" if message.detail
-                else escape(message.headline))
-        layout.addWidget(_wrapped(text), 1)
-        if message.buttons:
-            layout.addLayout(self._buttons(message.buttons))
-        return bar
+    def _text(self, html: str) -> QLabel:
+        label = QLabel(html)
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setWordWrap(True)
+        return label
 
-    def _buttons(self, buttons: tuple[Button, ...]) -> QHBoxLayout:
+    def _coloured(self, text: str, tone: str) -> str:
+        return f"<span style='color:{tone_colour(self.palette(), tone)}'>{escape(text)}</span>"
+
+    def _line(self, line: Line) -> QHBoxLayout:
         row = QHBoxLayout()
+        row.addWidget(self._text(f"{self._coloured(_MARKS[line.level], line.level)}&ensp;<b>{escape(line.headline)}"
+                                 f"</b>&ensp;{self._coloured(line.detail, 'quiet')}"), 1)
+        self._add_buttons(row, line.buttons)
+        return row
+
+    def _detail(self, detail: Detail) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(_GAP)
+        title = QLabel(f"<b>{escape(detail.title)}</b>")
+        title.setFixedWidth(self._title_width)
+        facts = [self._coloured(text, tone) for text, tone in ((detail.facts, "quiet"), (detail.warning, "todo")) if text]
+        text = self._text("<br>".join(filter(None, [escape(detail.state), " · ".join(facts)])))
+        for label, stretch in ((title, 0), (text, 1)):
+            label.setAlignment(Qt.AlignmentFlag.AlignTop)
+            row.addWidget(label, stretch)
+        self._add_buttons(row, detail.buttons)
+        return row
+
+    def _add_buttons(self, row: QHBoxLayout, buttons: tuple[Button, ...]) -> None:
         for spec in buttons:
-            button = QPushButton(spec.label.replace("&", "&&"))
+            button = QPushButton(spec.label)
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # arrow keys stay with the pictures
             set_primary(button, spec.primary)
             button.setEnabled(not spec.disabled)
             button.setToolTip(spec.disabled)
-            if spec.choices:
-                menu = QMenu(button)
-                for trial_id, name in spec.choices:
-                    menu.addAction(name.replace("&", "&&")).triggered.connect(
-                        lambda _checked=False, key=trial_id: self.requested.emit(
-                            Action.OPEN_TRIAL, key))
-                button.setMenu(menu)
-            else:
-                button.clicked.connect(
-                    lambda _checked=False, s=spec: self.requested.emit(s.action, s.trial_id))
+            button.clicked.connect(lambda _checked=False, s=spec: self.requested.emit(s.action, s.cameras))
             row.addWidget(button)
-        row.addStretch()
-        return row

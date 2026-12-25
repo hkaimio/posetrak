@@ -635,7 +635,6 @@ class MainWindow(QMainWindow):
         )
         panel.data_changed.connect(self.reload_tree)
         panel.navigate_segmentation.connect(self._show_segmentation_run)
-        panel.navigate_trial.connect(self._tree.restore_selection)
         panel.videos_changed.connect(lambda find_timing: self._remake_capture(capture_id, find_timing))
         self._swap_content(panel)
 

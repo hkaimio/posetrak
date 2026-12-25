@@ -160,8 +160,8 @@ when neither the trial nor the capture has a default of its own.
   application cannot check that) when the calibration was not calculated from the capture.
   **Rename…** names a calibration. See
   [Using one calibration for several captures](user-guide/extrinsics-calibration.md#using-one-calibration-for-several-captures).
-- The ways to make a calibration are listed beside that list ("Change…" in the camera positions
-  step opens both). "Details…" shows the camera positions in use.
+- The ways to make a calibration are listed beside that list ("Set camera positions…" on the
+  capture page opens both, or "Change…" under "Details"). "Check…" there shows the camera positions in use.
 - **Replacing a capture's calibration asks first** and names the tracking runs made with the one
   in use; they keep it. Before, the control points, box video and import windows replaced it
   without asking, and a wand result could not replace another calibration.
@@ -273,7 +273,7 @@ when neither the trial nor the capture has a default of its own.
   capture shows it, and warns when there is none. Every capture keeps the one it was recorded with, also when its timing
   is retried later.
 - **Export capture** writes everything about a capture to `capture.db` in its folder, to open it in another session.
-  It is on the capture's page in the application and on the phone, and says when it was last done. No program writes
+  It is on the capture's page in the application, under **Details**, and on the phone, and says when it was last done. No program writes
   that file by itself. A file with work from another session is not overwritten; import it first. To move a whole
   session, copy its directory ([Copying a session](user-guide/copying-a-session.md)).
 
@@ -302,10 +302,11 @@ when neither the trial nor the capture has a default of its own.
 
 - **New capture** has two pages, videos and then persons and objects; nothing is written before
   "Create capture". Timing and camera positions are set on the capture page.
-- The **capture page** shows three steps (timing, camera positions, trials) with their state and
-  next action. The buttons "Set up sync…", "Extrinsics…" and "Cameras…" are replaced by these
-  steps and the "Advanced" section ("Set up manually…", "Fix camera assignment…", "Default
-  tracker settings"). Persons, objects and segmentations are sections that open on demand.
+- The **capture page** shows what is still to do, a line for each thing, in the words of the phone page:
+  a missing video, a camera without timing with the reason, missing camera positions. Nothing left: *All ready*.
+  **Details** has the rest: folder and export, timing again or manual sync, all timings, camera positions. The buttons
+  "Set up sync…", "Extrinsics…" and "Cameras…" are replaced by these and the "Advanced" section ("Fix camera
+  assignment…", "Default tracker settings"). Trials are opened from the session tree. Persons, objects and segmentations are sections that open on demand.
 - The session tree says what a capture is missing. Menu entries that were always greyed out are
   gone; those actions are on the item's page. Right-clicking an item no longer switches to it.
 - "Save assignments" is now **"Confirm persons"**, and Ctrl+S works.

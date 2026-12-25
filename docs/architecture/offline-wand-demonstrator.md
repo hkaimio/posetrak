@@ -148,7 +148,7 @@ request or artifact is mutated to repair a stale result.
 
 ## Create a wand timing in the UI
 
-**Find timing from wand…** in the capture page's Timing step opens **Create wand sync**, which runs the same analysis on the open session. The dialog
+**Find timing…** or **Time again…** on the capture page opens **Create wand sync**, which runs the same analysis on the open session. The dialog
 takes a wand target file (or a decode request, whose target and options are used) and builds the
 request and sources from the capture's videos, camera modes, intrinsics and stored hashes, so no
 JSON is written by hand. A video lacking one of these is listed with the reason and cannot be
@@ -156,7 +156,7 @@ chosen; one file per camera is supported. Files are read completely, because the
 time range. A moving wand fits each camera's readout; for a static target the stored readout of each
 camera's mode is passed (see [Static targets](#static-targets-and-the-camera-readout)). The analysis
 directory is created beside the session and must be kept: selecting the result needs it. The
-result is listed under **Details…** of the Timing step; it only takes the place of an automatic selection. Cameras timed before are
+result is listed under **Details**, **All timings…** on the capture page; it only takes the place of an automatic selection. Cameras timed before are
 not read again (see [One timing per camera](wand-capture-ingestion.md#one-timing-per-camera-and-one-per-capture)); their folders are in
 `cameras/` beside the analysis directory and must be kept too. An earlier analysis that was not
 compared is named in the result. To keep the application away from the user's registry, set

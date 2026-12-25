@@ -8,10 +8,10 @@ box-video calibration in [Extrinsics calibration](extrinsics-calibration.md).
 
 1. Record as the [capture protocol](wand-capture-protocol.md) says: the wand flat on the floor first, then held
    still at 15–25 places in view of all cameras.
-2. Bring the videos in and find the timing: **Find timing from wand…** in the capture page's *Timing* step. At least
+2. Bring the videos in and find the timing: **Find timing…** on the capture page. At least
    three cameras must be timed *fine*, and every camera needs its lens calibration. If the window ends with **Use this
    timing…**, press it, read the notes and press **Select** there; camera positions need a selected timing.
-3. In the *Camera positions* step press **Wand video…**. The wand the capture was timed with is chosen. If the window
+3. Press **Set camera positions…** (with a calibration in use: **Details**, **Change…**), then **Wand video…**. The wand the capture was timed with is chosen. If the window
    says that it is not in the list, add it with **Open wand file…**; the file is its marker body (`.yaml`).
 4. Press **Run wand analysis**. The videos are read once, which takes minutes. Cameras marked *wand code only* are left
    out.
@@ -20,7 +20,7 @@ box-video calibration in [Extrinsics calibration](extrinsics-calibration.md).
 6. Read the line above the status text:
    - *Good* — go on.
    - *Not good enough* or *Quality unknown* — it names the camera with the largest error and says what to do.
-7. Press **Use for this capture…**. **Save result** only keeps the result, and the capture page then offers it under
+7. Press **Use for this capture…**. **Save result** only keeps the result, and the capture page then offers it with
    **Review result…**.
 
 If the wand only rests in a few places, give their range in **From** and **To** and press **Solve from a few wand

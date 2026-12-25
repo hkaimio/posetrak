@@ -113,6 +113,8 @@ def test_another_captures_calibration_is_used_after_the_question(qapp, conn, pag
     _calibration(conn, "one", cameras="a")
     panel = page()
     listed = panel._calibrations
+    assert not listed.isVisible()
+    _click(qapp, next(b for b in panel._steps.findChildren(QPushButton) if b.text() == "Set camera positions…"))
     assert listed.isVisible()
     assert _cells(listed, "one")[1:] == [
         "Calibration take", "⚠ 1 of 2", "2.2 px", "⚠ no floor"]
@@ -131,7 +133,7 @@ def test_another_captures_calibration_is_used_after_the_question(qapp, conn, pag
     _answer(qapp, lambda d: d.accept_button, seen)
     _click(qapp, _use_button(listed, "one"))
     assert _in_use(conn) == "one" and changes == [1]
-    assert panel._steps.state.positions.state == "⚠ 1 of 2 cameras"
+    assert panel._steps.state.positions.state.endswith("1 of 2 cameras")
     assert not listed.isVisible()
 
 
@@ -180,7 +182,7 @@ def test_rename_changes_the_list_and_the_step(qapp, conn, page, monkeypatch):
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Studio", True))
     _click(qapp, listed.rename_button)
     assert _cells(listed, "one")[0] == "Studio" and listed.isVisible()
-    assert panel._steps.state.positions.facts.startswith("Studio")
+    assert panel._steps.state.positions.state.startswith("Studio")
 
 
 def test_each_method_opens_its_window(qapp, conn, page, monkeypatch):
@@ -204,6 +206,7 @@ def test_each_method_opens_its_window(qapp, conn, page, monkeypatch):
     monkeypatch.setattr(page_extrinsics, "open_calibration_window",
                         lambda *_args: opened.append("control points"))
     panel = page()
+    _click(qapp, next(b for b in panel._steps.findChildren(QPushButton) if b.text() == "Set camera positions…"))
     buttons = panel._calibrations.method_buttons
     # Wand timing: no box video yet, and no registry for the wand window here.
     assert not buttons[Method.BOX].isEnabled() and not buttons[Method.WAND].isEnabled()

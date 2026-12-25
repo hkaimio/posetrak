@@ -48,8 +48,8 @@ _CAMERA = {
     "code_not_read": "the beacon is seen, but its code could not be read.",
     "beacon_not_still": "the beacon did not stay in one place.",
     "only_quick": "only a few seconds of its video were read. To read the whole video: posetrak --session DB "
-                  "sync analyze --capture CAPTURE --whole --camera CAMERA, or in the main app the Timing step's "
-                  "“Find again from wand…”.",
+                  "sync analyze --capture CAPTURE --whole --camera CAMERA, or in the main app “Time again…” on "
+                  "the capture's page.",
     "none_timing": "has no timing and is left out. Make sure this camera sees the lit wand "
                    "steadily, face-on, for a few seconds.",
     "coarse_held_out_contradiction": "a check window reads a different wand time than the "
@@ -247,6 +247,53 @@ def whole_helps(reasons, camera, timed):
         codes.discard("code_not_read")
     first = next((c for c in _ADVICE if c in codes), None)
     return first is not None and "{whole}" in _ADVICE[first]
+
+
+#: Why one camera has no timing, by the code :func:`camera_problem` gives. ``{it}`` and ``{s}`` follow the number of
+#: cameras, ``{beacon}`` is the word for what the capture was timed with.
+PROBLEMS = {
+    "code_not_read": "the code of the {beacon} could not be read",
+    "beacon_not_still": "the {beacon} did not stay in one place",
+    "beacon_not_seen_long_enough": "{it} saw the {beacon} too briefly",
+    "contradiction": "the clock does not fit all of the video{s}",
+    "ambiguous_time_domain": "the time stamps in the file{s} overlap",
+    "none_timing": "{it} did not read the {beacon}",
+    "insufficient_calibration": "{it} saw the {beacon} too briefly",
+    "left_out": "the video{s} did not fit the others",
+    "new_video": "the video{s} came after the timing",
+}
+
+
+def camera_problem(reasons, camera, *, analysed, left_out):
+    """Why a camera of a timed capture has no timing.
+
+    Args:
+        reasons: Reason codes of the qualification.
+        camera: The camera id.
+        analysed: Whether the timing's record knows the camera.
+        left_out: Ids of the cameras that were analysed but kept out of the timing.
+
+    Returns:
+        A code of :data:`PROBLEMS`, or "" when the record does not say.
+    """
+    codes = {_SAME_ADVICE.get(code, code) for owner, code in map(_code, reasons) if owner == camera}
+    if camera in left_out:
+        codes.add("left_out")
+    elif not analysed:
+        codes.add("new_video")
+    return next((code for code in PROBLEMS if code in codes), "")
+
+
+def problem_words(code, cameras, beacon=True):
+    """A code of :func:`camera_problem` in words: "it saw the beacon too briefly"; "" for an unknown one.
+
+    Args:
+        code: The code.
+        cameras: How many cameras it is said of.
+        beacon: Whether the capture was timed with a beacon; else with a wand.
+    """
+    return PROBLEMS.get(code, "").format(it="it" if cameras == 1 else "they", s="" if cameras == 1 else "s",
+                                         beacon="beacon" if beacon else "wand")
 
 
 def survey_note(target):

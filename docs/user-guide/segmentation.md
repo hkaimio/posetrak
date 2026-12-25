@@ -203,7 +203,7 @@ tool, with no other program using the session) returns it.
 
 The segmentation window also has **Paint**, **Erase**, and **Zoom**
 tools (alongside the click-based **Select** tool used above) for fixing
-a mask by hand on a single frame — useful when segmentation leaves a
+a mask manually on a single frame — useful when segmentation leaves a
 stray mislabeled patch behind, for example where two people were in
 contact. That's its own topic and isn't covered in this recording.
 

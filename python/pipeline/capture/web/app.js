@@ -260,7 +260,7 @@ function CameraTile({ state, cam, children }) {
         <span>storage</span><span>${formatStorage(cam.storage_remaining_s)}</span>
         <span>control</span><span>${cam.confidence}</span>
         ${cam.address && html`<span>address</span><span>${cam.address}${cam.network ? ` (${cam.network})` : ""}</span>`}
-        ${cam.enabled && html`<span>mode</span><span>${cam.mode ?? "–"}${cam.settings_control === "manual" ? " (set by hand)" : ""}</span>`}
+        ${cam.enabled && html`<span>mode</span><span>${cam.mode ?? "–"}${cam.settings_control === "manual" ? " (set manually)" : ""}</span>`}
       </div>
       ${children}
     </div>`;
@@ -294,7 +294,7 @@ function Cameras({ state, perms, overrides, act }) {
             html`
               <div class="actions">
                 ${cam.enabled && cam.state === "fault" && html`<button class="small" onClick=${() => act.camera(cam.label, "override", { recording: true })}>It is recording</button>`}
-                ${cam.enabled && html`<button class="small" onClick=${() => act.camera(cam.label, "manual")}>By hand</button>`}
+                ${cam.enabled && html`<button class="small" onClick=${() => act.camera(cam.label, "manual")}>Manual</button>`}
                 <button class="small" onClick=${() => act.camera(cam.label, "enabled", { enabled: !cam.enabled })}>${cam.enabled ? "Leave out" : "Use again"}</button>
               </div>`}
           <//>`;

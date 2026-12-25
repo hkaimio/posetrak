@@ -524,7 +524,7 @@ class TrackerConfigWidget(QWidget):
         self._hand_wrist_min_conf = _numeric(0.0, 99.0, 2)
         self._hand_wrist_min_conf.setToolTip(
             "Ignore a camera's hand-pass rows in a frame whose body wrist confidence is below\n"
-            "this value, or that has no body wrist. Keypoints edited by hand stay.\n"
+            "this value, or that has no body wrist. Manually edited keypoints stay.\n"
             "The confidence scale depends on the pose model (SOMA-77: about 3.0 to 3.5).\n"
             "0 = use every hand row."
         )
@@ -1885,7 +1885,7 @@ class RunTrackerWidget(QWidget):
             "After this run starts, make its tracker configuration this\n"
             "trial's default -- future runs in this trial will start from\n"
             "it (see the trial's \"Default tracker settings\" row), instead of\n"
-            "needing to be set up by hand each time."
+            "needing to be set up manually each time."
         )
 
         self._run_btn = QPushButton("Run Tracker")

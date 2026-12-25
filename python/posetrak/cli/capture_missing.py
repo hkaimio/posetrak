@@ -81,7 +81,7 @@ def capture_missing(obj: dict, capture: str | None) -> None:
     """List the cameras of a capture that have no video.
 
     Expected are the cameras that the capture daemon told to record the capture
-    and those in the copy list of its folder. A camera started by hand is not
+    and those in the copy list of its folder. A camera started manually is not
     expected, but its video can be added at any time. In a capture that was not
     made by the daemon a video is missing only when its file is gone.
     """

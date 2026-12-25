@@ -128,7 +128,7 @@ main(async () => {
   await shown("cameras");
   await a.js(`scrollTo(0, 0); document.querySelector("a.wall").click()`);
   await shown("cameras");
-  await a.see("By hand");
+  await a.see("Manual");
   await a.tap("Use again");
   await a.wait(`!document.body.innerText.includes("left out")`);
   await a.see("This device is in control");
@@ -165,7 +165,7 @@ main(async () => {
   await a.see("cam1: 4K 120 (fps 120)");
   assert.equal(await a.count(".checklist input:not(:disabled)"), 1);
   await a.js("history.back()");
-  await a.see("By hand");
+  await a.see("Manual");
 
   // An address of a capture that is not there.
   await a.go("#/capture/none");

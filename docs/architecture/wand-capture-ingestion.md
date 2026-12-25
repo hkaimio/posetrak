@@ -81,8 +81,11 @@ Each camera has its own model, mode, readout and lens; they need not be the same
 for HERO13 cameras in Linear 4K/120 mode only, so this does not establish the accuracy of other camera
 families or of mixed frame rates. A recording in several files per camera is not supported.
 
-A camera whose video arrives while its capture is analysed starts another analysis afterwards, which
-reads only that camera's video. A camera noted for such an analysis (`rerun`) is also taken along when the daemon
+A camera whose video arrives while the videos of its capture are read joins that analysis: it is read as soon as a
+worker is free, and the capture is put together once, when nothing that has arrived is left to read. A camera that
+is still being copied holds up nobody; when it arrives after the reading, another analysis follows, which reads only
+its video. The analysis names the videos of its result, and the daemon asks for another analysis when one it handed
+over is not among them. A camera noted for such an analysis (`rerun`) is also taken along when the daemon
 stops before it. When a person stops the analysis during a copy, the cameras that arrive later in that copy do
 not start it again; Retry does. A stored analysis is bound to the videos it was made from, so it stays
 valid when another camera's video is added.
@@ -169,8 +172,8 @@ begun finishes, on one thread. The import of a finished result waits too.
 **Copying and timing run at the same time.** Waiting for the last copy would let one slow camera hold up the
 others. The analysis process and its workers run at below-normal priority, so the daemon, which receives and
 hashes the videos, gets the processor first. The copying is limited by the wireless link, far below what a disk
-reads and writes. The price is that the first camera is read alone: cameras that arrive while it is read
-are read together after it. A video that is registered while a result is published can refuse the write; the
+reads and writes. While cameras are on their way, the first ones get only their share of the
+processors, as the share of a camera cannot change once it is being read. A video that is registered while a result is published can refuse the write; the
 publication is then repeated, without reading a video again and without using up an attempt.
 
 On restart, queued/running jobs are recovered within that bound. Leftover child artifacts or scratch

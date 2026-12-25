@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Offline, explicitly addressed wand admission on disposable session copies."""
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 import datetime
 import json
@@ -40,6 +40,10 @@ from posetrak.sync.from_analysis import fingerprint
 from posetrak.analysis.quick_wand import decoder_reads_quick, quick_problem
 from posetrak.analysis.reusable_wand import decoder_reads_static
 from posetrak.sync.qualification_text import advice, timing_words
+
+
+#: How often an analysis that reads videos looks whether another camera's has arrived.
+JOIN_POLL_S = 0.5
 
 
 class StaleInputs(ValueError):
@@ -550,7 +554,7 @@ def _wanted_windows(session, capture_id, request):
 
 
 def _time_cameras(session, capture_id, request, sources, *, camera_dir, output, workers, resource_cap, cache,
-                  cancelled, progress, first_pass_dir, pause, again, keep):
+                  cancelled, progress, first_pass_dir, pause, again, keep, more, coming):
     """The timing of each camera of *request*: the stored one, or read from its video now.
 
     Every camera is stored and committed as soon as it is finished, unless the caller has a transaction
@@ -565,14 +569,117 @@ def _time_cameras(session, capture_id, request, sources, *, camera_dir, output, 
         Others: As :func:`analyze`.
 
     Returns:
-        ``(cameras, failed)``: the ``CameraTiming`` of the finished ones, and camera id -> the error of the
-        others.
+        ``(cameras, failed, request, sources)``: the ``CameraTiming`` of the finished ones, camera id -> the
+        error of the others, and the request and sources with the cameras that joined.
+    """
+    found, todo = _stored_or_not(session, capture_id, request, sources, camera_dir, output, progress, again, keep)
+    failed = {}
+    if not todo:
+        return found, failed, request, sources
+    _decoder_required()
+    from .wand_capture import analyze_reusable_wand_capture
+
+    commits = not session.in_transaction
+    known = camera_timings.check_moment(found)
+    moment = multiprocessing.get_context("spawn").Value("d", math.nan if known is None else known)
+    stop = threading.Event()
+    stopped = lambda: stop.is_set() or cancelled()
+    workers = min(workers, len(todo) + coming)
+    cap = max(1, (resource_cap or min(24, os.process_cpu_count() or 1)) // workers)
+    recordings = {}
+
+    def read(key, source, clear_of, indexes):
+        one, folder = todo[key]
+        fast = "quick" in one["options"]
+        for last in (False, True):
+            folder.mkdir(parents=True, exist_ok=True)
+            try:
+                if not (folder / "validated").exists():
+                    if not (folder / "native").exists():
+                        lists = Path(indexes) / folder.name
+                        lists.mkdir(exist_ok=True)
+                        analyze_reusable_wand_capture(
+                            one, sources={key: source}, output=folder / "native", capture_id=capture_id,
+                            workers=1, resource_cap=cap, cache=cache, cancelled=stopped, progress=progress,
+                            first_pass_dir=first_pass_dir,
+                            **(dict(moment=moment) if fast else dict(clear_of=clear_of) if clear_of else {}),
+                            **(dict(frame_index_dir=lists) if key in recordings and not fast else {}),
+                            **(dict(pause=pause) if pause is not None else {}))
+                    progress(dict(stage="clock_validation", video_id=key))
+                    _validation(folder / "native", folder / "validated", stopped)
+                return read_wand_bundle(folder / "validated")
+            except (InterruptedError, StaleInputs):
+                raise
+            except Exception:
+                if last or stopped():
+                    raise
+                # What is there may be damaged, as after a power failure.
+                shutil.rmtree(folder, ignore_errors=True)
+
+    with tempfile.TemporaryDirectory(prefix="frame-index-", dir=output) as indexes, \
+            ThreadPoolExecutor(workers) as pool:
+        jobs = {}
+
+        def submit(keys):
+            waiting = dict(request, videos=[todo[key][0]["videos"][0] for key in keys])
+            recordings.update((waiting["videos"][i]["video_id"], r)
+                              for i, r in _index_recordings(session, waiting, sources, cancelled).items())
+            clear_of = camera_timings.quick_checks(found)
+            jobs.update((pool.submit(read, key, sources[key], clear_of, indexes), key) for key in keys)
+
+        try:
+            submit(list(todo))
+            while True:
+                if joined := more():
+                    before = set(sources)
+                    request, sources = joined
+                    stored, unread = _stored_or_not(session, capture_id, request, sources, camera_dir, output,
+                                                    progress, again, keep, before)
+                    found += stored
+                    todo.update(unread)
+                    submit(list(unread))
+                if not jobs:
+                    break
+                for job in wait(jobs, JOIN_POLL_S, FIRST_COMPLETED).done:
+                    key = jobs.pop(job)
+                    one, folder = todo[key]
+                    try:
+                        content = job.result()
+                    except (InterruptedError, StaleInputs):
+                        raise
+                    except Exception as error:
+                        failed[sources[key]["camera_id"]] = str(error)
+                        progress(dict(stage="finished", video_id=key, status=f"failed: {error}"))
+                        continue
+                    found += camera_timings.register(session, capture_id, folder / "validated", content)
+                    if key in recordings and "quick" not in one["options"] and (Path(indexes) / folder.name).exists():
+                        _publish_indexes({0: recordings[key]}, one, sources, Path(indexes) / folder.name, progress)
+                    if commits:
+                        session.commit()
+        except BaseException:
+            stop.set()
+            raise
+    return found, failed, request, sources
+
+
+def _stored_or_not(session, capture_id, request, sources, camera_dir, output, progress, again, keep, known=()):
+    """Look up the timing of each camera of *request*; the arguments are those of :func:`_time_cameras`.
+
+    Args:
+        known: Video ids to pass over, looked up before.
+        Others: As :func:`_time_cameras`.
+
+    Returns:
+        ``(found, todo)``: the stored ``CameraTiming`` list, and for each other camera video id ->
+        ``(its own request, the folder of its bundle)``.
     """
     windows = _wanted_windows(session, capture_id, request)
     found, todo = [], {}
     quick = bool(request.get("options", {}).get("quick"))
     for video in request["videos"]:
         key = video["video_id"]
+        if key in known:
+            continue
         options = camera_timings.own_options(request.get("options", {}), False)
         if windows[key] is not None:
             options["validation_windows"] = windows[key]
@@ -600,76 +707,7 @@ def _time_cameras(session, capture_id, request, sources, *, camera_dir, output, 
         else:
             todo[key] = (one, Path(camera_dir) / (f"{digest[:16]}-{windows[key] or 0}"
                                                   + (f"-{Path(output).name}" if key in again else "")))
-    failed = {}
-    if not todo:
-        return found, failed
-    _decoder_required()
-    from .wand_capture import analyze_reusable_wand_capture
-
-    commits = not session.in_transaction
-    known = camera_timings.check_moment(found)
-    moment = multiprocessing.get_context("spawn").Value("d", math.nan if known is None else known)
-    clear_of = camera_timings.quick_checks(found)
-    stop = threading.Event()
-    stopped = lambda: stop.is_set() or cancelled()
-    workers = min(workers, len(todo))
-    cap = max(1, (resource_cap or min(24, os.process_cpu_count() or 1)) // workers)
-    waiting = dict(request, videos=[one["videos"][0] for one, _ in todo.values()])
-    recordings = {waiting["videos"][i]["video_id"]: r
-                  for i, r in _index_recordings(session, waiting, sources, cancelled).items()}
-
-    def read(key, indexes):
-        one, folder = todo[key]
-        fast = "quick" in one["options"]
-        for last in (False, True):
-            folder.mkdir(parents=True, exist_ok=True)
-            try:
-                if not (folder / "validated").exists():
-                    if not (folder / "native").exists():
-                        lists = Path(indexes) / folder.name
-                        lists.mkdir(exist_ok=True)
-                        analyze_reusable_wand_capture(
-                            one, sources={key: sources[key]}, output=folder / "native", capture_id=capture_id,
-                            workers=1, resource_cap=cap, cache=cache, cancelled=stopped, progress=progress,
-                            first_pass_dir=first_pass_dir,
-                            **(dict(moment=moment) if fast else dict(clear_of=clear_of) if clear_of else {}),
-                            **(dict(frame_index_dir=lists) if key in recordings and not fast else {}),
-                            **(dict(pause=pause) if pause is not None else {}))
-                    progress(dict(stage="clock_validation", video_id=key))
-                    _validation(folder / "native", folder / "validated", stopped)
-                return read_wand_bundle(folder / "validated")
-            except (InterruptedError, StaleInputs):
-                raise
-            except Exception:
-                if last or stopped():
-                    raise
-                # What is there may be damaged, as after a power failure.
-                shutil.rmtree(folder, ignore_errors=True)
-
-    with tempfile.TemporaryDirectory(prefix="frame-index-", dir=output) as indexes, \
-            ThreadPoolExecutor(workers) as pool:
-        jobs = {pool.submit(read, key, indexes): key for key in todo}
-        try:
-            for job in as_completed(jobs):
-                key = jobs[job]
-                one, folder = todo[key]
-                try:
-                    content = job.result()
-                except (InterruptedError, StaleInputs):
-                    raise
-                except Exception as error:
-                    failed[sources[key]["camera_id"]] = str(error)
-                    progress(dict(stage="finished", video_id=key, status=f"failed: {error}"))
-                    continue
-                found += camera_timings.register(session, capture_id, folder / "validated", content)
-                if key in recordings and "quick" not in one["options"] and (Path(indexes) / folder.name).exists():
-                    _publish_indexes({0: recordings[key]}, one, sources, Path(indexes) / folder.name, progress)
-                if commits:
-                    session.commit()
-        except BaseException:
-            stop.set()
-            raise
-    return found, failed
+    return found, todo
 
 
 def _logged_starts(session, capture_id):
@@ -706,6 +744,8 @@ def analyze(
     camera_dir=None,
     again=frozenset(),
     keep=frozenset(),
+    more=lambda: None,
+    coming=0,
 ):
     """Authenticate, analyze, qualify and append once. Never changes selection.
 
@@ -725,6 +765,10 @@ def analyze(
     caller's *cancelled* has to hold this process the same way
     (:func:`~posetrak.analysis.wand_capture.pausable`). A clock validation that has begun
     finishes, on one thread.
+
+    *more* is asked while videos are read: when the videos of further cameras have arrived, it returns the request
+    and sources of all of them, those of the call included, and has put their rows in *session*. They are read as
+    soon as a worker is free. *coming* is how many may arrive, whose share of the workers is kept.
 
     Retained bundles avoid decoding. Existing output is a receipt, not a cache
     authority: every reuse revalidates the original artifacts and host bindings.
@@ -762,16 +806,19 @@ def analyze(
         raise StaleInputs(str(error)) from error
     # Not the worker count or resource cap: they change how fast the analysis runs, never its
     # result, so an analysis run with fewer workers for lack of memory is still reused.
-    input_id = fingerprint(
-        dict(
-            capture_id=capture_id,
-            request=request,
-            sources=sources,
-            bindings=bindings,
-            artifacts=files,
-            **(dict(keep=sorted(keep)) if keep else {}),
+    def fingerprinted():
+        return fingerprint(
+            dict(
+                capture_id=capture_id,
+                request=request,
+                sources=sources,
+                bindings=bindings,
+                artifacts=files,
+                **(dict(keep=sorted(keep)) if keep else {}),
+            )
         )
-    )
+
+    input_id = fingerprinted()
     times["authenticate"] = time.monotonic() - started
     receipt_path = output / "run.json"
     retained_run = None
@@ -805,10 +852,15 @@ def analyze(
                 session.commit()  # reading the videos takes minutes, in which others write to the session
             progress(dict(stage="decode"))
             stage = time.monotonic()
-            cameras, errors = _time_cameras(
+            asked = request
+            cameras, errors, request, sources = _time_cameras(
                 session, capture_id, request, sources, camera_dir=camera_dir or output.parent / "cameras",
                 output=output, workers=workers, resource_cap=resource_cap, cache=cache, cancelled=cancelled,
-                progress=progress, first_pass_dir=first_pass_dir, pause=pause, again=again, keep=keep)
+                progress=progress, first_pass_dir=first_pass_dir, pause=pause, again=again, keep=keep,
+                more=more, coming=coming)
+            if request is not asked:
+                bindings = _bindings(session, capture_id, sources)
+                input_id = fingerprinted()
             times["native_analysis"] = time.monotonic() - stage
             if not cameras:
                 raise CamerasFailed(errors)
